@@ -1,0 +1,158 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.Win32;
+using System.Text;
+using System.Text.Json;
+
+namespace RouteProtect.Core;
+
+internal sealed class Storage
+{
+    private readonly string folder;
+    private readonly string connection;
+    private volatile int retention = 7;
+    public Storage(string? root = null, bool readOnly = false)
+    {
+        folder = root ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CC-RouteProtect");
+        connection = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(folder, "activity.db"), Pooling = false, DefaultTimeout = 1,
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate
+        }.ToString();
+        if (readOnly)
+        {
+            int days = Load().Settings.RetentionDays;
+            retention = days is 1 or 7 or 30 ? days : 7;
+            return;
+        }
+        Directory.CreateDirectory(folder);
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, ticks INTEGER, state TEXT, reason TEXT);
+            CREATE TABLE IF NOT EXISTS baseline(id INTEGER PRIMARY KEY, ticks INTEGER, snapshot TEXT);
+            """;
+        cmd.ExecuteNonQuery();
+        SetRetention(Load().Settings.RetentionDays);
+    }
+    private SqliteConnection Open()
+    {
+        var c = new SqliteConnection(connection);
+        c.Open();
+        return c;
+    }
+
+    private string FilePath => Path.Combine(folder, "settings.json");
+    internal bool Configured => File.Exists(FilePath);
+    internal sealed record Options(Settings Settings, bool Manual);
+    public Options Load()
+    {
+        if (!File.Exists(FilePath)) return new(new(), false);
+        try
+        {
+            var saved = JsonSerializer.Deserialize<Options>(File.ReadAllBytes(FilePath));
+            if (saved?.Settings is { ConfigPath: not null, Client: "v2rayN" or "Mihomo", Controller: not null, Group: not null })
+                return saved;
+        }
+        catch { }
+        return new(new(), true);
+    }
+
+    public void Save(Settings settings, bool manual)
+    {
+        string tmp = Path.Combine(folder, Path.GetRandomFileName());
+        using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            JsonSerializer.Serialize(file, new Options(settings, manual));
+            file.Flush(true);
+        }
+        File.Move(tmp, FilePath, true);
+        if (settings.RetentionDays != retention) SetRetention(settings.RetentionDays);
+    }
+
+    private long Cutoff => DateTime.UtcNow.AddDays(-retention).Ticks;
+    private void SetRetention(int days)
+    {
+        retention = days is 1 or 7 or 30 ? days : 7;
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "DELETE FROM history WHERE ticks < $time; DELETE FROM baseline WHERE ticks < $time";
+        cmd.Parameters.AddWithValue("$time", Cutoff);
+        cmd.ExecuteNonQuery();
+    }
+
+    internal void Clear()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "PRAGMA secure_delete=ON; BEGIN; DELETE FROM history; DELETE FROM baseline; COMMIT;";
+        cmd.ExecuteNonQuery();
+    }
+
+    internal void Remember(EnvironmentStamp value)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "INSERT OR REPLACE INTO baseline(id,ticks,snapshot) VALUES(1,$time,$value)";
+        cmd.Parameters.AddWithValue("$time", DateTime.UtcNow.Ticks);
+        cmd.Parameters.AddWithValue("$value", JsonSerializer.Serialize(value));
+        cmd.ExecuteNonQuery();
+    }
+
+    internal EnvironmentStamp? Recall()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT snapshot FROM baseline WHERE id=1 AND ticks >= $time";
+        cmd.Parameters.AddWithValue("$time", Cutoff);
+        return cmd.ExecuteScalar() is string json ? JsonSerializer.Deserialize<EnvironmentStamp>(json) : null;
+    }
+
+    public static void SetAutoStart(bool enabled)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        if (enabled) key.SetValue("CC-RouteProtect", $"\"{Environment.ProcessPath}\" --tray");
+        else key.DeleteValue("CC-RouteProtect", false);
+    }
+
+    public void Append(GuardState state, string reason) => Append(state switch
+    {
+        GuardState.Protected => "已保护", GuardState.Switching => "验证中", GuardState.Blocked => "已阻断",
+        GuardState.Manual => "手动阻断", GuardState.Audit => "隔离测试", _ => "状态未知"
+    }, reason);
+
+    internal void Append(string status, string reason)
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO history(ticks,state,reason) VALUES ($time,$state,$reason);
+            DELETE FROM history WHERE ticks < $cutoff OR id <= (SELECT MAX(id)-500 FROM history);
+            """;
+        cmd.Parameters.AddWithValue("$time", DateTime.UtcNow.Ticks);
+        cmd.Parameters.AddWithValue("$cutoff", Cutoff);
+        cmd.Parameters.AddWithValue("$state", status);
+        cmd.Parameters.AddWithValue("$reason", reason);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<LogEntry> Read()
+    {
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT ticks,state,reason FROM history WHERE ticks >= $time ORDER BY id DESC LIMIT 500";
+        cmd.Parameters.AddWithValue("$time", Cutoff);
+        using var rows = cmd.ExecuteReader();
+        var list = new List<LogEntry>();
+        while (rows.Read()) list.Add(new(new DateTime(rows.GetInt64(0), DateTimeKind.Utc).ToLocalTime(), rows.GetString(1), rows.GetString(2)));
+        return list;
+    }
+
+    public void Export(string path)
+    {
+        static string Csv(string s) => "\"" + (s.TrimStart().FirstOrDefault() is '=' or '+' or '-' or '@' ? "'" : "") +
+            s.Replace("\"", "\"\"").Replace('\r', ' ').Replace('\n', ' ') + "\"";
+        using var writer = new StreamWriter(path, false, new UTF8Encoding(true));
+        writer.WriteLine("时间,状态,原因");
+        foreach (var row in Read()) writer.WriteLine($"{row.Time:yyyy-MM-dd HH:mm:ss},{Csv(row.Status)},{Csv(row.Reason)}");
+    }
+}

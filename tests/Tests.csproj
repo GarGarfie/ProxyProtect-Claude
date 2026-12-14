@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>RouteProtect.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../src/Core/Core.csproj" />
+    <ProjectReference Include="../src/Service/Service.csproj" />
+  </ItemGroup>
+</Project>

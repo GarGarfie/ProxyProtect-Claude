@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src stun:; base-uri 'none'; form-action 'none'">
+<title>浏览器 WebRTC 自检 | CC-RouteProtect</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fa;color:#1d3248;font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+main{margin:auto;max-width:740px;padding:8vh 24px 36px}header{color:#126d64;font-weight:650}
+h1{font-size:clamp(26px,5vw,38px);line-height:1.35;margin:.8em 0 .3em}h2{font-size:18px;margin:0}
+p{margin:.5em 0 1.6em;color:#40566c}aside{border-left:4px solid #c48232;padding:12px 18px;background:#fff5e5;color:#723f10}
+button{border:1px solid #0b6762;background:#0b6762;color:white;font:inherit;padding:9px 18px;border-radius:8px;margin:22px 8px 18px 0;cursor:pointer}
+#stop{background:white;color:#145753}button:disabled{opacity:.45;cursor:default}
+section{padding:22px;border-radius:12px;background:white;border:1px solid #dbe3ea}ul{padding-left:22px;overflow-wrap:anywhere}small{display:block;color:#52677a}
+</style>
+<main>
+<header>CC-RouteProtect</header>
+<h1>浏览器 WebRTC 自检</h1>
+<p>此页只检查当前浏览器。检测结果不能证明 Claude 桌面端的连接路径。</p>
+<aside>点击开始后，浏览器会通过 UDP 访问 Cloudflare 的 stun.cloudflare.com（端口 3478）。这可能绕过系统代理，让该服务看到你的真实公网 IP。</aside>
+<button id="start">同意并开始检测</button><button disabled id="stop">停止检测</button>
+<section aria-live="polite"><h2 id="result">尚未发起请求</h2><ul id="items"></ul>
+<small>页面会完整显示浏览器返回的候选地址，请留意截图中的隐私信息。部分浏览器仅提供 mDNS 主机名，页面不会尝试解析。检测不访问摄像头或麦克风，也不保存或上传检测报告。</small></section>
+</main>
+<script>
+'use strict';
+const start=document.querySelector('#start'), stop=document.querySelector('#stop'), title=document.querySelector('#result'), items=document.querySelector('#items');
+let active=null, timer, found=false, hasAddress=false;
+function finish(reason) {
+  const pc=active;
+  active=null;
+  clearTimeout(timer);
+  if(pc) pc.close();
+  start.disabled=false;stop.disabled=true;
+  title.textContent=reason || (!hasAddress?'浏览器未提供候选地址，实际路径未知':
+    found?'观察到浏览器的公网映射候选':'未观察到公网映射，实际路径未知');
+}
+function addressLabel(address){
+  if(!address) return '浏览器未提供地址';
+  if(address.includes(':')) return 'IPv6 '+address;
+  if(/^\d+\.\d+\.\d+\.\d+$/.test(address)) return 'IPv4 '+address;
+  if(/\.local\.?$/i.test(address)) return 'mDNS '+address;
+  return '主机名 '+address;
+}
+start.onclick=async()=>{
+  start.disabled=true;stop.disabled=false;found=false;hasAddress=false;items.replaceChildren();title.textContent='正在收集网络候选地址…';
+  let pc;
+  try {
+    pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}]});
+    active=pc;
+    const seen=new Set();
+    timer=setTimeout(()=>finish(),9000);
+    pc.onicecandidate=({candidate:c})=>{
+      if(active!==pc)return;
+      if(!c){finish();return;}
+      const address=c.address?.trim();
+      if(address)hasAddress=true;
+      if(address && c.type==='srflx')found=true;
+      const name=({host:'本机',srflx:'STUN 映射',relay:'中继',prflx:'对端反射'})[c.type]||'未知类型';
+      const label=[name,c.protocol?.toUpperCase(),addressLabel(address)].join('  ');
+      if(seen.has(label))return;
+      seen.add(label);const li=document.createElement('li');li.textContent=label;items.append(li);
+    };
+    pc.createDataChannel('test');
+    await pc.setLocalDescription(await pc.createOffer());
+  }catch{if(!pc||active===pc)finish('浏览器未能完成 WebRTC 自检，结果未知');}
+};
+stop.onclick=()=>finish('已停止检测');
+window.addEventListener('pagehide',()=>finish('已关闭检测'));
+</script>
+</html>

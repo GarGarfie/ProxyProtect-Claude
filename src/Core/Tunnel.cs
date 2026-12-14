@@ -1,0 +1,174 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace RouteProtect.Core;
+
+internal sealed class Tunnel(int port) : ITunnel
+{
+    private Process? core;
+    private Microsoft.Win32.SafeHandles.SafeFileHandle? job;
+    private readonly CancellationTokenSource lifetime = new();
+    internal CancellationToken Lifetime => lifetime.Token;
+    internal RemoteChecks.ExitDetails Details { get; } = new();
+    public int Pid => core?.Id ?? 0;
+    public bool Healthy
+    {
+        get
+        {
+            try
+            {
+                return core is { HasExited: false } process && LocalPorts.Owner(port) == process.Id
+                    && !lifetime.IsCancellationRequested;
+            }
+            catch (InvalidOperationException) { return false; } // Concurrent revocation.
+        }
+    }
+
+    public static JsonObject Configuration(ProxySnapshot snapshot, IPAddress address, int localPort, string bind)
+    {
+        var proxy = (JsonObject)snapshot.Outbound.DeepClone();
+        if (proxy["type"]?.ToString() is not ("shadowsocks" or "vless" or "trojan") || !GuardProtocol.PublicIp(address))
+            throw new AdapterError("不支持该节点类型或地址。");
+        proxy["tag"] = "proxy";
+        proxy["server"] = address.ToString();
+        if (bind != "") proxy["bind_interface"] = bind;
+        return new JsonObject
+        {
+            ["log"] = new JsonObject { ["disabled"] = true },
+            ["inbounds"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "http", ["listen"] = "127.0.0.1", ["listen_port"] = localPort
+            }),
+            ["outbounds"] = new JsonArray(proxy),
+            ["route"] = new JsonObject { ["final"] = "proxy" }
+        };
+    }
+
+    public static async Task<IPAddress> Resolve(ProxySnapshot snapshot, CancellationToken token)
+    {
+        var host = snapshot.Outbound["server"]!.GetValue<string>();
+        var ips = IPAddress.TryParse(host, out var parsed) ? [parsed] : await Dns.GetHostAddressesAsync(host, token);
+        return ips.Where(GuardProtocol.PublicIp).OrderBy(a => a.AddressFamily != AddressFamily.InterNetwork)
+            .FirstOrDefault() ?? throw new AdapterError("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。");
+    }
+
+    public async Task Start(JsonObject config, CancellationToken token)
+    {
+        using (var file = File.OpenRead(GuardProtocol.Worker))
+            if (Convert.ToHexString(await SHA256.HashDataAsync(file, token)) != GuardProtocol.WorkerHash)
+                throw new AdapterError("专用代理程序完整性校验失败。");
+
+        var info = new ProcessStartInfo(GuardProtocol.Worker, "run -c stdin")
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(GuardProtocol.Worker)!,
+            RedirectStandardInput = true, RedirectStandardError = true, RedirectStandardOutput = true,
+            StandardInputEncoding = new UTF8Encoding(false)
+        };
+        foreach (var name in new[] { "ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY" }) info.Environment.Remove(name);
+        core = Process.Start(info) ?? throw new AdapterError("无法启动专用代理。");
+        job = WorkerJob.Attach(core);
+        core.BeginErrorReadLine();
+        core.BeginOutputReadLine();
+        await core.StandardInput.WriteAsync(config.ToJsonString().AsMemory(), token);
+        core.StandardInput.Close();
+        for (int i = 0; i < 40 && !core.HasExited; ++i)
+        {
+            if (Healthy) return;
+            await Task.Delay(50, token);
+        }
+        throw new AdapterError("专用代理启动失败或监听端口归属不一致。");
+    }
+
+    // All checks share the same PID-verified local endpoint. Never resolve the destination on this side.
+    internal async ValueTask<NetworkStream> ConnectLocal(CancellationToken token)
+    {
+        if (!Healthy) throw new IOException();
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            await socket.ConnectAsync(IPAddress.Loopback, port, token);
+            if (!Healthy) throw new IOException();
+            return new NetworkStream(socket, true);
+        }
+        catch { socket.Dispose(); throw; }
+    }
+
+    // Keep normal TLS hostname, server EKU and trust checks. Avoid side requests for missing issuers.
+    internal static SslClientAuthenticationOptions TlsOptions() => new()
+    {
+        CertificateChainPolicy = new()
+        {
+            DisableCertificateDownloads = true,
+            RevocationMode = X509RevocationMode.NoCheck,
+            ApplicationPolicy = { new Oid("1.3.6.1.5.5.7.3.1") }
+        }
+    };
+
+    internal HttpClient ViaTunnel()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            Proxy = new WebProxy(IPAddress.Loopback.ToString(), port),
+            UseProxy = true, AllowAutoRedirect = false, UseCookies = false,
+            ActivityHeadersPropagator = null,
+            SslOptions = TlsOptions(),
+            MaxResponseHeadersLength = 32,
+            ConnectCallback = async (ctx, token) =>
+            {
+                if (ctx.DnsEndPoint.Host != "127.0.0.1" || ctx.DnsEndPoint.Port != port)
+                    throw new IOException();
+                return await ConnectLocal(token);
+            }
+        };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 16384 };
+    }
+
+    public async Task<bool> Probe(CancellationToken token)
+    {
+        try
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, token);
+            using var client = ViaTunnel();
+            using var request = new HttpRequestMessage(HttpMethod.Head, "https://claude.ai/");
+            using var result = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, both.Token);
+            // A TLS-authenticated HTTP error still establishes the tunnel. It is not an account check.
+            return Healthy && result.StatusCode != HttpStatusCode.ProxyAuthenticationRequired;
+        }
+        catch { return false; }
+    }
+
+    public async Task<(string Ip, string Country)> Lookup()
+    {
+        try
+        {
+            using var client = ViaTunnel();
+            var json = JsonNode.Parse(await client.GetStringAsync("https://api.country.is/", lifetime.Token));
+            if (!IPAddress.TryParse(json?["ip"]?.ToString(), out var ip) ||
+                !GuardProtocol.PublicIp(ip) || !Healthy) return ("", "");
+            var code = json?["country"]?.ToString() ?? "";
+            if (code.Length != 2 || !code.All(char.IsAsciiLetterUpper)) return ("", "");
+            return (ip.ToString(), code);
+        }
+        catch { return ("", ""); }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        job?.Dispose();
+        if (core is { } child)
+        {
+            try { if (!child.HasExited) { child.Kill(); child.WaitForExit(500); } }
+            catch (Exception) { /* The independent WFP lease is dropped on all error paths. */ }
+            child.Dispose();
+            core = null;
+        }
+    }
+}

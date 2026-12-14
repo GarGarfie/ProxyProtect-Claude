@@ -1,0 +1,93 @@
+#requires -Version 5.1
+#requires -RunAsAdministrator
+[CmdletBinding()]
+param()
+. (Join-Path $PSScriptRoot 'CC-RouteProtect.Common.ps1')
+
+Write-Warning 'This installs a LocalSystem service and machine-wide WFP rules. Packaged Claude and its helpers will be blocked for all accounts until verified. Other applications keep their network settings.'
+Assert-RouteProtectClosed -AllowPortable
+Assert-RouteProtectPath $PSScriptRoot
+Assert-RouteProtectPath $rpProgramFiles
+Assert-RouteProtectPath ([IO.Path]::GetDirectoryName($rpShortcut))
+if ((Test-Path -LiteralPath $rpHome) -or (Test-Path -LiteralPath $rpShortcut) -or
+    (Get-Service -Name $rpService -ErrorAction SilentlyContinue)) {
+    throw 'Existing directory, shortcut or service detected. Uninstall the existing copy first.'
+}
+$claude = Get-RouteProtectClaude
+foreach ($required in 'app\CC-RouteProtect.exe','service\RouteProtect.Service.exe',
+    'engine\sing-box.exe','Uninstall.ps1','Set-Verification.ps1','CC-RouteProtect.Common.ps1') {
+    Assert-RouteProtectPath (Join-Path $PSScriptRoot $required)
+}
+if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'engine\sing-box.exe') -Algorithm SHA256).Hash -ne $rpWorkerHash) {
+    throw 'Unsupported engine. Use the pinned release bundle.'
+}
+$payload = @(foreach ($dir in 'app','service','engine') {
+    $source = Join-Path $PSScriptRoot $dir
+    Get-Item -LiteralPath $source
+    Get-RouteProtectTree $source
+})
+foreach ($filename in 'Uninstall.ps1','Set-Verification.ps1','CC-RouteProtect.Common.ps1') {
+    $payload += Get-Item -LiteralPath (Join-Path $PSScriptRoot $filename)
+}
+
+$createdService = $false
+$createdShortcut = $false
+New-Item -Path $rpHome -ItemType Directory | Out-Null
+try {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.SetOwner($rpAdmins)
+    foreach ($identity in $rpSystem,$rpAdmins,$rpSid) {
+        $rights = if ($identity.Value -eq $rpSid.Value) { 'ReadAndExecute' } else { 'FullControl' }
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $identity,$rights,'ContainerInherit,ObjectInherit','None','Allow'))
+    }
+    Set-Acl -LiteralPath $rpHome -AclObject $acl
+    Assert-RouteProtectOwnership $rpHome
+    foreach ($item in $payload) {
+        $relative = $item.FullName.Substring($PSScriptRoot.Length + 1)
+        $destination = [IO.Path]::GetFullPath((Join-Path $rpHome $relative))
+        if (-not $destination.StartsWith(($rpHome + '\'),[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Unexpected package path.'
+        }
+        if ($item.PSIsContainer) { [IO.Directory]::CreateDirectory($destination) | Out-Null }
+        else { [IO.File]::Copy($item.FullName, $destination, $false) }
+    }
+    [IO.File]::WriteAllText((Join-Path $rpHome 'owner.sid'), $rpSid.Value, $rpUtf8)
+    [IO.File]::WriteAllText((Join-Path $rpHome 'claude.path'), $claude, $rpUtf8)
+    [IO.File]::WriteAllText($rpMode, 'pending', $rpUtf8)
+    $manifest = @{
+        Product='CC-RouteProtect/v1'; Owner=$rpSid.Value; Root=$rpHome
+        ServiceHash=(Get-FileHash -LiteralPath $rpServiceExe -Algorithm SHA256).Hash
+        Entries=@(Get-RouteProtectTree $rpHome | ForEach-Object { $_.FullName.Substring($rpHome.Length + 1) })
+    }
+    [IO.File]::WriteAllText($rpMarker, ($manifest | ConvertTo-Json -Depth 4), $rpUtf8)
+    foreach ($entry in Get-RouteProtectTree $rpHome) {
+        $childAcl = Get-Acl -LiteralPath $entry.FullName
+        if ($childAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $rpAdmins.Value) {
+            $childAcl.SetOwner($rpAdmins)
+            Set-Acl -LiteralPath $entry.FullName -AclObject $childAcl
+        }
+    }
+    if (Get-RouteProtectInstallation) { throw 'Unexpected service appeared during installation.' }
+    if ((Get-FileHash -LiteralPath $rpEngine -Algorithm SHA256).Hash -ne $rpWorkerHash) {
+        throw 'Engine changed during installation.'
+    }
+    Assert-RouteProtectClosed -AllowPortable
+    New-Service -Name $rpService -BinaryPathName ('"' + $rpServiceExe + '"') -DependsOn 'BFE' -StartupType Automatic -DisplayName 'CC-RouteProtect' | Out-Null
+    $createdService = $true
+    Start-Service -Name $rpService
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($rpShortcut)
+    $link.TargetPath = $rpApp
+    $link.WorkingDirectory = [IO.Path]::GetDirectoryName($rpApp)
+    $link.Save()
+    $createdShortcut = $true
+    Write-Host 'CC-RouteProtect installed. Access is pending. Validate in an isolated Windows VM before enabling this build.'
+}
+catch {
+    $failure = $_
+    if ($createdService) { Remove-RouteProtectService }
+    if ($createdShortcut) { Remove-Item -LiteralPath $rpShortcut }
+    Remove-RouteProtectFiles
+    throw $failure
+}

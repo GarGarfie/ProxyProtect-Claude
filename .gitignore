@@ -1,0 +1,17 @@
+/.local/
+/artifacts/
+**/bin/
+**/obj/
+.vs/
+**/.watermarks-backups/
+*.user
+*.db*
+*.log
+*.pfx
+*.key
+.env
+settings.json
+config.json
+*.yaml
+*.zip
+*.dmp

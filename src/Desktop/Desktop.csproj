@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>CC-RouteProtect</AssemblyName>
+    <RootNamespace>RouteProtect.Desktop</RootNamespace>
+    <ApplicationIcon>RouteProtect.ico</ApplicationIcon>
+    <Product>CC-RouteProtect</Product>
+    <Description>Claude Desktop 网络保护工具</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Core\Core.csproj" />
+    <Resource Include="Artwork\*.png" />
+    <Content Include="BrowserCheck.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

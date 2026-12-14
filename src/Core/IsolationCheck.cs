@@ -1,0 +1,137 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json.Nodes;
+
+namespace RouteProtect.Core;
+
+// Exercise production session transitions without accessing the system service,
+// real proxy, external DNS or any existing application. All test sockets bind to localhost.
+internal static class IsolationCheck
+{
+    private sealed class TestGuard : IGuardChannel
+    {
+        public bool Connected { get; private set; }
+        public bool Allowed { get; private set; }
+        public Task<Reply> Send(Request request, CancellationToken token)
+        {
+            Connected = true;
+            if (request.Op == "Enable") Allowed = true;
+            if (request.Op == "Block") Allowed = false;
+            return Task.FromResult(new Reply(true, "Audit", "loopback", false));
+        }
+        public void Dispose() { Allowed = Connected = false; }
+    }
+
+    private sealed class TestChannel : ITunnel
+    {
+        private readonly TcpListener server = new(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
+        public TcpClient? Peer;
+        public bool Healthy { get; private set; }
+        public int Pid => 1;
+        public int Port { get; private set; }
+        public Task Start(JsonObject config, CancellationToken token)
+        {
+            server.Start();
+            Port = ((IPEndPoint)server.LocalEndpoint).Port;
+            Healthy = true;
+            return Task.CompletedTask;
+        }
+        public async Task<TcpClient> Join(CancellationToken token)
+        {
+            var socket = new TcpClient(AddressFamily.InterNetwork);
+            try
+            {
+                await socket.ConnectAsync(IPAddress.Loopback, Port, token);
+                Peer = await server.AcceptTcpClientAsync(token);
+                var bytes = new byte[1];
+                await Peer.GetStream().WriteAsync(new byte[] {42}, token);
+                await socket.GetStream().ReadExactlyAsync(bytes, token);
+                if (bytes[0] != 42) throw new IOException();
+                return socket;
+            }
+            catch { socket.Dispose(); throw; }
+        }
+        public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
+        public Task<(string Ip, string Country)> Lookup() => throw new InvalidOperationException();
+        public void Dispose()
+        {
+            Healthy = false;
+            Peer?.Dispose();
+            server.Dispose();
+        }
+    }
+
+    private sealed class Lab : SessionEnvironment
+    {
+        public bool Direct, Offline, Stale;
+        public TestChannel? Channel;
+        public override string CurrentPackage() => "loopback";
+        public override ITunnel CreateTunnel(int port) => Channel = new();
+        public override void Route(IPAddress address, string bind) { }
+        public override string Verify(Settings settings, ProxySnapshot snapshot) => "";
+        public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort)
+            => new(true, Stale, "模拟", "未观测");
+        public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token)
+        {
+            if (Offline) throw new AdapterError("代理已关闭。");
+            if (Direct)
+                return Task.FromResult(ProxyAdapter.FromDocuments(new Settings { Client = "Mihomo" },
+                    "external-controller: 127.0.0.1:9000", """{"mode":"direct"}""", "{}"));
+            return Task.FromResult(new ProxySnapshot
+            {
+                Mode = "Rule", Node = "fixture", Port = 1, ApiPort = 2, Revision = "fixture",
+                // A numeric placeholder satisfies the same config validator. No upstream socket exists.
+                Outbound = new JsonObject { ["type"]="shadowsocks", ["server"]="1.1.1.1", ["server_port"]=443 }
+            });
+        }
+    }
+
+    private static async Task Scenario(bool direct, CancellationToken ct)
+    {
+        var guard = new TestGuard();
+        var lab = new Lab();
+        using var session = new Session(guard, lab);
+        Task<Dashboard> Step() => session.Step(new(), false, true, true, _ => { }, ct);
+        if ((await Step()).State != GuardState.Switching || (await Step()).State != GuardState.Audit || !guard.Allowed)
+            throw new InvalidOperationException();
+        var channel = lab.Channel!;
+        using var old = await channel.Join(ct);
+        lab.Direct = direct;
+        lab.Offline = !direct;
+        var failed = await Step();
+        if (failed.State != GuardState.Blocked || guard.Allowed || channel.Healthy ||
+            (direct && !failed.Reason.Contains("直连"))) throw new InvalidOperationException();
+        try
+        {
+            if (await old.GetStream().ReadAsync(new byte[1], ct) != 0) throw new InvalidOperationException();
+        }
+        catch (IOException) { }
+        using var retry = new TcpClient(AddressFamily.InterNetwork);
+        try
+        {
+            await retry.ConnectAsync(IPAddress.Loopback, channel.Port, ct);
+            throw new InvalidOperationException();
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused) { }
+        lab.Offline = lab.Direct = false;
+        lab.Stale = true;
+        if ((await Step()).State != GuardState.Switching || (await Step()).State != GuardState.Blocked || guard.Allowed)
+            throw new InvalidOperationException();
+    }
+
+    internal static async Task<Finding> Run(CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            await Scenario(false, timeout.Token);
+            await Scenario(true, timeout.Token);
+            return new("01","通过","代理退出与切换直连的模拟均关闭旧连接、拒绝新连接，模拟残留时未放行。仍需实机抓包。","本机回环模拟");
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            return new("01","异常","本机回环模拟未完成或未通过。请检查本机回环通信和端口占用后重测。","本机回环模拟");
+        }
+    }
+}
