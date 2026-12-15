@@ -13,12 +13,12 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.1.0"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.0"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#core-features">Core features</a> ·
+  <a href="#features">Features</a> ·
   <a href="#supported-scope-and-boundaries">Supported scope</a> ·
   <a href="#command-line">Command line</a> ·
   <a href="#usage-notes-and-disclaimer">Usage notes</a> ·
@@ -48,24 +48,24 @@ The UI supports **English, 简体中文, and Русский** (auto-detected fro
 
 The dashboard switches illustrations and status hints according to the current protection state; all artwork loads offline.
 
-## Core features
+## Features
 
-- **Kernel-level anti-leak and auto cut-off:** Uses Windows Filtering Platform (WFP) rules to lock Claude Desktop (including bundled helpers) and officially signed Claude Code inside a dedicated loopback tunnel, cutting traffic automatically on proxy drop, switch to DIRECT, Wi-Fi/network changes, or sleep/wake. Optional toggles include early boot-time protection, persistent block rules on exit, and official Desktop proxy policy sync.
-- **Claude Code / CLI and local MCP protection:** Automatically discovers `claude.exe` binaries across install channels and verifies offline `Anthropic, PBC` signatures, with one-click sidebar jump and fix guides for invalid copies. Includes a PowerShell wrapper, dual Hook gates, IDE anti-leak env sync, and opt-in per-service **Targeted Local MCP Proxy** with lossless restore.
-- **Live dashboard and 21 network checks:** Streamlined 5-tab sidebar (**Dashboard / Proxy / Diagnostics / History / Settings**). The dashboard shows exit region, IP/ISP, protected components, dual-stack live TCP connections, real-time kernel block logs, and tiered leak risks; **Diagnostics** covers local checks, tunnel checks (including STUN/WebRTC and public IPv6 leak probes), and deep checks (multi-source exit verification, MITM check, and automatic exit-policy circuit breaker).
-- **Anti-leak utilities:** Built-in isolated **Safe Browser** (disables QUIC, non-proxied WebRTC, and extensions), one-click orphan process cleanup, inspect-before-confirm Desktop login-residue cleanup, and automatic update checks.
+- **Direct-connection blocking and auto cut-off:** Uses Windows Firewall (WFP) rules to keep Claude Desktop (including bundled helpers) and officially signed Claude Code inside a dedicated local tunnel, pausing traffic automatically if the proxy drops, switches to DIRECT, the network changes, or the PC wakes from sleep. Optional toggles include early boot protection, keeping block rules after exit, and syncing the official Desktop proxy policy.
+- **Claude Code and local MCP management:** Automatically finds `claude.exe` binaries from different install sources and verifies `Anthropic, PBC` signatures offline, with a one-click jump and fix guide in the sidebar for invalid copies. Includes a PowerShell wrapper, dual Hook gates, IDE env sync, and opt-in per-service local MCP proxying in **Settings** (with one-click restore).
+- **Live status and 21 network checks:** View exit region, IP/ISP, protected components, active connections, real-time block logs, and outbound risks on the **Dashboard**. **Diagnostics** includes local checks, tunnel checks (STUN/WebRTC and public IPv6), and deep checks (multi-source exit verification, certificate check, and automatic cut-off on policy mismatch).
+- **Helper tools:** Built-in isolated **Safe Browser** (disables QUIC, non-proxied WebRTC, and extensions), one-click orphan process cleanup, preview-before-confirm Desktop login-residue cleanup, and automatic update checks.
 
 ## Supported scope and boundaries
 
-| Mode | Supported clients | Isolation level |
+| Mode | Supported Clients | How Traffic Is Isolated |
 | --- | --- | --- |
-| **v2rayN** | v2rayN (sing-box / Xray core) | Direct node-level: permits only the active node's remote IP and port |
-| **Clash / Mihomo Family** | Clash Verge Rev, Mihomo Party, FlClash, Nyanpasu, etc. | Direct node-level: follows the selected policy group or GLOBAL node |
-| **Generic sing-box Core** | Hiddify, NekoBox, Karing, and standalone sing-box | Direct node-level: reads local config and loopback control API |
-| **Generic Local Proxy** | Any local HTTP / SOCKS5 proxy client | Loopback port-level: restricts engine to that local port and verifies process |
-| **Generic VPN Adapter** | WireGuard, OpenVPN, Tailscale, and virtual-NIC VPNs | Interface Kill-Switch: allows outbound traffic only through the VPN adapter |
+| **v2rayN** | v2rayN (sing-box / Xray core) | Allows traffic only to the active node's remote IP and port |
+| **Clash / Mihomo Family** | Clash Verge Rev, Mihomo Party, FlClash, Nyanpasu, etc. | Follows the selected policy group or GLOBAL and allows only that node's IP and port |
+| **Generic sing-box Core** | Hiddify, NekoBox, Karing, and standalone sing-box | Reads the local config and control API and allows only the current outbound node |
+| **Generic Local Proxy** | Any local HTTP / SOCKS5 proxy client | Allows traffic only to the specified local proxy port and checks the listening process |
+| **Generic VPN Adapter** | WireGuard, OpenVPN, Tailscale, and virtual-NIC VPNs | Allows outbound traffic only through the chosen VPN adapter and blocks if it disconnects |
 
-Direct node-level modes support Shadowsocks, VLESS (including Reality), Trojan, VMess, Hysteria2, and TUIC.
+The first three node modes support Shadowsocks, VLESS (including Reality), Trojan, VMess, Hysteria2, and TUIC.
 
 - **Protected:** Claude Desktop (Microsoft Store and official standalone installs, including bundled helpers and host `cowork-svc.exe`) and `Anthropic, PBC`-signed `claude.exe`.
 - **Outside single-process WFP scope:** Normal external browsers, the Cowork Linux VM, and third-party local MCP child processes (local MCP servers can opt in to Targeted Local MCP Proxy in **Settings**, or route via global TUN in your proxy client).
@@ -91,6 +91,10 @@ Run `ppc.exe` inside the `app` directory (online checks require an active tunnel
 
 - **Verification and uninstall:** After first install or a Claude Desktop upgrade, follow the [Verification Guide](docs/Verification.md) (real-machine results are in the [Test Report](docs/TestReport.md)). Uninstall via Windows **Settings → Apps** or run `Uninstall.ps1` as administrator (your settings and history are preserved).
 - **Disclaimer:** This is an independent project with no affiliation with Anthropic. It is designed to reduce accidental direct connections and cannot guarantee account standing; follow applicable local rules and terms of service.
+
+## Contributing
+
+Contributions of any kind are welcome—bug reports, feature ideas, code improvements, translation fixes, or making these docs clearer and easier to read. Feel free to open an Issue or Pull Request.
 
 ## License
 

@@ -140,8 +140,8 @@ internal static class LocalChecks
         Dashboard state, IReadOnlyList<ClaudeCodeBinary> codeBinaries)
     {
         List<string> facts = [], problems = [];
-        if (!OperatingSystem.IsWindowsVersionAtLeast(10,0,22000) || !Environment.Is64BitProcess)
-            problems.Add(L10n.T("请使用 Windows 11 x64。", "Windows 11 x64 is required.", "Требуется Windows 11 x64."));
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362) || !Environment.Is64BitProcess)
+            problems.Add(L10n.T("请使用 Windows 10（1903+）或 Windows 11 x64。", "Windows 10 (1903+) or Windows 11 x64 is required.", "Требуется Windows 10 (1903+) или Windows 11 x64."));
         if (path == "") problems.Add(L10n.T("未识别受支持的 Claude 软件包。", "No supported Claude Desktop package detected.", "Поддерживаемый пакет Claude Desktop не обнаружен."));
         if (snapshot == null) problems.Add(failure);
         else

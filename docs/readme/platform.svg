@@ -1,17 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 265 26" width="265" height="26" role="img" aria-labelledby="title">
-  <title id="title">Windows 11 · x64 · v1.1.0</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 293 26" width="293" height="26" role="img" aria-labelledby="title">
+  <title id="title">Windows 10 / 11 · x64 · v1.1.0</title>
   <g fill="#fff" font-family="Segoe UI,Arial,sans-serif" font-size="12.5" font-weight="600">
-    <rect width="112" height="26" rx="6" fill="#1763a3"/>
+    <rect width="140" height="26" rx="6" fill="#1763a3"/>
     <path d="M10 7h5.3v5.3H10zM16.7 7H22v5.3h-5.3zM10 13.7h5.3V19H10zM16.7 13.7H22V19h-5.3z"/>
-    <text x="30" y="17.5">Windows 11</text>
-    <rect x="119" width="61" height="26" rx="6" fill="#126451"/>
-    <g fill="none" stroke="#fff" stroke-width="1.25" stroke-linecap="round" transform="translate(128 6.5)">
+    <text x="30" y="17.5">Windows 10 / 11</text>
+    <rect x="147" width="61" height="26" rx="6" fill="#126451"/>
+    <g fill="none" stroke="#fff" stroke-width="1.25" stroke-linecap="round" transform="translate(156 6.5)">
       <rect x="2" y="2" width="9" height="9" rx="1.4"/>
       <path d="M4.5 0v2M8.5 0v2M4.5 11v2M8.5 11v2M0 4.5h2M0 8.5h2M11 4.5h2M11 8.5h2M5 5h3v3H5z"/>
     </g>
-    <text x="147" y="17.5">x64</text>
-    <rect x="187" width="78" height="26" rx="6" fill="#a94e2a"/>
-    <path d="M198 7h6l6 6-6 6-6-6Zm3 3h.4" fill="none" stroke="#fff" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="216" y="17.5">v1.1.0</text>
+    <text x="175" y="17.5">x64</text>
+    <rect x="215" width="78" height="26" rx="6" fill="#a94e2a"/>
+    <path d="M226 7h6l6 6-6 6-6-6Zm3 3h.4" fill="none" stroke="#fff" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="244" y="17.5">v1.1.0</text>
   </g>
 </svg>

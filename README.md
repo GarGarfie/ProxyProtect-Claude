@@ -13,12 +13,12 @@
 <p align="center"> 检测到代理中断、直连或网卡断开时禁止 Claude 联网，保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.1.0"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.0"></a>
 </p>
 
 <p align="center">
   <a href="#快速开始">快速开始</a> ·
-  <a href="#核心功能">核心功能</a> ·
+  <a href="#主要功能">主要功能</a> ·
   <a href="#支持范围与安全边界">支持范围</a> ·
   <a href="#常用命令行">命令行</a> ·
   <a href="#使用说明与免责声明">使用说明</a> ·
@@ -48,24 +48,24 @@
 
 仪表盘会随保护状态切换插画与状态提示，所有素材本地离线加载。
 
-## 核心功能
+## 主要功能
 
-- **内核级防直连与自动断流**：通过 Windows 防火墙内核规则（WFP）将 Claude Desktop（含包内辅助程序）与官方签名 Claude Code 锁在专用回环通道内；代理掉线、切直连、网络/Wi-Fi 切换或休眠唤醒时自动断流。支持按需开启「开机早期防漏」「退出后保持持久阻断规则」与「同步官方桌面代理策略」。
-- **Claude Code / CLI 与本地 MCP 保护**：全渠道自动发现本机 `claude.exe` 并离线校验 `Anthropic, PBC` 签名，异常项可在左下角一键定位并查看处理指引；内置 PowerShell 包装函数、双重 Hook 门禁、IDE 防漏变量同步，以及按需勾选、可无损还原的「本地 MCP 定向代理」。
-- **实时仪表盘与 21 项网络检测**：侧栏精简为 5 页（仪表盘 / 代理管理 / 网络检测 / 保护记录 / 设置），仪表盘直览出口地区、IP/运营商、受保护组件、双栈活跃连接、实时拦截日志与分级防漏风险；「网络检测」涵盖本机快检、通道检测（含 STUN/WebRTC 与公网 IPv6 防漏）和联网深检（多源出口核验、MITM 检测与异常自动熔断）。
-- **实用防漏工具**：内置隔离配置的「安全登录浏览器」（禁用 QUIC、非代理 WebRTC 与扩展）、一键清理残留进程、先盘点后确认的桌面登录痕迹清理，以及自动检查更新。
+- **防直连与断流保护**：用 Windows 防火墙（WFP）把 Claude Desktop（含包内辅助程序）和官方签名的 Claude Code 限制在专用本地通道里；代理掉线、切回直连、切换网络或休眠唤醒时自动暂停联网。按需可开启「开机早期防漏」「退出后保持持久阻断规则」和「同步官方桌面代理策略」。
+- **Claude Code 与本地 MCP 管理**：自动找出本机各个安装来源的 `claude.exe` 并离线校验 `Anthropic, PBC` 签名，异常文件可在左下角点开定位并查看处理办法；支持 PowerShell 包装函数、双重 Hook 门禁、IDE 防漏变量同步，也可在「设置」里按需勾选单个本地 MCP 走专用通道（支持一键还原）。
+- **实时状态与 21 项网络检测**：仪表盘一屏查看出口地区、IP 与运营商、受保护组件、活跃连接、实时拦截日志及外连风险；「网络检测」包含本机快检、通道检测（含 STUN/WebRTC 和公网 IPv6 检查）与联网深检（出口交叉核验、证书劫持检查、异常自动断流）。
+- **辅助工具**：内置独立配置的「安全登录浏览器」（禁用 QUIC、非代理 WebRTC 和扩展）、一键清理残留进程、先盘点后确认的桌面登录痕迹清理，以及自动检查更新。
 
 ## 支持范围与安全边界
 
-| 模式 | 支持客户端 | 隔离级别与说明 |
+| 模式 | 支持的客户端 | 隔离说明 |
 | --- | --- | --- |
-| **v2rayN** | v2rayN（sing-box / Xray 内核） | 精细节点级：仅放行当前选中节点的远端 IP 与端口 |
-| **Clash / Mihomo 家族** | Clash Verge Rev、Mihomo Party、FlClash、Nyanpasu 等 | 精细节点级：跟随所选策略组或全局节点 |
-| **sing-box 通用内核** | Hiddify、NekoBox、Karing 及独立 sing-box | 精细节点级：读取本机配置与回环控制接口 |
-| **通用本地代理** | 任意本地 HTTP / SOCKS5 代理客户端 | 回环端口级：仅放行指定本地代理端口并核验进程 |
-| **通用 VPN 虚拟网卡** | WireGuard、OpenVPN、Tailscale 等虚拟网卡 VPN | 网卡级 Kill-Switch：仅允许经目标 VPN 网卡出站 |
+| **v2rayN** | v2rayN（sing-box / Xray 内核） | 仅放行当前选中节点的远端 IP 与端口 |
+| **Clash / Mihomo 家族** | Clash Verge Rev、Mihomo Party、FlClash、Nyanpasu 等 | 跟随所选策略组或全局节点，仅放行对应节点 IP 与端口 |
+| **sing-box 通用内核** | Hiddify、NekoBox、Karing 及独立 sing-box | 读取本机配置与控制接口，仅放行当前出站节点 |
+| **通用本地代理** | 任意本地 HTTP / SOCKS5 代理客户端 | 仅放行指定的本地代理端口并核对监听进程 |
+| **通用 VPN 虚拟网卡** | WireGuard、OpenVPN、Tailscale 等虚拟网卡 VPN | 仅允许经目标 VPN 虚拟网卡出站，断连即阻断 |
 
-精细节点模式支持 Shadowsocks、VLESS（含 Reality）、Trojan、VMess、Hysteria2 与 TUIC 协议。
+前三种节点模式支持 Shadowsocks、VLESS（含 Reality）、Trojan、VMess、Hysteria2 和 TUIC 协议。
 
 - **受保护**：Claude Desktop（商店版与官方独立版，含包内辅助程序与宿主机 `cowork-svc.exe`）及通过 `Anthropic, PBC` 签名的 `claude.exe`。
 - **不在单进程 WFP 范围内**：外部普通浏览器、Cowork Linux 虚拟机与第三方本地 MCP 子进程（本地 MCP 可在「设置」中按需开启定向代理，或由代理客户端开启全局 TUN 接管）。
@@ -91,6 +91,10 @@
 
 - **验证与卸载**：首次安装或 Claude Desktop 升级后请参考 [验证指南](docs/Verification.md) 完成本机核验（真机实测见 [测试报告](docs/TestReport.md)）；卸载可直接通过 Windows「设置 → 应用」或以管理员运行 `Uninstall.ps1`（会保留个人配置与记录）。
 - **免责声明**：本项目独立开发，与 Anthropic 无隶属关系；工具旨在减少意外直连，无法保证账号状态，请遵守所在地区法规与服务条款。
+
+## 欢迎贡献
+
+欢迎任何形式的贡献——无论是提交 Bug 反馈、功能建议、改进代码、完善翻译，还是把这份说明页改得更清晰易懂，都可以直接提 Issue 或 Pull Request。
 
 ## 许可证
 
