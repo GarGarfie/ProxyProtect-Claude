@@ -41,7 +41,12 @@ public partial class MainWindow : Window
     private sealed record ConnRowItem(string Subject, string Family, string Endpoint, string TcpState, string Verdict, string Fill, string Ink);
     private sealed record DropRowItem(string Time, string Subject, string Protocol, string Target, string Reason);
     private sealed record ChildRowItem(string ProcessName, string PidText, string ParentRole, string Remote);
-    private sealed record ClaudeCodeRowItem(string Path, string Title, string BadgeText, string Detail, Visibility DetailVisibility, string CardFill, string CardBorder, string BadgeFill, string BadgeInk);
+    private sealed record ClaudeCodeRowItem(
+        string Path, string Title, string BadgeText, string Detail, Visibility DetailVisibility,
+        string CardFill, string CardBorder, string BadgeFill, string BadgeInk,
+        Visibility AdviceVisibility, string ExplanationText, string AdviceText,
+        string FixCmd1Label, string FixCmd1, Visibility FixCmd1Visibility,
+        string FixCmd2Label, string FixCmd2, Visibility FixCmd2Visibility);
     private readonly DesktopController? _controller;
     private readonly RadioButton[] _tabs;
     private readonly FrameworkElement[] _pages;
@@ -1391,9 +1396,97 @@ public partial class MainWindow : Window
         }
     }
 
+    private void CopyClaudeCodeFixClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string rawCmd } || string.IsNullOrWhiteSpace(rawCmd)) return;
+        string cmd = rawCmd.Trim();
+        try
+        {
+            Clipboard.SetText(cmd);
+            Notify($"已复制命令：{cmd}");
+        }
+        catch (Exception)
+        {
+            Notify("复制命令失败，请稍后重试。");
+        }
+    }
+
+    private static (string Explanation, string Advice, string Cmd1Label, string Cmd1, string Cmd2Label, string Cmd2) BuildClaudeCodeAdvice(
+        ClaudeCodeBinary binary, int validCount)
+    {
+        string detail = binary.Detail ?? "";
+        string cause =
+            detail.Contains("损坏", StringComparison.Ordinal) ||
+            detail.Contains("无效", StringComparison.Ordinal) ||
+            detail.Contains("哈希", StringComparison.Ordinal)
+                ? "该文件未通过签名完整性校验（常见于旧版下载/写入受损、旧包签名瑕疵或曾被修改），已被单独阻断"
+            : detail.Contains("Anthropic", StringComparison.OrdinalIgnoreCase) ||
+              detail.Contains("签发", StringComparison.Ordinal) ||
+              detail.Contains("签名者", StringComparison.Ordinal)
+                ? "该文件并非由 Anthropic, PBC 官方签发，已被单独阻断"
+            : detail.Contains("无签名", StringComparison.Ordinal) ||
+              detail.Contains("未签名", StringComparison.Ordinal)
+                ? "该文件未包含有效数字签名，已被单独阻断"
+            : "该文件未通过 Windows 官方签名校验，已被单独阻断";
+        string suffix = validCount > 0 ? "；其余已验签副本不受影响。" : "，请先修复或重装官方版本。";
+        string explanation = "为什么会阻断：为防止伪造或受损的同名 claude.exe 绕过防漏规则，仅放行通过 Anthropic, PBC 官方数字签名且文件完整的副本。" + cause + suffix;
+
+        string src = (binary.Source ?? "").Trim();
+        if (src.StartsWith("WinGet", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：如不再需要此旧版 WinGet 包，可在终端卸载；或升级覆盖损坏文件：",
+                "卸载旧版", "winget uninstall Anthropic.ClaudeCode",
+                "升级替换", "winget upgrade Anthropic.ClaudeCode");
+        if (src.Equals("npm", StringComparison.OrdinalIgnoreCase) ||
+            src.Equals("nvm", StringComparison.OrdinalIgnoreCase) ||
+            src.Equals("fnm", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：可在终端卸载该旧版全局包，或重装最新版本覆盖：",
+                "卸载旧版", "npm uninstall -g @anthropic-ai/claude-code",
+                "重装覆盖", "npm install -g @anthropic-ai/claude-code@latest");
+        if (src.Equals("pnpm", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：可在终端卸载该旧版全局包，或重装最新版本覆盖：",
+                "卸载旧版", "pnpm remove -g @anthropic-ai/claude-code",
+                "重装覆盖", "pnpm add -g @anthropic-ai/claude-code@latest");
+        if (src.Equals("Bun", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：可在终端卸载该旧版全局包，或重装最新版本覆盖：",
+                "卸载旧版", "bun remove -g @anthropic-ai/claude-code",
+                "重装覆盖", "bun add -g @anthropic-ai/claude-code@latest");
+        if (src.Equals("Volta", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：请在终端重装最新官方版本覆盖该文件：",
+                "重装覆盖", "volta install @anthropic-ai/claude-code@latest",
+                "", "");
+        if (src.Equals("Scoop", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：如不再需要可卸载，或升级覆盖受损文件：",
+                "卸载旧版", "scoop uninstall claude-code",
+                "升级替换", "scoop update claude-code");
+        if (src.Equals("Desktop 内置", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：请在 Windows 中修复或重新安装最新版 Claude Desktop，替换受损的内置组件。",
+                "", "", "", "");
+        if (src.Equals("编辑器扩展", StringComparison.OrdinalIgnoreCase) ||
+            src.Equals("JetBrains 插件", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：请在对应编辑器的扩展/插件市场中更新或重新安装 Anthropic Claude Code 插件。",
+                "", "", "", "");
+        if (src.Equals("原生安装", StringComparison.OrdinalIgnoreCase) ||
+            src.Equals("本地安装", StringComparison.OrdinalIgnoreCase))
+            return (explanation,
+                "处理建议：请重新运行 Anthropic 官方安装程序覆盖受损文件，或点击右上角「打开目录」检查/清理旧文件。",
+                "", "", "", "");
+        return (explanation,
+            "处理建议：请确认该文件来自 Anthropic 官方渠道；如不再使用，可点击「打开目录」核查，或在「设置 → 额外 claude.exe 路径」中删去该路径。",
+            "", "", "", "");
+    }
+
     private void RenderClaudeCodeList(IReadOnlyList<ClaudeCodeBinary> discovered)
     {
         ClaudeCodeSummary.Text = FormatClaudeCodeSummary(discovered);
+        int validCount = discovered.Count(b => b.SignatureValid);
         var items = discovered
             .OrderBy(b => b.SignatureValid ? 1 : 0)
             .ThenBy(b => b.Source, StringComparer.OrdinalIgnoreCase)
@@ -1403,10 +1496,15 @@ public partial class MainWindow : Window
                 string title = string.IsNullOrWhiteSpace(b.Version) ? b.Source : $"{b.Source}  {b.Version}";
                 if (b.SignatureValid)
                     return new ClaudeCodeRowItem(b.Path, title, "已验签", "", Visibility.Collapsed,
-                        "#F5F9FA", "#E3ECEE", "#DCF6EE", "#066A55");
+                        "#F5F9FA", "#E3ECEE", "#DCF6EE", "#066A55",
+                        Visibility.Collapsed, "", "", "", "", Visibility.Collapsed, "", "", Visibility.Collapsed);
                 string detail = Display(b.Detail, "未通过 Anthropic 官方签名校验，已阻断联网。");
+                var (explanation, advice, cmd1Label, cmd1, cmd2Label, cmd2) = BuildClaudeCodeAdvice(b, validCount);
                 return new ClaudeCodeRowItem(b.Path, title, "签名异常 · 已阻断", detail, Visibility.Visible,
-                    "#FEF2F0", "#F4C7BF", "#FEE2DD", "#A82E22");
+                    "#FEF2F0", "#F4C7BF", "#FEE2DD", "#A82E22",
+                    Visibility.Visible, explanation, advice,
+                    cmd1Label, cmd1, string.IsNullOrEmpty(cmd1) ? Visibility.Collapsed : Visibility.Visible,
+                    cmd2Label, cmd2, string.IsNullOrEmpty(cmd2) ? Visibility.Collapsed : Visibility.Visible);
             })
             .ToArray();
         if (ClaudeCodeList.ItemsSource is not ClaudeCodeRowItem[] prevSettings || !prevSettings.SequenceEqual(items))
@@ -2448,6 +2546,7 @@ public partial class MainWindow : Window
         }
         else if (string.Equals(tab, "0-invalid", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(tab, "0-highlight", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(tab, "0-expanded", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(tab, "4-invalid", StringComparison.OrdinalIgnoreCase))
         {
             int idx = tab!.StartsWith('4') ? 4 : 0;
@@ -2455,11 +2554,12 @@ public partial class MainWindow : Window
             Update(_state with { State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 41234, ClaudeCodeAllowed = 4, ClaudeCodeInvalid = 1 });
             RenderClaudeCodeList(
             [
-                new(@"C:\Users\Demo\AppData\Local\Microsoft\WinGet\Links\claude.exe", false, "WinGet 链接", "", "未包含有效的 Anthropic 官方数字签名（已阻断放行）。"),
-                new(@"C:\Users\Demo\AppData\Local\Claude\claude.exe", true, "官方安装包", "2.1.159", "Anthropic, PBC"),
+                new(@"C:\Users\Demo\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe\claude.exe", false, "WinGet", "2.1.128.0", "签名无效或文件已损坏"),
+                new(@"C:\Users\Demo\AppData\Local\Claude\claude.exe", true, "原生安装", "2.1.159", "Anthropic, PBC"),
                 new(@"C:\Users\Demo\AppData\Local\Packages\Claude\claude.exe", true, "Desktop 内置", "2.1.325.0", "Anthropic, PBC")
             ]);
-            if (string.Equals(tab, "0-highlight", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(tab, "0-highlight", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(tab, "0-expanded", StringComparison.OrdinalIgnoreCase))
             {
                 CompStatusCard.BorderBrush = HighlightBorderBrush;
                 CompStatusCard.BorderThickness = new Thickness(1.6);
@@ -2478,6 +2578,11 @@ public partial class MainWindow : Window
         Shell.Measure(size);
         Shell.Arrange(new Rect(size));
         Shell.UpdateLayout();
+        if (string.Equals(tab, "0-expanded", StringComparison.OrdinalIgnoreCase))
+        {
+            ExpandAdviceToggles(ConnClaudeCodeList);
+            Shell.UpdateLayout();
+        }
         if (scrollOffset > 0)
         {
             Viewport.ScrollToVerticalOffset(scrollOffset);
@@ -2489,5 +2594,17 @@ public partial class MainWindow : Window
         encoder.Frames.Add(BitmapFrame.Create(render));
         using var output = File.Open(fileName, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         encoder.Save(output);
+    }
+
+    private static void ExpandAdviceToggles(DependencyObject root)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is System.Windows.Controls.Primitives.ToggleButton { Name: "AdviceToggle", Visibility: Visibility.Visible } toggle)
+                toggle.IsChecked = true;
+            ExpandAdviceToggles(child);
+        }
     }
 }

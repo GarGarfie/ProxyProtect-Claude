@@ -7,6 +7,7 @@
         WindowStartupLocation="CenterScreen" Background="{StaticResource Pane}"
         TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True">
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <DataTemplate x:Key="CheckTemplate">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Border Height="18" Width="18" CornerRadius="9" Background="{Binding Fill}">
@@ -17,23 +18,90 @@
         </DataTemplate>
         <DataTemplate x:Key="ClaudeCodeBinaryRowTemplate">
             <Border Background="{Binding CardFill}" BorderBrush="{Binding CardBorder}" BorderThickness="1" CornerRadius="8" Padding="12,9" Margin="0,0,0,8">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Margin="0,0,10,0">
-                        <StackPanel Orientation="Horizontal">
-                            <Border Background="{Binding BadgeFill}" CornerRadius="5" Padding="7,2" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeInk}" FontSize="11.5" FontWeight="SemiBold"/>
-                            </Border>
-                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,10,0">
+                            <StackPanel Orientation="Horizontal">
+                                <Border Background="{Binding BadgeFill}" CornerRadius="5" Padding="7,2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeInk}" FontSize="11.5" FontWeight="SemiBold"/>
+                                </Border>
+                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding Path}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                            <TextBlock Text="{Binding Detail}" Visibility="{Binding DetailVisibility}" FontSize="12" Foreground="#9A3429" TextWrapping="Wrap" Margin="0,4,0,0"/>
                         </StackPanel>
-                        <TextBlock Text="{Binding Path}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                        <TextBlock Text="{Binding Detail}" Visibility="{Binding DetailVisibility}" FontSize="12" Foreground="#9A3429" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                    </StackPanel>
-                    <Button Grid.Column="1" Style="{StaticResource Link}" Content="打开目录" Tag="{Binding Path}" Click="OpenClaudeCodeFolderClicked" Padding="8,4" MinHeight="28" VerticalAlignment="Top" AutomationProperties.Name="在资源管理器中定位文件"/>
-                </Grid>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                            <ToggleButton x:Name="AdviceToggle" Visibility="{Binding AdviceVisibility}" IsChecked="False"
+                                          Cursor="Hand" MinHeight="0" Padding="0" Margin="0,2,6,0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="展开或收起阻断原因与处理建议">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Pill" Background="#FFF8F6" BorderBrush="#EBC5BC" BorderThickness="1" CornerRadius="6" Padding="8,3">
+                                            <TextBlock x:Name="Label" Text="原因与处理 ▾" FontSize="11.5" FontWeight="SemiBold" Foreground="#9A3429" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Label" Property="Text" Value="收起说明 ▴"/>
+                                                <Setter TargetName="Pill" Property="Background" Value="#FCE8E3"/>
+                                                <Setter TargetName="Pill" Property="BorderBrush" Value="#E3ABA0"/>
+                                            </Trigger>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Pill" Property="Background" Value="#FADFD9"/>
+                                                <Setter TargetName="Pill" Property="BorderBrush" Value="#DF9E90"/>
+                                            </Trigger>
+                                            <Trigger Property="IsPressed" Value="True">
+                                                <Setter TargetName="Pill" Property="Background" Value="#F5CFC7"/>
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="Pill" Property="BorderBrush" Value="#B44332"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Button Style="{StaticResource Link}" Content="打开目录" Tag="{Binding Path}" Click="OpenClaudeCodeFolderClicked" Padding="8,4" MinHeight="28" VerticalAlignment="Center" AutomationProperties.Name="在资源管理器中定位文件"/>
+                        </StackPanel>
+                    </Grid>
+                    <Border Visibility="{Binding IsChecked, ElementName=AdviceToggle, Converter={StaticResource BoolToVis}}"
+                            Background="#FFF9F7" BorderBrush="#F3D8D1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
+                        <StackPanel>
+                            <TextBlock Text="{Binding ExplanationText}" FontSize="12" Foreground="#6E3A30" TextWrapping="Wrap" LineHeight="18"/>
+                            <TextBlock Text="{Binding AdviceText}" FontSize="12" FontWeight="SemiBold" Foreground="#5A2B22" TextWrapping="Wrap" LineHeight="18" Margin="0,5,0,0"/>
+                            <Border Visibility="{Binding FixCmd1Visibility}" Background="White" BorderBrush="#EEDAD4" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,6,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Background="#FBECE8" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding FixCmd1Label}" FontSize="11" FontWeight="SemiBold" Foreground="#8C3325"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Text="{Binding FixCmd1}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8,0,8,0"/>
+                                    <Button Grid.Column="2" Content="复制" Tag="{Binding FixCmd1}" Click="CopyClaudeCodeFixClicked" MinHeight="0" Padding="7,2" FontSize="11.5" VerticalAlignment="Center" AutomationProperties.Name="{Binding FixCmd1Label}"/>
+                                </Grid>
+                            </Border>
+                            <Border Visibility="{Binding FixCmd2Visibility}" Background="White" BorderBrush="#EEDAD4" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,5,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Background="#EBF5F3" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding FixCmd2Label}" FontSize="11" FontWeight="SemiBold" Foreground="#0F6152"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Text="{Binding FixCmd2}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8,0,8,0"/>
+                                    <Button Grid.Column="2" Content="复制" Tag="{Binding FixCmd2}" Click="CopyClaudeCodeFixClicked" MinHeight="0" Padding="7,2" FontSize="11.5" VerticalAlignment="Center" AutomationProperties.Name="{Binding FixCmd2Label}"/>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </Border>
         </DataTemplate>
     </Window.Resources>
