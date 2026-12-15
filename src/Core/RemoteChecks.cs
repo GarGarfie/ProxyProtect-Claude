@@ -204,9 +204,24 @@ internal static class RemoteChecks
     {
         private readonly SemaphoreSlim gate = new(1);
         private (IPAddress Address, long Time, Finding Other)? cached;
-        private (IPAddress Address, string Location)? geoCache;
-        private volatile string lastLocation = "";
+        private (IPAddress Address, string Location, string Asn, string Org)? geoCache;
+        private volatile string lastLocation = "", lastAsn = "", lastOrg = "";
         internal string LastLocation => lastLocation;
+        internal string LastAsn => lastAsn;
+        internal string LastOrg => lastOrg;
+
+        private (string Asn, string Org) CaptureNetworkMeta(JsonElement data)
+        {
+            var net = Field(data, "network");
+            string asn = Label(Field(net, "asn")) ?? "";
+            if (asn.Length > 0 && (!asn.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ||
+                !uint.TryParse(asn.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+                asn = "";
+            string org = Label(Field(net, "provider")) ?? Label(Field(net, "organisation")) ?? "";
+            if (asn.Length > 0) lastAsn = asn;
+            if (org.Length > 0) lastOrg = org;
+            return (asn, org);
+        }
 
         internal async Task<Finding> Query(string id, IPAddress ip, HttpClient client, CancellationToken token)
         {
@@ -228,10 +243,11 @@ internal static class RemoteChecks
                 var data = doc.RootElement.EnumerateObject().Single(p =>
                     IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
                 var location = ParseLocation(data);
+                var (asn, org) = CaptureNetworkMeta(data);
                 if (location.Length > 0)
                 {
                     lastLocation = location;
-                    geoCache = (ip, location);
+                    geoCache = (ip, location, asn, org);
                 }
                 var info = NetworkInfo(data, ip);
                 var labels = Reputation(data, ip);
@@ -250,6 +266,8 @@ internal static class RemoteChecks
                 if (geoCache is { } hit && hit.Address.Equals(ip))
                 {
                     if (hit.Location.Length > 0) lastLocation = hit.Location;
+                    if (hit.Asn.Length > 0) lastAsn = hit.Asn;
+                    if (hit.Org.Length > 0) lastOrg = hit.Org;
                     return hit.Location;
                 }
                 string location = fallback;
@@ -264,7 +282,8 @@ internal static class RemoteChecks
                             IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
                         var parsed = ParseLocation(data, countryCode);
                         if (parsed.Length > 0) location = parsed;
-                        geoCache = (ip, location);
+                        var (asn, org) = CaptureNetworkMeta(data);
+                        geoCache = (ip, location, asn, org);
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }

@@ -13,13 +13,20 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public bool ClaudeCodeRunning { get; init; }
     public int ClaudeCodeAllowed { get; init; }
     public int ClaudeCodeInvalid { get; init; }
+    public string HygieneAlert { get; init; } = "";
+    public int OrphanCount { get; init; }
+    public long BlockedDropsTotal { get; init; }
+    public bool BootGuardActive { get; init; }
+    public bool EventsSubscribed { get; init; }
+    public string AsnTier { get; init; } = "";
     internal string NodeKey { get; init; } = "";
     internal string RouteKey { get; init; } = "";
 }
 public sealed record LogEntry(DateTime Time, string Status, string Reason);
 public sealed record ExitReleaseResult(bool Ok, bool ServiceUnavailable, string Message);
 public sealed record ConnectionRow(string Subject, string Family, string Local, string Remote, string TcpState, string Verdict, bool Unsafe);
-public sealed record LiveStatusSnapshot(bool Available, string Summary, string IPv6Summary, int WorkerPid, int LocalPort, string UpstreamEndpoint, IReadOnlyList<ConnectionRow> Rows);
+public sealed record LiveStatusSnapshot(bool Available, string Summary, string IPv6Summary, int WorkerPid, int LocalPort, string UpstreamEndpoint, IReadOnlyList<ConnectionRow> Rows,
+    long TotalDrops = 0, IReadOnlyList<WfpDropEvent>? RecentDrops = null, bool EventsSubscribed = false, bool BootGuardActive = false, int OrphanCount = 0, string HygieneSummary = "");
 public sealed record Settings
 {
     public string Client { get; init; } = "v2rayN";
@@ -39,6 +46,10 @@ public sealed record Settings
     public string ProxyEndpoint { get; init; } = "";
     public string ProxyProtocol { get; init; } = "http";
     public string VpnAdapter { get; init; } = "";
+    public bool BootGuard { get; init; } = false;
+    public bool AutoBlockUnsafeExit { get; init; } = false;
+    public string AllowedCountries { get; init; } = "";
+    public string LockedExitIp { get; init; } = "";
 }
 
 public sealed class ProxySnapshot

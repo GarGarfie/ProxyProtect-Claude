@@ -13,8 +13,11 @@ public sealed partial class DesktopController : IDisposable
     private readonly CancellationTokenSource stop = new();
     private readonly object sync = new();
     private readonly object liveCodeSync = new();
+    private readonly object hygieneSync = new();
     private string? liveCodeKey;
-    private long liveCodeExpires;
+    private long liveCodeExpires, hygieneExpires, nextEventsFetch;
+    private int hygienePort = -1;
+    private HygieneReport hygieneCache = new(false, true, 0, 0, "未检测到运行中的 Claude Desktop 进程。");
     private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
     private CancellationTokenSource? checking;
     private Task? loop;
@@ -108,6 +111,17 @@ public sealed partial class DesktopController : IDisposable
             if (Interlocked.Exchange(ref reset, 0) == 1)
                 Publish(await session.Halt("网络或电源状态变化，正在重新验证。", manual));
             var state = await session.Step(Settings, manual, configured, explicitCheck, Publish, active.Token);
+            if (session.Connected && (explicitCheck || session.HasNewDrops || Environment.TickCount64 >= nextEventsFetch))
+            {
+                var ev = await session.QueryEventsAsync(active.Token);
+                nextEventsFetch = Environment.TickCount64 + 2500;
+                state = state with
+                {
+                    BlockedDropsTotal = ev.Total,
+                    BootGuardActive = ev.BootGuard,
+                    EventsSubscribed = ev.Subscribed
+                };
+            }
             active.Token.ThrowIfCancellationRequested();
             Publish(state);
             return state.Reason;
@@ -159,7 +173,9 @@ public sealed partial class DesktopController : IDisposable
         a.ProtectClaudeCode != b.ProtectClaudeCode || a.FixedPort != b.FixedPort ||
         a.ClaudeCodePaths != b.ClaudeCodePaths ||
         a.ProxyEndpoint != b.ProxyEndpoint || a.ProxyProtocol != b.ProxyProtocol ||
-        a.VpnAdapter != b.VpnAdapter;
+        a.VpnAdapter != b.VpnAdapter ||
+        a.BootGuard != b.BootGuard || a.AutoBlockUnsafeExit != b.AutoBlockUnsafeExit ||
+        a.AllowedCountries != b.AllowedCountries || a.LockedExitIp != b.LockedExitIp;
 
     private static bool PreferenceChanged(Settings a, Settings b) =>
         a.AutoStart != b.AutoStart || a.Notifications != b.Notifications ||
@@ -193,6 +209,10 @@ public sealed partial class DesktopController : IDisposable
             return Task.FromResult("固定专用代理端口需留空或填写 30000 到 46000 之间的数字。");
         if (!ClaudeCode.ValidExtraPathsText(options.ClaudeCodePaths))
             return Task.FromResult("请检查自定义 claude.exe 路径（仅支持本机固定磁盘上以 claude.exe 结尾的路径）。");
+        if (!ExitPolicy.ValidAllowedCountries(options.AllowedCountries))
+            return Task.FromResult("允许的出口国家/地区格式无效，请使用逗号分隔的两位国家代码（如 US, JP, SG）。");
+        if (!ExitPolicy.ValidLockedExitIp(options.LockedExitIp))
+            return Task.FromResult("锁定出口 IP/CIDR 格式无效（示例：203.0.113.10 或 203.0.113.0/24）。");
         if (ProxyChanged(options, Settings)) Interrupt();
         return Serialized(async () =>
         {
@@ -206,12 +226,12 @@ public sealed partial class DesktopController : IDisposable
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
             store.Save(options, manual);
             Settings = options;
-            if (!options.QueryIp)
+            if (!options.QueryIp && !options.AutoBlockUnsafeExit)
             {
                 session.ClearExit();
                 lock (historySync) exits = new ExitTracker();
                 if (!proxyChanged && (Current.Ip.Length > 0 || Current.Country.Length > 0 || Current.Location.Length > 0 || Current.Alert.Length > 0))
-                    Publish(Current with { Ip = "", Country = "", Location = "", Alert = "" });
+                    Publish(Current with { Ip = "", Country = "", Location = "", Alert = "", AsnTier = "" });
             }
             if (proxyChanged || (!configured && !prefChanged))
             {
@@ -282,8 +302,94 @@ public sealed partial class DesktopController : IDisposable
         IEnumerable<string> blocked = options.ProtectClaudeCode
             ? discovered.Where(b => !b.SignatureValid).Select(b => b.Path)
             : discovered.Select(b => b.Path);
-        return TrafficMonitor.Snapshot(path, view.Pid, view.Port, view.Address, view.RemotePort, allowed, blocked,
+        var baseSnap = TrafficMonitor.Snapshot(path, view.Pid, view.Port, view.Address, view.RemotePort, allowed, blocked,
             view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
+        var ev = session.EventsSnapshot();
+        var hygiene = CachedHygiene(view.Port);
+        return baseSnap with
+        {
+            TotalDrops = ev.Total,
+            RecentDrops = ev.Recent,
+            EventsSubscribed = ev.Subscribed,
+            BootGuardActive = ev.BootGuard,
+            OrphanCount = hygiene.OrphanCount,
+            HygieneSummary = hygiene.Summary
+        };
+    }
+
+    private HygieneReport CachedHygiene(int expectedPort)
+    {
+        long now = Environment.TickCount64;
+        lock (hygieneSync)
+            if (hygienePort == expectedPort && now < hygieneExpires)
+                return hygieneCache;
+        HygieneReport fresh;
+        try { fresh = ProcessHygiene.AuditDesktop(ClaudePackage.Current(), expectedPort); }
+        catch { fresh = new(false, true, 0, 0, "未检测到运行中的 Claude Desktop 进程。"); }
+        lock (hygieneSync)
+        {
+            hygieneCache = fresh;
+            hygienePort = expectedPort;
+            hygieneExpires = Environment.TickCount64 + 5000;
+        }
+        return fresh;
+    }
+
+    public HygieneReport AuditDesktopHygiene()
+    {
+        var fresh = ProcessHygiene.AuditDesktop(ClaudePackage.Current(), Current.TunnelPort);
+        lock (hygieneSync)
+        {
+            hygieneCache = fresh;
+            hygienePort = Current.TunnelPort;
+            hygieneExpires = Environment.TickCount64 + 5000;
+        }
+        return fresh;
+    }
+
+    public (int Cleaned, int Failed, string Message) CleanOrphanClaudeProcesses()
+    {
+        var result = ProcessHygiene.CleanOrphans(ClaudePackage.Current());
+        lock (hygieneSync) hygieneExpires = 0;
+        return result;
+    }
+
+    public Task<string> LaunchProtectedBrowserAsync()
+    {
+        var expected = Current.State;
+        if (expected is not (GuardState.Protected or GuardState.Audit))
+            return Task.FromResult("网络保护尚未就绪。");
+        return Serialized(async () =>
+        {
+            await Check(true);
+            if (Current.State != expected || manual || !session.Live)
+                return "状态已变化，请重新检查。";
+            var (_, message) = ProtectedBrowser.Launch(Current.TunnelPort);
+            return message;
+        });
+    }
+
+    public IntegrationStatus GetCliIntegrationStatus() => CliIntegration.GetStatus(Settings.Tun);
+
+    private static string ResolveCcrpPath() =>
+        Path.Combine(AppContext.BaseDirectory, "ccrp.exe");
+
+    public (bool Ok, string Message) TogglePowerShellIntegration(bool install) =>
+        install ? CliIntegration.InstallPowerShellWrapper(ResolveCcrpPath())
+            : CliIntegration.UninstallPowerShellWrapper();
+
+    public (bool Ok, string Message) ToggleClaudeHookIntegration(bool install)
+    {
+        int? fixedPort = Settings.FixedPort is >= 30000 and <= 46000 ? Settings.FixedPort : null;
+        return install ? CliIntegration.InstallClaudeHook(ResolveCcrpPath(), fixedPort)
+            : CliIntegration.UninstallClaudeHook();
+    }
+
+    public string Wsl2ProxySnippet()
+    {
+        int p = Current.TunnelOk && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort
+            : Settings.FixedPort is >= 30000 and <= 46000 ? Settings.FixedPort : 0;
+        return p == 0 ? "" : CliIntegration.Wsl2ProxySnippet(p);
     }
 
     public Task<string> LaunchClaudeCodeAsync()

@@ -20,6 +20,8 @@ ClaudeCodeCases.Run();
 Console.WriteLine("PASS Claude Code discovery, offline Anthropic signature checks, extra paths and protocol");
 UpdateCases.Run();
 Console.WriteLine("PASS SemVer comparison, GitHub release parsing, SHA-256 verification and Zip-Slip defense");
+UpgradeCases.Run();
+Console.WriteLine("PASS ExitPolicy, STUN RFC 5389 probe, ProcessHygiene, ProtectedBrowser and CliIntegration");
 AdapterCases.Run();
 Console.WriteLine("PASS v2rayN and Mihomo selections, DIRECT and ambiguous nodes, unsafe config, system proxy");
 await TrafficCases.Run();
@@ -326,6 +328,49 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
     var vpnDrop = await vpnSession.Step(vpnSettings, false, true, true, _ => { }, default);
     Check(vpnDrop.State == GuardState.Blocked && !vpnGuard.Enabled && !vpnEnv.Worker!.Healthy,
         "interface drop did not fail closed");
+
+    // Hard Exit Policy Auto-Cut (unsupported country, country allowlist, locked CIDR, and matching pass)
+    async Task<Dashboard> RunExitPolicyScenario(Settings policySettings, (string Ip, string Country) exitInfo)
+    {
+        var g = new SimulatedGuard();
+        var e = new SimulatedEnvironment { NextLookup = () => exitInfo };
+        using var s = new Session(g, e);
+        Check((await s.Step(policySettings, false, true, true, _ => { }, default)).State == GuardState.Switching, "policy startup");
+        var res = await s.Step(policySettings, false, true, true, _ => { }, default);
+        if (res.State == GuardState.Blocked)
+            Check(!g.Enabled && g.EnableCalls == 0 && !e.Worker!.Healthy, "auto-cut must block before Enable and stop worker");
+        return res;
+    }
+    var cnCut = await RunExitPolicyScenario(new Settings { AutoBlockUnsafeExit = true }, ("203.0.113.10", "CN"));
+    Check(cnCut.State == GuardState.Blocked && cnCut.Reason.Contains("出口风控已自动熔断"), "CN exit was not auto-cut");
+    var deCut = await RunExitPolicyScenario(new Settings { AutoBlockUnsafeExit = true, AllowedCountries = "US, JP" }, ("203.0.113.10", "DE"));
+    Check(deCut.State == GuardState.Blocked && deCut.Reason.Contains("出口风控已自动熔断"), "non-allowlisted exit was not auto-cut");
+    var ipCut = await RunExitPolicyScenario(new Settings { AutoBlockUnsafeExit = true, LockedExitIp = "203.0.113.0/24" }, ("198.51.100.5", "US"));
+    Check(ipCut.State == GuardState.Blocked && ipCut.Reason.Contains("出口风控已自动熔断"), "CIDR mismatch was not auto-cut");
+    var usPass = await RunExitPolicyScenario(
+        new Settings { QueryIp = false, AutoBlockUnsafeExit = true, AllowedCountries = "US, JP", LockedExitIp = "203.0.113.0/24" },
+        ("203.0.113.42", "US"));
+    Check(usPass.State == GuardState.Protected, "matching allowed exit was falsely auto-cut");
+
+    // BootGuard + Events IPC metadata propagation in Session
+    var bootGuard = new SimulatedGuard
+    {
+        SimulatedDrops = 5,
+        SimulatedEvents = [new WfpDropEvent(1765770000000L, "Claude Desktop", "TCP", "公网 IPv4", 443, "禁止直连外网")],
+        SimulatedEventsSubscribed = true
+    };
+    var bootEnv = new SimulatedEnvironment();
+    using var bootSession = new Session(bootGuard, bootEnv);
+    var bootSettings = new Settings { BootGuard = true };
+    Check((await bootSession.Step(bootSettings, false, true, true, _ => { }, default)).State == GuardState.Switching, "boot startup");
+    var bootReady = await bootSession.Step(bootSettings, false, true, true, _ => { }, default);
+    Check(bootReady.State == GuardState.Protected && bootReady.BootGuardActive &&
+        bootReady.EventsSubscribed && bootReady.BlockedDropsTotal == 5 &&
+        bootGuard.LastPrepare is { BootGuard: true },
+        "BootGuard or Events metadata not propagated");
+    var queried = await bootSession.QueryEventsAsync(default);
+    Check(queried.Total == 5 && queried.Recent.Length == 1 && queried.Subscribed && queried.BootGuard,
+        "Session.QueryEventsAsync failed");
 }
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
@@ -351,11 +396,13 @@ try
             "Storage round-trip failed for client " + clientType);
     }
     File.WriteAllText(Path.Combine(temp.FullName, "settings.json"),
-        """{"Settings":{"Client":"Mihomo","ConfigPath":"","Controller":"","Group":"","ProxyEndpoint":null,"ProxyProtocol":"bogus","VpnAdapter":null},"Manual":false}""");
+        """{"Settings":{"Client":"Mihomo","ConfigPath":"","Controller":"","Group":"","ProxyEndpoint":null,"ProxyProtocol":"bogus","VpnAdapter":null,"AllowedCountries":null,"LockedExitIp":null},"Manual":false}""");
     var legacyLoaded = store.Load();
     Check(!legacyLoaded.Manual && legacyLoaded.Settings.Client == "Mihomo" &&
         legacyLoaded.Settings.ProxyEndpoint == "" && legacyLoaded.Settings.ProxyProtocol == "http" &&
-        legacyLoaded.Settings.VpnAdapter == "", "legacy/null settings coalescing failed");
+        legacyLoaded.Settings.VpnAdapter == "" && !legacyLoaded.Settings.BootGuard &&
+        !legacyLoaded.Settings.AutoBlockUnsafeExit && legacyLoaded.Settings.AllowedCountries == "" &&
+        legacyLoaded.Settings.LockedExitIp == "", "legacy/null settings coalescing failed");
     store.Save(new Settings { Group = "fixture-secret" }, true);
     Check(store.Load().Manual, "manual pause not persisted");
     store.Append(GuardState.Manual, "manual");
@@ -414,7 +461,11 @@ sealed class SimulatedGuard : IGuardChannel
     public string Mode = "Ready";
     public bool Connected { get; private set; }
     public bool Enabled, Available = true;
-    public int ClaudeCodeAllowed, ClaudeCodeInvalid;
+    public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls;
+    public long SimulatedDrops;
+    public WfpDropEvent[] SimulatedEvents = [];
+    public bool SimulatedEventsSubscribed;
+    public bool BootGuardActive;
     public string LastOp = "";
     public Request? LastPrepare;
     public Task<Reply> Send(Request req, CancellationToken token)
@@ -422,10 +473,15 @@ sealed class SimulatedGuard : IGuardChannel
         if (!Available) { Dispose(); throw new IOException(); }
         Connected = true;
         LastOp = req.Op;
+        if (req.Op == "Events")
+            return Task.FromResult(new Reply(true, "Events", TotalDrops: SimulatedDrops,
+                RecentDrops: SimulatedEvents, BootGuardActive: BootGuardActive, EventsSubscribed: SimulatedEventsSubscribed));
         if (req.Op is "Block" or "Release") Enabled = false;
+        if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
         if (req.Op == "Prepare") LastPrepare = req;
-        if (req.Op == "Enable") Enabled = true;
-        return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, "current", Mode == "Ready", ClaudeCodeAllowed, ClaudeCodeInvalid));
+        if (req.Op == "Enable") { Enabled = true; EnableCalls++; }
+        return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, "current", Mode == "Ready",
+            ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed));
     }
     public void Dispose() { Enabled = false; Connected = false; }
 }

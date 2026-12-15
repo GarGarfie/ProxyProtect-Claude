@@ -56,7 +56,7 @@
 
 保存后会周期性核验节点、端口或虚拟网卡状态，不修改客户端或系统代理配置。
 
-**安装服务前请阅读[验证指南](docs/Verification.md)。** 发行包里可打开 `app/Verification.md`，也可在「设置」中查看。安装会在本机所有账户上添加持久联网限制，覆盖打包版 Claude Desktop、整个 MSIX 包内全部辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）以及已发现的 Claude Code（`claude.exe`，含 `Claude-Data` 内置副本），未验证前可能导致它们一直无法联网。默认在「设置 → 启动、退出与通知」中开启**「退出后保持持久阻断规则」**（关闭窗口、退出托盘或停用服务均保持限制）；若希望从托盘退出程序时自动解除本机 WFP 阻断并在下次启动时自动恢复，可在「设置」中关闭该选项。请先在可还原的隔离环境中验证。
+**安装服务前请阅读[验证指南](docs/Verification.md)。** 发行包里可打开 `app/Verification.md`，也可在「设置」中查看。安装会在本机所有账户上添加持久联网限制，覆盖 Claude Desktop（支持 MSIX 包及其全部辅助程序含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`，亦支持通过 `Anthropic, PBC` 签名的独立版/Squirrel 安装与 `Update.exe`）以及已发现的 Claude Code（`claude.exe`），未验证前可能导致它们一直无法联网。默认在「设置 → 启动、退出与通知」中开启**「退出后保持持久阻断规则」**（关闭窗口、退出托盘或停用服务均保持限制）；若希望退出托盘时自动解除阻断并在下次启动恢复，可关闭该项；如需在系统启动 BFE 初始化早期即防漏，可在「设置 → 后台保护服务」按需开启**「开机早期防漏（WFP Boot-Time）」**。请先在可还原的隔离环境中验证。
 
 安装和卸载服务请使用同一账户，以管理员身份运行 64 位 Windows PowerShell 5.1。如需撤销限制，先退出 Claude 和托盘中的 CC-RouteProtect，再运行发行包内的 `Uninstall.ps1`。卸载后会保留本地偏好与事件记录。
 
@@ -64,60 +64,67 @@
 
 ## 网络检测
 
-「网络检测」提供 18 个可单独运行的检查项。每项附有来源、检测时间和有效期，可筛选需关注、需重测和待检测项。切换节点、修改配置或网络状态变化时，旧结果会失效。侧栏「网络检测」下方提供**「连接状态」**实时页面，可查看保护通道总览、受保护组件（Claude Desktop、Claude Code、专用代理引擎）状态与实时活跃 TCP 连接表；请从「保护记录」查看节点切换、出口变化和阻断事件。
+「网络检测」提供 20 个可单独运行的检查项。每项附有来源、检测时间和有效期，可筛选需关注、需重测和待检测项。切换节点、修改配置或网络状态变化时，旧结果会失效。侧栏「网络检测」下方提供**「连接状态」**实时页面，可查看保护通道总览、受保护组件状态、实时活跃 TCP 连接表、**实时 WFP 内核拦截日志**（通过 `FwpmNetEventSubscribe4` 直接订阅内核丢包，无需开启 `auditpol`）、Boot-Time 开机防漏状态以及孤儿残留进程清理；请从「保护记录」查看节点切换、出口变化和阻断事件。
 
 | 操作 | 检查范围 |
 | --- | --- |
-| 本机快检 | 12 项本机检查，包含回环故障模拟、进程连接、系统事件、代理冲突、TUN、安装条件、环境变化、语言和时区。只使用本机资源和本机代理控制器 |
-| 通道检测 | 进程、旧连接、保护状态、IPv6，以及通过专用代理测量连接、TLS、首字节耗时和站点响应 |
-| 联网深检 | 以上各项及出口对比、网络属性、服务故障和 IP 信誉。运行前列出访问范围，未建立受控通道时跳过联网项 |
+| 本机快检 | 13 项本机检查，包含回环故障模拟、进程连接、内核拦截与系统事件、代理冲突、TUN、安装条件、环境变化、语言与时区-出口国家匹配（24）、Desktop 启动参数/孤儿进程残留与 WSL2 代理核对（26）。只使用本机资源和本机代理控制器 |
+| 通道检测 | 进程、旧连接、保护状态、IPv6、零依赖 UDP/WebRTC STUN 直连泄漏探测（25），以及通过专用代理测量连接、TLS、首字节耗时和站点响应 |
+| 联网深检 | 以上各项及出口对比、网络属性（含离线 81 项 ASN 机房/住宅分层）、服务故障和 IP 信誉。运行前列出访问范围，未建立受控通道时跳过联网项 |
 | 预览报告 | 保存前查看 JSON。报告包含检测结果、服务状态和近期事件，可能包含完整节点地址和出口 IP。分享前请检查内容 |
-| 官方支持地区、WebRTC 自检 | 两个独立的外部浏览器入口。浏览器使用自己的网络设置，可能直连。WebRTC 页面再次点击开始后才请求 Cloudflare STUN，服务方可能看到真实公网 IP |
+| 安全登录浏览器、官方支持地区与 WebRTC 自检 | 仪表盘与托盘提供**「安全登录浏览器」**，使用独立隔离配置目录经专用代理启动 Edge/Chrome 并禁用 QUIC 与非代理 UDP WebRTC；另保留两个独立的外部浏览器检测入口（外部浏览器使用自身网络，WebRTC 页面点击开始后才请求 Cloudflare STUN） |
 
-01 通过本机回环连接模拟代理退出、端口仍开但变为直连、旧连接残留。它不会更改正在使用的代理或防火墙，也不会自动批准任何 Claude 版本。02、05、06、07 依赖可识别的进程和 Windows 现有日志。短连接、权限不足、未开启的日志均可能留下观察盲区。程序不会开启系统审计。UDP 443 只提示可能使用 QUIC。
+01 通过本机回环连接模拟代理退出、端口仍开但变为直连、旧连接残留。它不会更改正在使用的代理或防火墙，也不会自动批准任何 Claude 版本。02、07 在保护服务连接时优先结合 WFP 内核实时拦截事件流（无需开启系统审计），其余历史事件仍受权限与日志保留范围限制。25 使用标准 RFC 5389 STUN 探测是否存在未走代理的 UDP/WebRTC 直连出口。UDP 443 只提示可能使用 QUIC。
 
 ## 命令行
 
-在解压后的 app 目录运行以下命令。联网检查需要同目录的桌面端先建立专用通道，并显式传入联网参数。独立模式只读本机设置和已有记录。返回码 0 表示已生成报告，请查看每项 Level 和 Stale 判断结果。返回码 1 表示调用失败，2 表示参数或授权不完整。
+在解压后的 app 目录运行以下命令。联网检查需要同目录的桌面端先建立专用通道，并显式传入联网参数。独立模式只读本机设置和已有记录。返回码 0 表示成功/放行，1 表示调用失败，2 表示参数缺失、授权不完整或 Hook 门禁拒绝，3 表示保护通道未就绪或未找到有效签名程序。
 
 ~~~powershell
 .\ccrp.exe --help
 .\ccrp.exe --check local
-.\ccrp.exe --check 08
+.\ccrp.exe --check 26
 .\ccrp.exe --check tunnel --allow-network
 .\ccrp.exe --check deep --allow-network
 .\ccrp.exe --claude-code
 .\ccrp.exe --proxy-env
 .\ccrp.exe claude [参数...]
+.\ccrp.exe --hook-gate
+.\ccrp.exe --browser [URL]
+.\ccrp.exe --clean-orphans
+.\ccrp.exe --install-shell / --uninstall-shell
+.\ccrp.exe --install-hook / --uninstall-hook
+.\ccrp.exe --wsl-check
 ~~~
 
 ## Claude Code / CLI 保护
 
-CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行网络保护。程序会自动发现 npm、WinGet、原生安装器、VS Code 等编辑器扩展及 Claude Desktop 内置目录（含 `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` 两级版本/哈希目录与 `claude-code-spare`，也可在「设置」追加自定义路径）中的 `claude.exe`，并对每个副本执行**离线 `Anthropic, PBC` Authenticode 签名校验**。未签名、非官方签名或已损坏的副本始终保持 WFP 阻断，绝不允许接入专用通道。
+CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠道网络保护。程序会自动发现 npm（含 `~/.npmrc` `prefix` 与 `NPM_CONFIG_PREFIX`）、WinGet（含 `WinGet\Links` 目标解析）、原生安装器（含 `~/.local/bin`、`~/.claude/bin`、`~/.claude/local` 及版本化 `<ver>.exe`）、NVM / fnm / Volta / pnpm / Bun / Scoop、VS Code / Cursor / Windsurf / Antigravity / JetBrains 编辑器插件以及 Claude Desktop 内置目录（含 `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` 两级目录与 `claude-code-spare`，也可在「设置」追加自定义路径）中的 `claude.exe`，并对每个副本执行**离线 `Anthropic, PBC` Authenticode 签名校验**。未签名、非官方签名或已损坏的副本始终保持 WFP 阻断，绝不允许接入专用通道。
 
-将 Claude Code 接入专用通道有两种方式：
+将 Claude Code 接入专用通道并集成开发工作流的方式：
 
-1. **受管 CLI 启动器（推荐）**：在终端运行 `.\ccrp.exe claude [参数...]`。它会通过已认证的本机命名管道向运行中的桌面端查询通道状态；通道未就绪时按故障关闭原则拒绝启动，就绪时自动注入 `HTTP_PROXY`、`HTTPS_PROXY` 与 `NO_PROXY` 并交互式启动官方已签名的 `claude.exe`。另可使用 `.\ccrp.exe --proxy-env` 输出当前通道的代理环境变量，或运行 `.\ccrp.exe --claude-code` 查看已发现的 `claude.exe` 路径与签名状态。
-2. **可选固定回环端口（`30000–46000`）与 `settings.json` 片段**：可在桌面端「设置」中指定固定监听端口，并一键复制 `~/.claude/settings.json` 代理 `env` 片段（含 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`），便于 Claude Desktop 内置 Code 标签页、终端或 IDE 插件（例如 VS Code Claude Code 扩展）稳定接入专用通道。
+1. **受管 CLI 启动器（推荐）**：运行 `.\ccrp.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时自动注入 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 及 `DISABLE_TELEMETRY=1` / `DISABLE_ERROR_REPORTING=1` 并交互式运行已签名的 `claude.exe`）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）让 `claude` 命令自动经 `ccrp.exe` 启动，并可安装 **`~/.claude/settings.json` `UserPromptSubmit` Hook 门禁**（`--install-hook` / `--hook-gate`，通道异常时在提交提示词前毫秒级拦阻）。
+2. **可选固定回环端口（`30000–46000`）、`settings.json` 片段与 WSL2 检查**：可在「设置」指定固定监听端口、一键复制 `~/.claude/settings.json` 代理 `env` 片段（供 Claude Desktop 内置 Code 与编辑器扩展使用），并可通过「设置」或 `--wsl-check` 检查 WSL2 代理脱节风险与复制 WSL2 代理片段。
 
-**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包内全部 `.exe` 辅助程序（包括宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 代理/阻断范围内。
+**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 代理/阻断范围内。
 
 ## 运行逻辑
 
-- 服务将整个 Claude Desktop MSIX 软件包内的主程序与全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）、包 SID、已发现的 Claude Code（`claude.exe`，含 `Claude-Data` 内置副本）与专用引擎纳入 WFP 规则。日常代理客户端继续独立运行。
-- 通过检测后，Claude 主程序及通过离线 `Anthropic, PBC` 签名校验的 `claude.exe` 只能访问受限的专用回环端口（未签名或损坏的 `claude.exe` 始终保持阻断）。独立 `sing-box` 的外联权限按接入模式严格收敛：精细协议模式仅放行单个选定节点的精确远端公网 IP 与端口（TCP，或 Hysteria2 / TUIC 的 UDP）；通用本地代理模式仅放行目标本地代理回环端口（`127.0.0.1:<端口>`）并持续核验监听 PID，无外网直连权限；通用 VPN 虚拟网卡模式通过 WFP `NET_LUID` 将引擎锁定在指定 VPN 虚拟网卡，物理网卡直连与 UDP 绕行全部禁止。
+- 服务将 Claude Desktop 主程序与包/安装目录内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe`、`github-mcp-server.exe` 或独立版 `Update.exe`）、包 SID（MSIX）、全渠道已发现的 Claude Code（`claude.exe`）与专用引擎纳入 WFP 规则；可选开启**开机早期防漏（WFP Boot-Time）**在系统 BFE 启动阶段即施加阻断，同时订阅 `FwpmNetEventSubscribe4` 内核实时丢包流以便即时观测违规直连。日常代理客户端继续独立运行。
+- 通过检测后，Claude 主程序（启动时附带 `--proxy-server`、`--disable-quic`、`--dns-prefetch-disable`、`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`）及通过离线 `Anthropic, PBC` 签名校验的 `claude.exe` 只能访问受限的专用回环端口（未签名或损坏的 `claude.exe` 始终保持阻断）。独立 `sing-box` 的外联权限按接入模式严格收敛：精细协议模式仅放行单个选定节点的精确远端公网 IP 与端口（TCP，或 Hysteria2 / TUIC 的 UDP）；通用本地代理模式仅放行目标本地代理回环端口（`127.0.0.1:<端口>`）并持续核验监听 PID，无外网直连权限；通用 VPN 虚拟网卡模式通过 WFP `NET_LUID` 将引擎锁定在指定 VPN 虚拟网卡，物理网卡直连与 UDP 绕行全部禁止。
+- 支持**出口风控与自动熔断（ExitPolicy）**：可在「设置」配置允许出口国家/地区白名单（ISO 代码）、锁定出口 IP 或 CIDR，以及可选开启「出口进入禁区或偏离策略时自动熔断阻断」（命中不支持地区、白名单外国家或锁定 IP 变更时立即撤销放行并切断连接）；结合离线 81 项常见机房/云 ASN 分层与 7 天出口跨区高频变动提醒（Geo-Velocity），在仪表盘提示风险。
 - 原节点、模式、上级代理或虚拟网卡状态改变时先撤销放行并关闭专用进程。两次一致的状态读取、专用 HTTPS 探测和最终复检成功后才放行。外部控制状态约每 500 毫秒读取一次，活动连接的服务租约读超时为 2 秒。实际断流时间有调度与网络延迟，不保证零间隔。
 - 代理故障恢复后会自动重试。点击「阻断 Claude 联网」会保存手动状态，必须点击「恢复联网」并通过检查才能继续。不会自动重发消息。关闭窗口仅隐藏到托盘，完全退出会中止专用通道；「退出后保持持久阻断规则」默认开启，若在「设置」中关闭该项，从托盘退出程序时将自动解除本机持久 WFP 阻断并在下次启动程序时自动恢复。
-- 放行前检查旧 TCP 连接，运行中核对受保护进程的双栈连接与专用端点（含「连接状态」实时视图）。发现通道外连接或无法读取连接表时暂停放行。首页分别显示版本验收、规则确认和实时观测。没有观察到 Claude 连接时，不能据此判断实际通信路径。
-- Claude 版本更新时撤销已有放行并尝试追加新路径限制。Windows 全信任应用的包 SID 匹配和路径变更存在覆盖风险。请勿在更新期间使用 Claude，升级后必须重新检查安装及抓包结果。WFP 规则涵盖包内全部 `.exe`（含宿主机 `cowork-svc.exe`）与 `claude.exe` 自身；由 Claude Code 派生的子开发工具（`git`、`npm`、`python`、Shell、第三方本地 MCP）、外部浏览器、系统代发的 DNS 以及 Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内。
+- 放行前检查旧 TCP 连接，运行中核对受保护进程的双栈连接、启动参数审计与孤儿残留进程（可一键「清理残留进程」或运行 `--clean-orphans`，自动排除 `cowork-svc.exe`、CLI 与交互式 Shell）。发现通道外连接或无法读取连接表时暂停放行。首页与「连接状态」分别显示版本验收、规则确认、实时观测与内核拦截统计。没有观察到 Claude 连接时，不能据此判断实际通信路径。
+- Claude 版本更新时撤销已有放行并尝试追加新路径限制。Windows 全信任应用的包 SID 匹配和路径变更存在覆盖风险。请勿在更新期间使用 Claude，升级后必须重新检查安装及抓包结果。WFP 规则涵盖包/安装目录内全部 `.exe`（含宿主机 `cowork-svc.exe`）与 `claude.exe` 自身；由 Claude Code 派生的子开发工具（`git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器、系统代发的 DNS 以及 Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内。
 - 该设计假设本机系统、管理员、代理客户端/VPN 网卡及节点可信。同一用户下的恶意进程、篡改控制接口、内核驱动或其他强制转发软件可能超出保护边界。
 
 ## 兼容情况
 
 | 项目 | 已实现与限制 |
 | --- | --- |
-| Claude Desktop | Windows 11 x64 `Claude_pzs8sxrjxfjjc` 软件包（递归扫描整个 MSIX 包内全部 `.exe` 辅助程序并持久阻断，含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）。实机联网与更新期间的阻断仍待抓包验证；Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内 |
-| Claude Code | 自动发现 npm、WinGet、原生安装器、VS Code / 编辑器扩展、Desktop 内置目录（含 `Claude-Data` 两级目录与 `claude-code-spare`）及可选自定义路径中的 `claude.exe`，离线校验 `Anthropic, PBC` 签名；支持 `ccrp.exe claude` 启动器、可选固定端口（`30000–46000`）与 `~/.claude/settings.json` 片段复制 |
+| Claude Desktop | 支持 Windows 11 x64 MSIX `Claude_pzs8sxrjxfjjc`（扫描整个包根目录阻断全部 `.exe` 含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）以及通过 `Anthropic, PBC` 签名的官方独立/Squirrel 安装（含 `Update.exe`）。实机联网与更新期间的阻断仍待抓包验证；Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内 |
+| Claude Code | 全渠道自动发现 npm（含 `~/.npmrc`）、WinGet（含 Links 目标解析）、原生安装（含 `~/.claude/{bin,local}` 与 `<ver>.exe`）、NVM / fnm / Volta / pnpm / Bun / Scoop、VS Code / Cursor / Windsurf / Antigravity / JetBrains 插件、Desktop 内置 `Claude-Data` 两级目录及自定义路径中的 `claude.exe`，离线校验 `Anthropic, PBC` 签名；支持 `ccrp.exe claude`、PowerShell 封装、`settings.json` Hook 门禁、固定端口（`30000–46000`）与 WSL2 代理检查 |
 | v2rayN（精细模式） | 支持 `sing-box`（HTTP/mixed 端口 + 回环 Clash API）与 `Xray` 内核自动识别解析。精细节点级 WFP 精确 IP+端口放行 |
 | Clash / Mihomo 家族（精细模式） | 支持 Clash Verge Rev、Mihomo Party、Clash Party、Clash Nyanpasu、FlClash、Sparkle 与独立 Mihomo。Rule 跟随所选策略组，Global 跟随 GLOBAL，支持嵌套 Selector/URLTest/Fallback；无法确定唯一节点时停止放行 |
 | sing-box 通用内核（精细模式） | 支持 Hiddify、NekoBox / NekoRay、Karing 及独立 `sing-box`（本机配置 + 回环 Clash API）；精细节点级放行 |

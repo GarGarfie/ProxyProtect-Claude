@@ -146,8 +146,12 @@ public partial class MainWindow
     {
         var preview = new TextPreview("命令行工具与自检", "在 app 目录下打开 PowerShell，复制命令运行。JSON 结果可能包含完整 IP 地址。",
             "启动受保护的 Claude Code\r\n.\\ccrp.exe claude\r\n\r\n" +
+            "启动安全登录浏览器（默认 https://claude.ai/）\r\n.\\ccrp.exe --browser\r\n\r\n" +
+            "安全清理残留 Claude 孤儿进程\r\n.\\ccrp.exe --clean-orphans\r\n\r\n" +
             "查询当前通道地址\r\n.\\ccrp.exe --proxy-env\r\n\r\n" +
             "查看已发现的 Claude Code 与签名\r\n.\\ccrp.exe --claude-code\r\n\r\n" +
+            "安装 / 卸载 PowerShell 包装函数与 Claude Code Hook 门禁\r\n.\\ccrp.exe --install-shell\r\n.\\ccrp.exe --install-hook\r\n\r\n" +
+            "只读检测 WSL2 代理状态\r\n.\\ccrp.exe --wsl-check\r\n\r\n" +
             "本机快检\r\n.\\ccrp.exe --check local\r\n\r\n" +
             "联网深检\r\n.\\ccrp.exe --check deep --allow-network\r\n\r\n" +
             "运行深检前请确认允许以下访问。\r\n" + CheckCatalog.Notice("deep"), false);

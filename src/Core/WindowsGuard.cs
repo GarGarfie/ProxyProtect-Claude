@@ -12,6 +12,13 @@ internal static class ClaudePackage
 
     public static string? Current()
     {
+        var msix = CurrentMsix();
+        if (msix is not null) return msix;
+        return CurrentNonMsix();
+    }
+
+    private static string? CurrentMsix()
+    {
         uint count = 0, chars = 0;
         if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, 0, ref chars, 0) != 122 ||
             count != 1 || chars is < 1 or > 4096) return null;
@@ -29,12 +36,70 @@ internal static class ClaudePackage
         finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(buffer); }
     }
 
-    private static bool IsDesktopImage(string image)
+    private static string? CurrentNonMsix()
+    {
+        try
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(local))
+            {
+                string squirrelRoot = Path.Combine(local, "AnthropicClaude");
+                if (Directory.Exists(squirrelRoot) && (File.GetAttributes(squirrelRoot) & FileAttributes.ReparsePoint) == 0)
+                {
+                    var appDirs = Directory.EnumerateDirectories(squirrelRoot, "app-*")
+                        .Where(d => (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0)
+                        .OrderByDescending(d => ParseAppDirVersion(Path.GetFileName(d)))
+                        .ThenByDescending(d => d, StringComparer.OrdinalIgnoreCase);
+                    foreach (var dir in appDirs)
+                    {
+                        string exe = Path.Combine(dir, "Claude.exe");
+                        if (ClaudeCode.IsValidAnthropicDesktopExe(exe)) return Path.GetFullPath(exe);
+                    }
+                }
+                string programsExe = Path.Combine(local, "Programs", "Claude", "Claude.exe");
+                if (ClaudeCode.IsValidAnthropicDesktopExe(programsExe)) return Path.GetFullPath(programsExe);
+            }
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (!string.IsNullOrWhiteSpace(pf))
+            {
+                string pfExe = Path.Combine(pf, "Anthropic", "Claude", "Claude.exe");
+                if (ClaudeCode.IsValidAnthropicDesktopExe(pfExe)) return Path.GetFullPath(pfExe);
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static Version ParseAppDirVersion(string name) =>
+        name.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
+        Version.TryParse(name[4..], out var v) ? v : new Version(0, 0);
+
+    internal static bool IsMsixPath(string path)
     {
         var windowsApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + @"\";
-        if (!image.StartsWith(windowsApps + "Claude_", StringComparison.OrdinalIgnoreCase)) return false;
-        int end = image.IndexOf('\\', windowsApps.Length);
-        return end > 0 && image[..end].EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase);
+        if (!path.StartsWith(windowsApps + "Claude_", StringComparison.OrdinalIgnoreCase)) return false;
+        int end = path.IndexOf('\\', windowsApps.Length);
+        return end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsDesktopImage(string image)
+    {
+        if (IsMsixPath(image)) return true;
+        if (!image.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase)) return false;
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(local))
+        {
+            string squirrelPrefix = Path.Combine(local, "AnthropicClaude") + @"\app-";
+            if (image.StartsWith(squirrelPrefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (image.Equals(Path.Combine(local, "Programs", "Claude", "Claude.exe"), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!string.IsNullOrWhiteSpace(pf) &&
+            image.Equals(Path.Combine(pf, "Anthropic", "Claude", "Claude.exe"), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
     }
 
     public static bool Running()
@@ -84,17 +149,47 @@ internal static class ClaudePackage
             [MarshalAs(UnmanagedType.LPWStr)] string args, int options, out uint pid);
     }
 
-    public static void Launch(int port)
+    public static void Launch(int port, string? exePath = null)
     {
-        var type = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"), true)!;
-        var manager = (IActivationManager)Activator.CreateInstance(type)!;
-        try
+        string? target = string.IsNullOrWhiteSpace(exePath) ? Current() : exePath;
+        if (target is null || IsMsixPath(target))
         {
-            manager.ActivateApplication(GuardProtocol.Family + "!Claude",
-                $"--proxy-server=http://127.0.0.1:{port} --disable-quic --dns-prefetch-disable", 0, out uint pid);
-            if (pid == 0) throw new InvalidOperationException();
+            var type = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"), true)!;
+            var manager = (IActivationManager)Activator.CreateInstance(type)!;
+            try
+            {
+                manager.ActivateApplication(GuardProtocol.Family + "!Claude",
+                    $"--proxy-server=http://127.0.0.1:{port} --disable-quic --dns-prefetch-disable --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    0, out uint pid);
+                if (pid == 0) throw new InvalidOperationException();
+            }
+            finally { Marshal.FinalReleaseComObject(manager); }
+            return;
         }
-        finally { Marshal.FinalReleaseComObject(manager); }
+
+        if (!ClaudeCode.IsValidAnthropicDesktopExe(target))
+            throw new InvalidOperationException("Unverified Claude Desktop executable.");
+        string proxy = $"http://127.0.0.1:{port}";
+        var info = new ProcessStartInfo(target)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Path.GetDirectoryName(target)!
+        };
+        info.ArgumentList.Add($"--proxy-server={proxy}");
+        info.ArgumentList.Add("--disable-quic");
+        info.ArgumentList.Add("--dns-prefetch-disable");
+        info.ArgumentList.Add("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+        info.Environment["HTTP_PROXY"] = proxy;
+        info.Environment["HTTPS_PROXY"] = proxy;
+        info.Environment["http_proxy"] = proxy;
+        info.Environment["https_proxy"] = proxy;
+        info.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
+        info.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
+        info.Environment["DISABLE_TELEMETRY"] = "1";
+        info.Environment["DISABLE_ERROR_REPORTING"] = "1";
+        info.Environment.Remove("ALL_PROXY");
+        info.Environment.Remove("all_proxy");
+        using var proc = Process.Start(info) ?? throw new InvalidOperationException();
     }
 }
 

@@ -22,6 +22,8 @@ public static class ClaudeCode
 
     private static readonly string[] EditorRoots =
         [".vscode", ".vscode-insiders", ".cursor", ".windsurf", ".antigravity"];
+    private static readonly string[] EnvRootKeys =
+        ["NPM_CONFIG_PREFIX", "NVM_SYMLINK", "NVM_HOME", "FNM_DIR", "PNPM_HOME", "VOLTA_HOME", "BUN_INSTALL"];
     private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
 
     [StructLayout(LayoutKind.Sequential)]
@@ -68,13 +70,19 @@ public static class ClaudeCode
     private static extern uint CertGetNameStringW(IntPtr certContext, uint type, uint flags,
         IntPtr typePara, [Out] char[] nameString, uint nameLength);
 
-    public static string? ResolveUserProfile(string sid)
+    private static bool IsValidSid(string? sid)
     {
         if (string.IsNullOrWhiteSpace(sid) || sid.Length > 128 ||
             !sid.StartsWith("S-", StringComparison.OrdinalIgnoreCase))
-            return null;
+            return false;
         for (int i = 2; i < sid.Length; ++i)
-            if (!char.IsAsciiDigit(sid[i]) && sid[i] != '-') return null;
+            if (!char.IsAsciiDigit(sid[i]) && sid[i] != '-') return false;
+        return true;
+    }
+
+    public static string? ResolveUserProfile(string sid)
+    {
+        if (!IsValidSid(sid)) return null;
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(
@@ -122,6 +130,12 @@ public static class ClaudeCode
 
     public static bool IsSafeLocalFile(string path) =>
         TryNormalizeLocalPath(path, out var full) && File.Exists(full) && NoReparsePointsInChain(full);
+
+    public static bool IsValidAnthropicDesktopExe(string path) =>
+        TryNormalizeLocalPath(path, out var full) &&
+        full.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase) &&
+        File.Exists(full) && NoReparsePointsInChain(full) &&
+        VerifyAnthropicSignature(full).Valid;
 
     public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(string exePath)
     {
@@ -196,11 +210,16 @@ public static class ClaudeCode
         }
     }
 
-    public static IReadOnlyList<(string Path, string Source)> EnumerateCandidates(string? userProfile = null, IEnumerable<string>? extraPaths = null)
+    public static IReadOnlyList<(string Path, string Source)> EnumerateCandidates(
+        string? userProfile = null, IEnumerable<string>? extraPaths = null, string? userSid = null) =>
+        EnumerateCandidates(userProfile, extraPaths, userSid, envOverrides: null);
+
+    public static IReadOnlyList<(string Path, string Source)> EnumerateCandidates(
+        string? userProfile, IEnumerable<string>? extraPaths, string? userSid,
+        IReadOnlyDictionary<string, string>? envOverrides)
     {
-        var profile = string.IsNullOrWhiteSpace(userProfile)
-            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
-            : userProfile;
+        var realProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var profile = string.IsNullOrWhiteSpace(userProfile) ? realProfile : userProfile;
 
         var candidates = new List<(string Path, string Source)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -213,24 +232,49 @@ public static class ClaudeCode
             if (seen.Add(full)) candidates.Add((full, source));
         }
 
+        void AddLinkTarget(string linkPath, string source)
+        {
+            try
+            {
+                if (!TryNormalizeLocalPath(linkPath, out var normalizedLink) || !File.Exists(normalizedLink))
+                    return;
+                var info = new FileInfo(normalizedLink);
+                var target = info.ResolveLinkTarget(returnFinalTarget: true);
+                string resolvedPath = target?.FullName ?? normalizedLink;
+                if (TryNormalizeClaudeExePath(resolvedPath, out var finalPath))
+                    AddFile(finalPath, source);
+            }
+            catch { }
+        }
+
         void AddMatchingDirs(string parent, string dirPattern, string relativeExe, string source)
         {
             try
             {
                 if (!Directory.Exists(parent) || !NoReparsePointsInChain(parent)) return;
+                int count = 0;
                 foreach (var dir in Directory.EnumerateDirectories(parent, dirPattern))
+                {
+                    if (++count > 64) break;
+                    if (IsReparseDir(dir)) continue;
                     AddFile(Path.Combine(dir, relativeExe), source);
+                }
             }
             catch { }
         }
 
-        void AddMatchingFiles(string parent, string filePattern, string source)
+        void AddMatchingFiles(string parent, string filePattern, string source, Func<string, bool>? filter = null)
         {
             try
             {
                 if (!Directory.Exists(parent) || !NoReparsePointsInChain(parent)) return;
+                int count = 0;
                 foreach (var file in Directory.EnumerateFiles(parent, filePattern))
+                {
+                    if (++count > 128) break;
+                    if (filter != null && !filter(Path.GetFileName(file))) continue;
                     AddFile(file, source);
+                }
             }
             catch { }
         }
@@ -241,60 +285,173 @@ public static class ClaudeCode
             catch { return true; }
         }
 
-        void AddClaudeCodeTree(string root, string source)
+        static bool IsNativeVersionExe(string fileName)
+        {
+            if (fileName.StartsWith("claude", StringComparison.OrdinalIgnoreCase) &&
+                fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || fileName.Length <= 4)
+                return false;
+            var stem = fileName.AsSpan(0, fileName.Length - 4);
+            if (!char.IsAsciiDigit(stem[0])) return false;
+            foreach (char c in stem)
+                if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_')) return false;
+            return true;
+        }
+
+        void AddNpmPackageDir(string packageDir, string source)
+        {
+            AddFile(Path.Combine(packageDir, "bin", "claude.exe"), source);
+            AddFile(Path.Combine(packageDir, "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), source);
+        }
+
+        void AddNodeModulesRoot(string nodeModules, string source)
+        {
+            AddNpmPackageDir(Path.Combine(nodeModules, "@anthropic-ai", "claude-code"), source);
+        }
+
+        void AddPrefixRoot(string prefixRoot, string source)
+        {
+            AddFile(Path.Combine(prefixRoot, "claude.exe"), source);
+            AddNodeModulesRoot(Path.Combine(prefixRoot, "node_modules"), source);
+            AddNodeModulesRoot(prefixRoot, source);
+        }
+
+        void AddClaudeCodeTree(string root, string source, int maxDepth = 2)
         {
             const int maxPerLevel = 64;
+            void Walk(string dir, int depth)
+            {
+                AddFile(Path.Combine(dir, "claude.exe"), source);
+                if (depth >= maxDepth) return;
+                try
+                {
+                    int count = 0;
+                    foreach (var sub in Directory.EnumerateDirectories(dir))
+                    {
+                        if (++count > maxPerLevel) break;
+                        if (IsReparseDir(sub)) continue;
+                        Walk(sub, depth + 1);
+                    }
+                }
+                catch { }
+            }
             try
             {
                 if (!Directory.Exists(root) || !NoReparsePointsInChain(root)) return;
-                AddFile(Path.Combine(root, "claude.exe"), source);
-                int level1Count = 0;
-                foreach (var d1 in Directory.EnumerateDirectories(root))
-                {
-                    if (++level1Count > maxPerLevel) break;
-                    if (IsReparseDir(d1)) continue;
-                    AddFile(Path.Combine(d1, "claude.exe"), source);
-                    try
-                    {
-                        int level2Count = 0;
-                        foreach (var d2 in Directory.EnumerateDirectories(d1))
-                        {
-                            if (++level2Count > maxPerLevel) break;
-                            if (IsReparseDir(d2)) continue;
-                            AddFile(Path.Combine(d2, "claude.exe"), source);
-                        }
-                    }
-                    catch { }
-                }
+                Walk(root, 0);
             }
             catch { }
         }
 
         bool hasProfile = TryNormalizeLocalPath(profile, out var profileDir) && Directory.Exists(profileDir);
+        bool includeMachineEnv = envOverrides == null &&
+            (!string.IsNullOrWhiteSpace(userSid) ||
+             string.IsNullOrWhiteSpace(userProfile) ||
+             (hasProfile && !string.IsNullOrWhiteSpace(realProfile) &&
+              profileDir.Equals(Path.GetFullPath(realProfile), StringComparison.OrdinalIgnoreCase)));
+
         if (hasProfile)
         {
-            // 1. npm
-            AddFile(Path.Combine(profileDir, "AppData", "Roaming", "npm", "node_modules",
-                "@anthropic-ai", "claude-code", "bin", "claude.exe"), "npm");
-            AddFile(Path.Combine(profileDir, "AppData", "Roaming", "npm", "node_modules",
-                "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "npm");
+            // 1. npm (default Roaming\npm + ~/.npmrc prefix)
+            AddNodeModulesRoot(Path.Combine(profileDir, "AppData", "Roaming", "npm", "node_modules"), "npm");
+            if (TryReadNpmrcPrefix(profileDir, out var npmrcPrefix))
+                AddPrefixRoot(npmrcPrefix, "npm");
 
-            // 2. Native installer
+            // 2. Native installer & ~/.claude local channels
             AddFile(Path.Combine(profileDir, ".local", "bin", "claude.exe"), "原生安装");
+            AddFile(Path.Combine(profileDir, ".claude", "bin", "claude.exe"), "原生安装");
+            AddFile(Path.Combine(profileDir, ".claude", "local", "claude.exe"), "原生安装");
+            AddNodeModulesRoot(Path.Combine(profileDir, ".claude", "local", "node_modules"), "原生安装");
             var nativeVersions = Path.Combine(profileDir, ".local", "share", "claude", "versions");
             AddMatchingDirs(nativeVersions, "*", "claude.exe", "原生安装");
-            AddMatchingFiles(nativeVersions, "claude*.exe", "原生安装");
+            AddMatchingFiles(nativeVersions, "*.exe", "原生安装", IsNativeVersionExe);
 
             // 3. Local programs
             AddFile(Path.Combine(profileDir, "AppData", "Local", "Programs", "claude", "claude.exe"), "本地安装");
             AddFile(Path.Combine(profileDir, "AppData", "Local", "AnthropicClaude", "claude.exe"), "本地安装");
 
-            // 4. WinGet packages
+            // 4. Node version managers & alternative package managers
+            foreach (var appData in new[] { "Roaming", "Local" })
+            {
+                AddMatchingDirs(Path.Combine(profileDir, "AppData", appData, "nvm"), "*",
+                    Path.Combine("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "nvm");
+                AddMatchingDirs(Path.Combine(profileDir, "AppData", appData, "nvm"), "*",
+                    Path.Combine("node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "nvm");
+
+                AddMatchingDirs(Path.Combine(profileDir, "AppData", appData, "fnm", "node-versions"), "*",
+                    Path.Combine("installation", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "fnm");
+                AddMatchingDirs(Path.Combine(profileDir, "AppData", appData, "fnm", "node-versions"), "*",
+                    Path.Combine("installation", "node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "fnm");
+            }
+            AddMatchingDirs(Path.Combine(profileDir, ".fnm", "node-versions"), "*",
+                Path.Combine("installation", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "fnm");
+            AddMatchingDirs(Path.Combine(profileDir, ".fnm", "node-versions"), "*",
+                Path.Combine("installation", "node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "fnm");
+
+            AddFile(Path.Combine(profileDir, "AppData", "Local", "Volta", "bin", "claude.exe"), "Volta");
+            AddNpmPackageDir(Path.Combine(profileDir, "AppData", "Local", "Volta", "tools", "image", "packages", "@anthropic-ai", "claude-code"), "Volta");
+
+            AddFile(Path.Combine(profileDir, "AppData", "Local", "pnpm", "claude.exe"), "pnpm");
+            AddMatchingDirs(Path.Combine(profileDir, "AppData", "Local", "pnpm", "global"), "*",
+                Path.Combine("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "pnpm");
+            AddMatchingDirs(Path.Combine(profileDir, "AppData", "Local", "pnpm", "global"), "*",
+                Path.Combine("node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "pnpm");
+
+            AddFile(Path.Combine(profileDir, ".bun", "bin", "claude.exe"), "Bun");
+            AddNodeModulesRoot(Path.Combine(profileDir, ".bun", "install", "global", "node_modules"), "Bun");
+
+            AddClaudeCodeTree(Path.Combine(profileDir, "scoop", "apps", "claude-code"), "Scoop", maxDepth: 2);
+            if (includeMachineEnv)
+                AddClaudeCodeTree(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "scoop", "apps", "claude-code"), "Scoop", maxDepth: 2);
+
+            // User environment roots (Session-0 safe via HKU\<SID>\Environment, or HKCU\Environment)
+            var env = envOverrides ?? (includeMachineEnv ? ReadUserEnvironment(userSid) : null);
+            if (env != null)
+            {
+                if (TryGetSafeEnvRoot(env, "NPM_CONFIG_PREFIX", profileDir, out var npmPrefix))
+                    AddPrefixRoot(npmPrefix, "npm");
+                if (TryGetSafeEnvRoot(env, "NVM_SYMLINK", profileDir, out var nvmLink, resolveDirectoryLink: true))
+                    AddPrefixRoot(nvmLink, "nvm");
+                if (TryGetSafeEnvRoot(env, "NVM_HOME", profileDir, out var nvmHome))
+                {
+                    AddMatchingDirs(nvmHome, "*", Path.Combine("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "nvm");
+                    AddMatchingDirs(nvmHome, "*", Path.Combine("node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "nvm");
+                }
+                if (TryGetSafeEnvRoot(env, "FNM_DIR", profileDir, out var fnmDir))
+                {
+                    AddMatchingDirs(Path.Combine(fnmDir, "node-versions"), "*",
+                        Path.Combine("installation", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "fnm");
+                    AddMatchingDirs(Path.Combine(fnmDir, "node-versions"), "*",
+                        Path.Combine("installation", "node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "fnm");
+                }
+                if (TryGetSafeEnvRoot(env, "PNPM_HOME", profileDir, out var pnpmHome))
+                {
+                    AddPrefixRoot(pnpmHome, "pnpm");
+                    AddMatchingDirs(Path.Combine(pnpmHome, "global"), "*",
+                        Path.Combine("node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe"), "pnpm");
+                    AddMatchingDirs(Path.Combine(pnpmHome, "global"), "*",
+                        Path.Combine("node_modules", "@anthropic-ai", "claude-code", "node_modules", "@anthropic-ai", "claude-code-win32-x64", "claude.exe"), "pnpm");
+                }
+                if (TryGetSafeEnvRoot(env, "VOLTA_HOME", profileDir, out var voltaHome))
+                {
+                    AddFile(Path.Combine(voltaHome, "bin", "claude.exe"), "Volta");
+                    AddNpmPackageDir(Path.Combine(voltaHome, "tools", "image", "packages", "@anthropic-ai", "claude-code"), "Volta");
+                }
+                if (TryGetSafeEnvRoot(env, "BUN_INSTALL", profileDir, out var bunInstall))
+                {
+                    AddFile(Path.Combine(bunInstall, "bin", "claude.exe"), "Bun");
+                    AddNodeModulesRoot(Path.Combine(bunInstall, "install", "global", "node_modules"), "Bun");
+                }
+            }
+
+            // 5. WinGet packages + Links (resolved safely to final non-reparse claude.exe)
             AddMatchingDirs(Path.Combine(profileDir, "AppData", "Local", "Microsoft", "WinGet", "Packages"),
                 "Anthropic.ClaudeCode*", "claude.exe", "WinGet");
+            AddLinkTarget(Path.Combine(profileDir, "AppData", "Local", "Microsoft", "WinGet", "Links", "claude.exe"), "WinGet");
         }
 
-        // 5. Extra custom paths (must be existing safe local claude.exe, bounded to MaxExtraPaths)
+        // 6. Extra custom paths (must be existing safe local claude.exe, bounded to MaxExtraPaths)
         if (extraPaths != null)
         {
             int count = 0;
@@ -309,7 +466,7 @@ public static class ClaudeCode
 
         if (hasProfile)
         {
-            // 6. Claude Desktop bundled Claude Code (0/1/2-level trees including migrated Claude-Data)
+            // 7. Claude Desktop bundled Claude Code (0/1/2-level trees including migrated Claude-Data)
             AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Claude-Data",
                 "claude_pzs8sxrjxfjjc", "claude-code"), "Desktop 内置");
             AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Claude-Data",
@@ -321,20 +478,48 @@ public static class ClaudeCode
             AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Packages",
                 GuardProtocol.Family, "LocalCache", "Roaming", "Claude", "claude-code"), "Desktop 内置");
 
-            // 7. IDE extensions
+            // 8. IDE extensions (VS Code family + JetBrains plugins)
             foreach (var editor in EditorRoots)
             {
                 AddMatchingDirs(Path.Combine(profileDir, editor, "extensions"),
                     "anthropic.claude-code*", Path.Combine("resources", "native-binary", "claude.exe"), "编辑器扩展");
             }
+            try
+            {
+                var jbRoot = Path.Combine(profileDir, "AppData", "Roaming", "JetBrains");
+                if (Directory.Exists(jbRoot) && NoReparsePointsInChain(jbRoot))
+                {
+                    int ideCount = 0;
+                    foreach (var ideDir in Directory.EnumerateDirectories(jbRoot))
+                    {
+                        if (++ideCount > 32) break;
+                        if (IsReparseDir(ideDir)) continue;
+                        var pluginsDir = Path.Combine(ideDir, "plugins");
+                        if (!Directory.Exists(pluginsDir) || IsReparseDir(pluginsDir)) continue;
+                        int pluginCount = 0;
+                        foreach (var pluginDir in Directory.EnumerateDirectories(pluginsDir))
+                        {
+                            if (++pluginCount > 64) break;
+                            if (IsReparseDir(pluginDir)) continue;
+                            var name = Path.GetFileName(pluginDir);
+                            if (!name.Contains("claude", StringComparison.OrdinalIgnoreCase) &&
+                                !name.Contains("anthropic", StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            AddClaudeCodeTree(pluginDir, "JetBrains 插件", maxDepth: 3);
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         return candidates;
     }
 
-    public static IReadOnlyList<ClaudeCodeBinary> Discover(string? userProfile = null, IEnumerable<string>? extraPaths = null)
+    public static IReadOnlyList<ClaudeCodeBinary> Discover(
+        string? userProfile = null, IEnumerable<string>? extraPaths = null, string? userSid = null)
     {
-        var candidates = EnumerateCandidates(userProfile, extraPaths);
+        var candidates = EnumerateCandidates(userProfile, extraPaths, userSid);
         var results = new List<ClaudeCodeBinary>(candidates.Count);
         foreach (var (path, source) in candidates)
         {
@@ -406,12 +591,108 @@ public static class ClaudeCode
         "npm" => 0,
         "原生安装" => 1,
         "本地安装" => 2,
-        "WinGet" => 3,
-        "自定义" => 4,
-        "Desktop 内置" => 5,
-        "编辑器扩展" => 6,
-        _ => 7
+        "nvm" => 3,
+        "fnm" => 4,
+        "Volta" => 5,
+        "pnpm" => 6,
+        "Bun" => 7,
+        "Scoop" => 8,
+        "WinGet" => 9,
+        "自定义" => 10,
+        "Desktop 内置" => 11,
+        "编辑器扩展" => 12,
+        "JetBrains 插件" => 13,
+        _ => 14
     };
+
+    private static Dictionary<string, string> ReadUserEnvironment(string? userSid)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var key = IsValidSid(userSid)
+                ? Registry.Users.OpenSubKey($@"{userSid}\Environment")
+                : Registry.CurrentUser.OpenSubKey("Environment");
+            if (key == null) return result;
+            foreach (var name in EnvRootKeys)
+            {
+                if (key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string val &&
+                    !string.IsNullOrWhiteSpace(val))
+                    result[name] = val;
+            }
+        }
+        catch { }
+        return result;
+    }
+
+    private static bool TryReadNpmrcPrefix(string profileDir, out string prefixDir)
+    {
+        prefixDir = "";
+        try
+        {
+            var npmrc = Path.Combine(profileDir, ".npmrc");
+            if (!File.Exists(npmrc) || !NoReparsePointsInChain(npmrc)) return false;
+            var fi = new FileInfo(npmrc);
+            if (fi.Length is <= 0 or > 65536) return false;
+            foreach (var rawLine in File.ReadLines(npmrc))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line[0] is '#' or ';') continue;
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = line[..eq].Trim();
+                if (!key.Equals("prefix", StringComparison.OrdinalIgnoreCase)) continue;
+                var val = CleanEntry(line[(eq + 1)..]);
+                if (TryNormalizeSafeRoot(val, profileDir, out prefixDir))
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool TryGetSafeEnvRoot(IReadOnlyDictionary<string, string> env, string key, string profileDir, out string root,
+        bool resolveDirectoryLink = false)
+    {
+        root = "";
+        return env.TryGetValue(key, out var raw) && TryNormalizeSafeRoot(raw, profileDir, out root, resolveDirectoryLink);
+    }
+
+    private static bool TryNormalizeSafeRoot(string? raw, string profileDir, out string full, bool resolveDirectoryLink = false)
+    {
+        full = "";
+        var cleaned = CleanEntry(raw);
+        if (cleaned.Length == 0 || cleaned.Any(char.IsControl)) return false;
+        if (cleaned == "~") cleaned = profileDir;
+        else if (cleaned.StartsWith("~/", StringComparison.Ordinal) || cleaned.StartsWith("~\\", StringComparison.Ordinal))
+            cleaned = Path.Combine(profileDir, cleaned[2..]);
+        cleaned = cleaned
+            .Replace("%USERPROFILE%", profileDir, StringComparison.OrdinalIgnoreCase)
+            .Replace("${HOME}", profileDir, StringComparison.OrdinalIgnoreCase)
+            .Replace("%APPDATA%", Path.Combine(profileDir, "AppData", "Roaming"), StringComparison.OrdinalIgnoreCase)
+            .Replace("%LOCALAPPDATA%", Path.Combine(profileDir, "AppData", "Local"), StringComparison.OrdinalIgnoreCase);
+        if (HasTraversalSegment(cleaned)) return false;
+        if (!TryNormalizeLocalPath(cleaned, out full)) return false;
+        if (!Directory.Exists(full)) return false;
+        if (resolveDirectoryLink)
+        {
+            try
+            {
+                var target = new DirectoryInfo(full).ResolveLinkTarget(returnFinalTarget: true);
+                if (target != null && !TryNormalizeLocalPath(target.FullName, out full))
+                    return false;
+            }
+            catch { return false; }
+        }
+        return Directory.Exists(full) && NoReparsePointsInChain(full);
+    }
+
+    private static bool HasTraversalSegment(string path)
+    {
+        foreach (var part in path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
+            if (part == "..") return true;
+        return false;
+    }
 
     private static string ReadSignerSimpleName(IntPtr stateData)
     {

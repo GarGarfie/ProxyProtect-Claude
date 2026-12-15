@@ -1,4 +1,5 @@
 using System.Net;
+using RouteProtect.Core;
 using static RouteProtect.Service.WfpNative;
 using static RouteProtect.Service.WfpPolicy;
 
@@ -138,8 +139,45 @@ public static class WfpTests
         // Backward-compatible Request JSON deserialization defaults
         var legacy = System.Text.Json.JsonSerializer.Deserialize<RouteProtect.Core.Request>(
             """{"Op":"Prepare","LocalPort":34567,"Host":"203.0.113.15","UpstreamPort":443}""")!;
-        Assert(legacy.UpstreamMode == "direct" && legacy.UpstreamProtocol == "tcp" && legacy.InterfaceLuid == 0,
+        Assert(legacy.UpstreamMode == "direct" && legacy.UpstreamProtocol == "tcp" &&
+            legacy.InterfaceLuid == 0 && !legacy.BootGuard,
             "legacy request defaults");
+
+        // Boot-time rules (BootBaseline) and non-MSIX empty packageSid
+        var bootRules = codePolicy.BootBaseline();
+        Assert(bootRules.Length == 20 &&
+            bootRules.All(r => r.IsBootTime && !r.IsPersistent && !r.Allow && r.Sublayer == BootSublayerKey &&
+                r.Terms.Length == 1 && r.Terms[0].Field == AppId) &&
+            !bootRules.Select(r => r.Key).Intersect(codeDenies.Select(r => r.Key)).Any() &&
+            bootRules.Select(r => r.Key).SequenceEqual(codePolicy.BootBaseline().Select(r => r.Key)),
+            "boot-time baseline rules");
+        var nonMsixPolicy = new WfpPolicy(app, [], worker, [helper], [codeValid], [codeValid]);
+        var nonMsixDenies = nonMsixPolicy.Baseline();
+        Assert(nonMsixDenies.Length == 16 && nonMsixDenies.All(r => r.Terms.All(t => t.Field == AppId)),
+            "non-MSIX empty packageSid baseline");
+        var nonMsixLive = nonMsixPolicy.Exceptions(34567, ["203.0.113.15"], 443, true, true);
+        Assert(nonMsixLive.Any(r => r.Allow && r.Terms.Any(t => t.Bytes == app)) &&
+            nonMsixLive.Any(r => r.Allow && r.Terms.Any(t => t.Bytes == codeValid)),
+            "non-MSIX exceptions");
+
+        // WfpEvents attribution, privacy classification, non-owned discard & 128-entry ring buffer
+        TestWfpEvents(Assert);
+
+        // IPC Reply with 8 WfpDropEvents fits cleanly under 4096 bytes
+        var maxDrops = Enumerable.Range(1, WfpEvents.MaxIpcEvents)
+            .Select(i => new WfpDropEvent(1765770000000L + i, "Claude Desktop", "TCP", "公网 IPv4", 443, "禁止直连外网"))
+            .ToArray();
+        var eventsReply = new Reply(true, "Events", TotalDrops: 144, RecentDrops: maxDrops, BootGuardActive: true, EventsSubscribed: true);
+        using (var ms = new MemoryStream())
+        {
+            GuardProtocol.Write(ms, eventsReply, default).GetAwaiter().GetResult();
+            Assert(ms.Length < 4096, "8-event Reply exceeded IPC frame limit");
+            ms.Position = 0;
+            var decoded = GuardProtocol.Read<Reply>(ms, default).GetAwaiter().GetResult();
+            Assert(decoded.Ok && decoded.Code == "Events" && decoded.TotalDrops == 144 &&
+                decoded.BootGuardActive && decoded.EventsSubscribed && decoded.RecentDrops is { Length: 8 },
+                "events Reply IPC round-trip");
+        }
 
         var tempPkg = Directory.CreateTempSubdirectory("routeprotect-pkg-");
         try
@@ -163,6 +201,37 @@ public static class WfpTests
                 foundHelpers.Contains(resHelper, StringComparer.OrdinalIgnoreCase) &&
                 foundHelpers.Contains(nestedHelper, StringComparer.OrdinalIgnoreCase),
                 "full MSIX package helper discovery");
+
+            // Non-MSIX Squirrel install (AnthropicClaude\app-1.2.3\Claude.exe + Update.exe)
+            string sqRoot = Path.Combine(tempPkg.FullName, "AnthropicClaude");
+            string sqUpdate = Path.Combine(sqRoot, "Update.exe");
+            string sqMain = Path.Combine(sqRoot, "app-1.2.3", "Claude.exe");
+            string sqCowork = Path.Combine(sqRoot, "app-1.2.3", "resources", "cowork-svc.exe");
+            string sqNative = Path.Combine(sqRoot, "app-1.2.3", "chrome-native-host.exe");
+            foreach (var f in new[] { sqUpdate, sqMain, sqCowork, sqNative })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+                File.WriteAllBytes(f, [1]);
+            }
+            var sqHelpers = WfpGuard.DiscoverPackageHelpers(sqMain);
+            Assert(sqHelpers.Length == 3 &&
+                sqHelpers.Contains(sqUpdate, StringComparer.OrdinalIgnoreCase) &&
+                sqHelpers.Contains(sqCowork, StringComparer.OrdinalIgnoreCase) &&
+                sqHelpers.Contains(sqNative, StringComparer.OrdinalIgnoreCase),
+                "non-MSIX Squirrel helper discovery including Update.exe");
+
+            // Non-MSIX standalone install
+            string standaloneMain = Path.Combine(tempPkg.FullName, "StandaloneClaude", "Claude.exe");
+            string standaloneHelper = Path.Combine(tempPkg.FullName, "StandaloneClaude", "helper.exe");
+            foreach (var f in new[] { standaloneMain, standaloneHelper })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+                File.WriteAllBytes(f, [1]);
+            }
+            var standaloneHelpers = WfpGuard.DiscoverPackageHelpers(standaloneMain);
+            Assert(standaloneHelpers.Length == 1 &&
+                standaloneHelpers[0].Equals(standaloneHelper, StringComparison.OrdinalIgnoreCase),
+                "non-MSIX standalone helper discovery");
         }
         finally { tempPkg.Delete(recursive: true); }
 
@@ -174,5 +243,81 @@ public static class WfpTests
             var package = PackageSid("Example.RouteProtect_8wekyb3d8bbwe");
             Assert(package.Length == 8 + 4 * package[1] && package[0] == 1, "native package SID");
         }
+    }
+
+    private static unsafe void TestWfpEvents(Action<bool, string> assert)
+    {
+        using var events = new WfpEvents();
+        events.RegisterFilter(1001UL, "Claude Desktop", "禁止直连外网");
+        events.RegisterFilter(1002UL, "Claude Code", "禁止直连外网");
+
+        var drop = new NetEventClassifyDrop2 { FilterId = 9999UL };
+        var ev = new NetEvent5
+        {
+            Header = new NetEventHeader3
+            {
+                Flags = NetEventFlagIpProtocolSet | NetEventFlagRemoteAddrSet | NetEventFlagRemotePortSet | NetEventFlagIpVersionSet,
+                IpVersion = IpVersionV4,
+                IpProtocol = 6,
+                RemoteAddrV4 = 0x01010101u, // 1.1.1.1 host byte order
+                RemotePort = 443
+            },
+            Type = NetEventTypeClassifyDrop,
+            Payload = (nint)(&drop)
+        };
+
+        // Unowned filter ID discarded
+        events.HandleEvent(&ev);
+        assert(events.TotalDrops == 0, "unowned WFP filter drop was recorded");
+
+        // Non-drop type discarded
+        drop.FilterId = 1001UL;
+        ev.Type = 6; // CLASSIFY_ALLOW
+        events.HandleEvent(&ev);
+        assert(events.TotalDrops == 0, "non-drop WFP event was recorded");
+
+        // Public IPv4 TCP drop
+        ev.Type = NetEventTypeClassifyDrop;
+        events.HandleEvent(&ev);
+        var s1 = events.Snapshot(8);
+        assert(s1.Total == 1 && s1.Recent.Length == 1 &&
+            s1.Recent[0] is { Subject: "Claude Desktop", Protocol: "TCP", RemoteKind: "公网 IPv4", RemotePort: 443, Reason: "禁止直连外网" } &&
+            !s1.Recent[0].ToString().Contains("1.1.1.1"),
+            "public IPv4 TCP drop attribution or privacy");
+
+        // Public IPv6 UDP drop
+        drop.FilterId = 1002UL;
+        ev.Header.IpVersion = IpVersionV6;
+        ev.Header.IpProtocol = 17;
+        var v6Bytes = IPAddress.Parse("2606:4700:4700::1111").GetAddressBytes();
+        for (int i = 0; i < 16; ++i) ev.Header.RemoteAddrV6[i] = v6Bytes[i];
+        events.HandleEvent(&ev);
+        var s2 = events.Snapshot(8);
+        assert(s2.Total == 2 && s2.Recent[0] is { Subject: "Claude Code", Protocol: "UDP", RemoteKind: "公网 IPv6", RemotePort: 443 },
+            "public IPv6 UDP drop attribution");
+
+        // Loopback & LAN classification
+        ev.Header.IpVersion = IpVersionV4;
+        ev.Header.IpProtocol = 6;
+        ev.Header.RemoteAddrV4 = 0x7F000001u; // 127.0.0.1
+        events.HandleEvent(&ev);
+        assert(events.Snapshot(1).Recent[0].RemoteKind == "本机回环", "loopback remote classification");
+
+        ev.Header.RemoteAddrV4 = 0xC0A8010Au; // 192.168.1.10
+        events.HandleEvent(&ev);
+        assert(events.Snapshot(1).Recent[0].RemoteKind == "局域网", "LAN remote classification");
+
+        // Ring buffer cap (128 internal, 8 IPC)
+        for (int i = 0; i < 140; ++i)
+        {
+            ev.Header.RemotePort = (ushort)(1000 + i);
+            events.HandleEvent(&ev);
+        }
+        var ipcSnap = events.Snapshot(16);
+        var fullSnap = events.SnapshotInternal(200);
+        assert(ipcSnap.Total == 144 && ipcSnap.Recent.Length == WfpEvents.MaxIpcEvents &&
+            ipcSnap.Recent[0].RemotePort == 1139 && fullSnap.Recent.Length == WfpEvents.Capacity &&
+            fullSnap.Recent[^1].RemotePort == 1012,
+            "WfpEvents ring buffer overflow and IPC cap");
     }
 }

@@ -58,7 +58,9 @@ internal sealed class Storage
                     ProxyEndpoint = s.ProxyEndpoint ?? "",
                     ProxyProtocol = s.ProxyProtocol == "socks" ? "socks" : "http",
                     VpnAdapter = s.VpnAdapter ?? "",
-                    ClaudeCodePaths = s.ClaudeCodePaths ?? ""
+                    ClaudeCodePaths = s.ClaudeCodePaths ?? "",
+                    AllowedCountries = s.AllowedCountries ?? "",
+                    LockedExitIp = s.LockedExitIp ?? ""
                 };
                 return saved with { Settings = normalized };
             }
@@ -155,6 +157,28 @@ internal sealed class Storage
         using var rows = cmd.ExecuteReader();
         var list = new List<LogEntry>();
         while (rows.Read()) list.Add(new(new DateTime(rows.GetInt64(0), DateTimeKind.Utc).ToLocalTime(), rows.GetString(1), rows.GetString(2)));
+        return list;
+    }
+
+    internal IReadOnlyList<(DateTime Time, string Country)> RecentExitCountries(int days = 7)
+    {
+        long since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 30)).Ticks;
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化') ORDER BY id ASC LIMIT 500";
+        cmd.Parameters.AddWithValue("$time", since);
+        using var rows = cmd.ExecuteReader();
+        var list = new List<(DateTime Time, string Country)>();
+        while (rows.Read())
+        {
+            string reason = rows.GetString(1);
+            var parts = reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 3 && parts[0] == "出口" && parts[2].Length == 2 &&
+                char.IsAsciiLetter(parts[2][0]) && char.IsAsciiLetter(parts[2][1]))
+            {
+                list.Add((new DateTime(rows.GetInt64(0), DateTimeKind.Utc), parts[2].ToUpperInvariant()));
+            }
+        }
         return list;
     }
 

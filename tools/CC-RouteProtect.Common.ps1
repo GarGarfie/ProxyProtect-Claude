@@ -46,16 +46,59 @@ function Get-RouteProtectClaude {
     $packages = @(Get-AppxPackage -Name 'Claude' | Where-Object {
         $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' -and $_.Architecture -eq 'X64'
     })
-    if ($packages.Count -ne 1) { throw 'Expected a single supported x64 Claude package for this user.' }
-    $package = $packages[0]
-    if ($package.PackageFullName -notmatch '^Claude_\d+\.\d+\.\d+\.\d+_x64__pzs8sxrjxfjjc$') {
-        throw 'Unexpected Claude package name.'
+    if ($packages.Count -gt 1) { throw 'Expected a single supported x64 Claude package for this user.' }
+    if ($packages.Count -eq 1) {
+        $package = $packages[0]
+        if ($package.PackageFullName -notmatch '^Claude_\d+\.\d+\.\d+\.\d+_x64__pzs8sxrjxfjjc$') {
+            throw 'Unexpected Claude package name.'
+        }
+        $expected = Join-Path (Join-Path $rpProgramFiles 'WindowsApps') $package.PackageFullName
+        if ($package.InstallLocation -ne $expected) { throw 'Unsupported Claude package directory.' }
+        $exe = Join-Path $expected 'app\Claude.exe'
+        Assert-RouteProtectPath $exe
+        return $exe
     }
-    $expected = Join-Path (Join-Path $rpProgramFiles 'WindowsApps') $package.PackageFullName
-    if ($package.InstallLocation -ne $expected) { throw 'Unsupported Claude package directory.' }
-    $exe = Join-Path $expected 'app\Claude.exe'
-    Assert-RouteProtectPath $exe
-    return $exe
+
+    $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
+        $squirrelRoot = Join-Path $localAppData 'AnthropicClaude'
+        if (Test-Path -LiteralPath $squirrelRoot -PathType Container) {
+            Assert-RouteProtectPath $squirrelRoot
+            $appDirs = @(Get-ChildItem -LiteralPath $squirrelRoot -Directory -Filter 'app-*' | Sort-Object -Property @(
+                @{ Expression = {
+                    $verText = ($_.Name.Substring(4) -split '-', 2)[0]
+                    $parsed = $null
+                    if ([version]::TryParse($verText, [ref]$parsed)) { $parsed } else { [version]'0.0.0.0' }
+                }; Descending = $true },
+                @{ Expression = { $_.Name }; Descending = $true }
+            ))
+            foreach ($dir in $appDirs) {
+                $candidates += Join-Path $dir.FullName 'Claude.exe'
+            }
+        }
+        $candidates += Join-Path $localAppData 'Programs\Claude\Claude.exe'
+    }
+    $candidates += Join-Path $rpProgramFiles 'Anthropic\Claude\Claude.exe'
+
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        $full = [IO.Path]::GetFullPath($candidate)
+        Assert-RouteProtectPath $full
+        if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full)).DriveType -ne [IO.DriveType]::Fixed) {
+            throw "Fixed local drive is required for $full"
+        }
+        $sig = Get-AuthenticodeSignature -LiteralPath $full
+        if ($null -eq $sig -or $sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) {
+            continue
+        }
+        $simpleName = $sig.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+        if ($sig.SignerCertificate.Subject -like '*Anthropic, PBC*' -and $simpleName -eq 'Anthropic, PBC') {
+            return $full
+        }
+    }
+
+    throw 'No supported x64 Claude Desktop installation (MSIX or Anthropic-signed executable) was found for this user.'
 }
 
 function Assert-RouteProtectClosed([switch]$AllowPortable) {

@@ -12,6 +12,7 @@ public static class ClaudeCodeCases
         TestProfileAndSafety();
         TestSignatureVerification();
         TestDiscoveryAndSelection();
+        TestFullChannelDiscovery();
         TestProtocolRoundTrip();
     }
 
@@ -97,7 +98,9 @@ public static class ClaudeCodeCases
         {
             var winResult = ClaudeCode.VerifyAnthropicSignature(notepad);
             Check(!winResult.Valid, "Microsoft notepad.exe rejected");
+            Check(!ClaudeCode.IsValidAnthropicDesktopExe(notepad), "notepad.exe rejected as desktop exe");
         }
+        Check(!ClaudeCode.IsValidAnthropicDesktopExe(@"\\server\share\Claude.exe"), "UNC desktop exe rejected");
 
         string coreLib = typeof(object).Assembly.Location;
         if (!string.IsNullOrEmpty(coreLib) && File.Exists(coreLib))
@@ -174,6 +177,94 @@ public static class ClaudeCodeCases
             var primary = ClaudeCode.SelectPrimary(synthetic);
             Check(primary != null && primary.Path.Equals(nativeExe, StringComparison.OrdinalIgnoreCase),
                 "SelectPrimary picks highest-priority valid binary");
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    private static void TestFullChannelDiscovery()
+    {
+        var temp = Directory.CreateTempSubdirectory("routeprotect-channels-");
+        try
+        {
+            string p = temp.FullName;
+            string claudeBin = Path.Combine(p, ".claude", "bin", "claude.exe");
+            string claudeLocal = Path.Combine(p, ".claude", "local", "claude.exe");
+            string claudeLocalPkg = Path.Combine(p, ".claude", "local", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string nativeNumeric = Path.Combine(p, ".local", "share", "claude", "versions", "2.1.159.exe");
+            string nativeIgnored = Path.Combine(p, ".local", "share", "claude", "versions", "readme.exe");
+            string nvmExe = Path.Combine(p, "AppData", "Roaming", "nvm", "v22.11.0", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string fnmExe = Path.Combine(p, "AppData", "Local", "fnm", "node-versions", "v22.11.0", "installation", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string voltaBin = Path.Combine(p, "AppData", "Local", "Volta", "bin", "claude.exe");
+            string voltaPkg = Path.Combine(p, "AppData", "Local", "Volta", "tools", "image", "packages", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string pnpmExe = Path.Combine(p, "AppData", "Local", "pnpm", "global", "5", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string bunBin = Path.Combine(p, ".bun", "bin", "claude.exe");
+            string bunPkg = Path.Combine(p, ".bun", "install", "global", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string scoopExe = Path.Combine(p, "scoop", "apps", "claude-code", "2.1.159", "claude.exe");
+            string jetbrainsExe = Path.Combine(p, "AppData", "Roaming", "JetBrains", "IntelliJIdea2025.1", "plugins", "claude-code", "bin", "claude.exe");
+            string npmrcRoot = Path.Combine(p, "custom-npmrc");
+            string npmrcExe = Path.Combine(npmrcRoot, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string envNpmRoot = Path.Combine(p, "env-npm");
+            string envNpmExe = Path.Combine(envNpmRoot, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+            string envPnpmRoot = Path.Combine(p, "env-pnpm");
+            string envPnpmExe = Path.Combine(envPnpmRoot, "claude.exe");
+            string wingetReal = Path.Combine(p, "winget-real-pkg", "claude.exe");
+            string wingetBadTarget = Path.Combine(p, "winget-real-pkg", "other.exe");
+            string traversalRoot = Path.Combine(p, "traversal-target");
+            string traversalExe = Path.Combine(traversalRoot, "claude.exe");
+
+            foreach (var file in new[]
+            {
+                claudeBin, claudeLocal, claudeLocalPkg, nativeNumeric, nativeIgnored,
+                nvmExe, fnmExe, voltaBin, voltaPkg, pnpmExe, bunBin, bunPkg, scoopExe,
+                jetbrainsExe, npmrcExe, envNpmExe, envPnpmExe, wingetReal, wingetBadTarget, traversalExe
+            })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllBytes(file, "MZdummy"u8.ToArray());
+            }
+
+            File.WriteAllText(Path.Combine(p, ".npmrc"), $"# comment\nprefix = \"{npmrcRoot}\"\n");
+
+            // Create WinGet Links symlink if privilege allows (Developer Mode / Admin); otherwise fallback test as regular file
+            string wingetLinksDir = Path.Combine(p, "AppData", "Local", "Microsoft", "WinGet", "Links");
+            Directory.CreateDirectory(wingetLinksDir);
+            string wingetLink = Path.Combine(wingetLinksDir, "claude.exe");
+            bool symlinkCreated = false;
+            try
+            {
+                File.CreateSymbolicLink(wingetLink, wingetReal);
+                symlinkCreated = true;
+            }
+            catch { File.Copy(wingetReal, wingetLink); }
+
+            var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["NPM_CONFIG_PREFIX"] = envNpmRoot,
+                ["PNPM_HOME"] = envPnpmRoot,
+                ["BUN_INSTALL"] = Path.Combine(p, "sub", "..", "traversal-target") // must be rejected due to '..'
+            };
+
+            var found = ClaudeCode.EnumerateCandidates(p, null, null, env);
+            var paths = found.Select(x => x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var expected in new[]
+            {
+                claudeBin, claudeLocal, claudeLocalPkg, nativeNumeric,
+                nvmExe, fnmExe, voltaBin, voltaPkg, pnpmExe, bunBin, bunPkg, scoopExe,
+                jetbrainsExe, npmrcExe, envNpmExe, envPnpmExe
+            })
+            {
+                Check(paths.Contains(expected), "full-channel discovery missed: " + expected);
+            }
+            Check(!paths.Contains(nativeIgnored), "non-version exe in native versions dir was included");
+            Check(!paths.Contains(traversalExe), "env path with '..' traversal was accepted");
+            if (symlinkCreated)
+                Check(paths.Contains(wingetReal) && !paths.Contains(wingetLink), "WinGet Link did not resolve to final non-reparse target");
+            else
+                Check(paths.Contains(wingetLink), "WinGet Links regular file fallback missed");
         }
         finally
         {

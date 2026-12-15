@@ -17,6 +17,8 @@ internal sealed class Tunnel(int port) : ITunnel
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
     public string Location => Details.LastLocation;
+    public string LastAsn => Details.LastAsn;
+    public string LastOrg => Details.LastOrg;
     public int Pid => core?.Id ?? 0;
     public bool Healthy
     {

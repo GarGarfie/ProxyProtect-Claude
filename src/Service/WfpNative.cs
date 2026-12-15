@@ -8,11 +8,20 @@ namespace RouteProtect.Service;
 // storage. The anonymous FWPM_FILTER0 context union is 16 bytes, 8-aligned.
 internal static unsafe class WfpNative
 {
-    internal const uint Persistent = 1, Disabled = 0x20, DynamicSession = 1;
+    internal const uint Persistent = 1, BootTime = 2, Disabled = 0x20, DynamicSession = 1;
     internal const uint NoFilter = 0x80320003, NoLayer = 0x80320007;
     internal const uint Deny = 0x1001, Permit = 0x1002;
     internal const uint Uint8Type = 1, Uint16Type = 2, Uint32Type = 3, Uint64Type = 4;
     internal const uint Array16 = 11, BlobType = 12, SidType = 13;
+    internal const uint EngineOptionCollectNetEvents = 0;
+    internal const uint NetEventTypeClassifyDrop = 3;
+    internal const uint IpVersionV4 = 0, IpVersionV6 = 1;
+    internal const uint NetEventFlagIpProtocolSet = 0x00000001;
+    internal const uint NetEventFlagLocalAddrSet = 0x00000002;
+    internal const uint NetEventFlagRemoteAddrSet = 0x00000004;
+    internal const uint NetEventFlagLocalPortSet = 0x00000008;
+    internal const uint NetEventFlagRemotePortSet = 0x00000010;
+    internal const uint NetEventFlagIpVersionSet = 0x00000100;
     internal static readonly Guid Connect4 = new("c38d57d1-05a7-4c33-904f-7fbceee60e82");
     internal static readonly Guid Connect6 = new("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
     internal static readonly Guid Bind4 = new("1247d66d-0b60-4a15-8d44-7155d0f53a0c");
@@ -93,17 +102,82 @@ internal static unsafe class WfpNative
         [FieldOffset(1156)] public int OperStatus;
     }
 
+    // Windows SDK fwpmtypes.h FWPM_NET_EVENT_SUBSCRIPTION0, x64 (32 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NetEventSubscription
+    {
+        public nint EnumTemplate;
+        public uint Flags;
+        public Guid SessionKey;
+    }
+
+    // Windows SDK fwpmtypes.h FWPM_NET_EVENT_HEADER3, x64 (136 bytes).
+    [StructLayout(LayoutKind.Explicit, Size = 136)]
+    internal struct NetEventHeader3
+    {
+        [FieldOffset(0)] public uint TimeStampLow;
+        [FieldOffset(4)] public uint TimeStampHigh;
+        [FieldOffset(8)] public uint Flags;
+        [FieldOffset(12)] public uint IpVersion;
+        [FieldOffset(16)] public byte IpProtocol;
+        [FieldOffset(20)] public uint LocalAddrV4;
+        [FieldOffset(20)] public fixed byte LocalAddrV6[16];
+        [FieldOffset(36)] public uint RemoteAddrV4;
+        [FieldOffset(36)] public fixed byte RemoteAddrV6[16];
+        [FieldOffset(52)] public ushort LocalPort;
+        [FieldOffset(54)] public ushort RemotePort;
+        [FieldOffset(56)] public uint ScopeId;
+        [FieldOffset(64)] public Blob AppId;
+        [FieldOffset(80)] public nint UserId;
+        [FieldOffset(88)] public uint AddressFamily;
+        [FieldOffset(96)] public nint PackageSid;
+        [FieldOffset(104)] public nint EnterpriseId;
+        [FieldOffset(112)] public ulong PolicyFlags;
+        [FieldOffset(120)] public Blob EffectiveName;
+    }
+
+    // Windows SDK fwpmtypes.h FWPM_NET_EVENT5, x64 (152 bytes).
+    [StructLayout(LayoutKind.Explicit, Size = 152)]
+    internal struct NetEvent5
+    {
+        [FieldOffset(0)] public NetEventHeader3 Header;
+        [FieldOffset(136)] public uint Type;
+        [FieldOffset(144)] public nint Payload;
+    }
+
+    // Windows SDK fwpmtypes.h FWPM_NET_EVENT_CLASSIFY_DROP2, x64 (leading fields).
+    [StructLayout(LayoutKind.Explicit, Size = 56)]
+    internal struct NetEventClassifyDrop2
+    {
+        [FieldOffset(0)] public ulong FilterId;
+        [FieldOffset(8)] public ushort LayerId;
+        [FieldOffset(12)] public uint ReauthReason;
+        [FieldOffset(16)] public uint OriginalProfile;
+        [FieldOffset(20)] public uint CurrentProfile;
+        [FieldOffset(24)] public uint MsFwpDirection;
+        [FieldOffset(28)] public int IsLoopback;
+    }
+
     internal static void CheckLayout()
     {
         if (IntPtr.Size != 8 || sizeof(Filter) != 200 || sizeof(Condition) != 40 ||
             sizeof(Session) != 72 || sizeof(Sublayer) != 72 || sizeof(IfRow2) != 1352 ||
+            sizeof(NetEventSubscription) != 32 || sizeof(NetEventHeader3) != 136 ||
+            sizeof(NetEvent5) != 152 || sizeof(NetEventClassifyDrop2) != 56 ||
             Marshal.OffsetOf<Filter>(nameof(Filter.Id)) != 176 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.InterfaceLuid)) != 0 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.InterfaceIndex)) != 8 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.Type)) != 1128 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.AccessType)) != 1144 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.Flags)) != 1152 ||
-            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.OperStatus)) != 1156)
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.OperStatus)) != 1156 ||
+            Marshal.OffsetOf<NetEventSubscription>(nameof(NetEventSubscription.SessionKey)) != 12 ||
+            Marshal.OffsetOf<NetEventHeader3>(nameof(NetEventHeader3.RemoteAddrV4)) != 36 ||
+            Marshal.OffsetOf<NetEventHeader3>(nameof(NetEventHeader3.RemotePort)) != 54 ||
+            Marshal.OffsetOf<NetEventHeader3>(nameof(NetEventHeader3.AppId)) != 64 ||
+            Marshal.OffsetOf<NetEvent5>(nameof(NetEvent5.Type)) != 136 ||
+            Marshal.OffsetOf<NetEvent5>(nameof(NetEvent5.Payload)) != 144 ||
+            Marshal.OffsetOf<NetEventClassifyDrop2>(nameof(NetEventClassifyDrop2.FilterId)) != 0)
             throw new PlatformNotSupportedException("Unexpected WFP ABI. Use the Windows x64 build.");
     }
 
@@ -205,6 +279,13 @@ internal static unsafe class WfpNative
     internal static extern uint FwpmFilterDestroyEnumHandle0(Engine engine, nint enumeration);
     [DllImport(Wfp, ExactSpelling = true)]
     internal static extern void FwpmFreeMemory0(ref nint memory);
+    [DllImport(Wfp, ExactSpelling = true)]
+    internal static extern uint FwpmEngineSetOption0(Engine engine, uint option, in Value newValue);
+    [DllImport(Wfp, ExactSpelling = true)]
+    internal static extern uint FwpmNetEventSubscribe4(Engine engine, in NetEventSubscription subscription,
+        delegate* unmanaged[Stdcall]<nint, NetEvent5*, void> callback, nint context, out nint eventsHandle);
+    [DllImport(Wfp, ExactSpelling = true)]
+    internal static extern uint FwpmNetEventUnsubscribe0(Engine engine, nint eventsHandle);
     [DllImport(Wfp, ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern uint FwpmGetAppIdFromFileName0(string filename, out nint blob);
     [DllImport("userenv.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]

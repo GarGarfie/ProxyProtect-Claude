@@ -1,0 +1,823 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Unicode;
+using Microsoft.Win32;
+
+namespace RouteProtect.Core;
+
+public sealed record IntegrationStatus(
+    bool PowerShellInstalled,
+    string PowerShellProfilePath,
+    bool HookInstalled,
+    string ClaudeSettingsPath,
+    bool WslInstalled,
+    bool WslProxyWarning,
+    string WslDetail);
+
+public static class CliIntegration
+{
+    internal const string BeginMarker = "# >>> CC-RouteProtect >>>";
+    internal const string EndMarker = "# <<< CC-RouteProtect <<<";
+    private const int MaxConfigBytes = 2 * 1024 * 1024;
+    private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
+
+    private static readonly JsonSerializerOptions JsonFormat = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.Create(
+            UnicodeRanges.BasicLatin,
+            UnicodeRanges.CjkUnifiedIdeographs,
+            UnicodeRanges.CjkSymbolsandPunctuation,
+            UnicodeRanges.HalfwidthandFullwidthForms,
+            UnicodeRanges.GeneralPunctuation)
+    };
+
+    private static readonly JsonDocumentOptions StrictJson = new()
+    {
+        CommentHandling = JsonCommentHandling.Disallow,
+        AllowTrailingCommas = false
+    };
+
+    public static IntegrationStatus GetStatus(bool hostUsesTun = false)
+    {
+        string psProfile = ResolvePrimaryPowerShellProfilePath();
+        bool psInstalled = HasPowerShellWrapper(psProfile);
+        string settingsPath = ResolveClaudeSettingsPath();
+        bool hookInstalled = HasClaudeHook(settingsPath);
+        var (wslInstalled, wslWarning, wslDetail) = InspectWsl2(hostUsesTun);
+        return new IntegrationStatus(psInstalled, psProfile, hookInstalled, settingsPath, wslInstalled, wslWarning, wslDetail);
+    }
+
+    public static string ResolveDocumentsPath()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            if (key?.GetValue("Personal") is string raw && !string.IsNullOrWhiteSpace(raw))
+            {
+                string expanded = Environment.ExpandEnvironmentVariables(raw).Trim();
+                if (TryNormalizeFixedLocalPath(expanded, out string full))
+                    return full;
+            }
+        }
+        catch { }
+
+        string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (TryNormalizeFixedLocalPath(docs, out string normalizedDocs))
+            return normalizedDocs;
+
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(profile, "Documents");
+    }
+
+    public static string ResolvePrimaryPowerShellProfilePath() =>
+        Path.Combine(ResolveDocumentsPath(), "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1");
+
+    public static string ResolveClaudeSettingsPath() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
+
+    public static (bool Ok, string Message) InstallPowerShellWrapper(string ccrpPath)
+    {
+        string docs = ResolveDocumentsPath();
+        var targets = new List<string>
+        {
+            Path.Combine(docs, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
+        };
+        string ps7Dir = Path.Combine(docs, "PowerShell");
+        if (Directory.Exists(ps7Dir))
+            targets.Add(Path.Combine(ps7Dir, "Microsoft.PowerShell_profile.ps1"));
+
+        return InstallPowerShellWrapperAt(ccrpPath, targets);
+    }
+
+    public static (bool Ok, string Message) UninstallPowerShellWrapper()
+    {
+        string docs = ResolveDocumentsPath();
+        var targets = new List<string>
+        {
+            Path.Combine(docs, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
+        };
+        string ps7Profile = Path.Combine(docs, "PowerShell", "Microsoft.PowerShell_profile.ps1");
+        if (File.Exists(ps7Profile))
+            targets.Add(ps7Profile);
+
+        return UninstallPowerShellWrapperAt(targets);
+    }
+
+    public static (bool Ok, string Message) InstallClaudeHook(string ccrpPath, int? fixedPort = null) =>
+        InstallClaudeHookAt(ResolveClaudeSettingsPath(), ccrpPath, fixedPort);
+
+    public static (bool Ok, string Message) UninstallClaudeHook(bool removeLoopbackProxyEnv = false) =>
+        UninstallClaudeHookAt(ResolveClaudeSettingsPath(), removeLoopbackProxyEnv);
+
+    public static (bool Installed, bool ProxyWarning, string Detail) InspectWsl2(bool hostUsesTun)
+    {
+        string wslExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wsl.exe");
+        if (!File.Exists(wslExe))
+            return (false, false, "未检测到 WSL2。");
+
+        string? listOutput = RunCommandBounded(wslExe, "-l -q", 1500);
+        bool hasDistros = HasWslDistributions(listOutput);
+        if (!hasDistros)
+        {
+            string? statusOutput = RunCommandBounded(wslExe, "--status", 1500);
+            if (!IndicatesInstalledWsl(statusOutput))
+                return (false, false, "未检测到已安装的 WSL2 发行版。");
+        }
+
+        string wslConfigPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wslconfig");
+        string? wslConfigText = null;
+        if (ClaudeCode.IsSafeLocalFile(wslConfigPath))
+        {
+            try
+            {
+                var info = new FileInfo(wslConfigPath);
+                if (info.Length is > 0 and <= 262144)
+                    wslConfigText = File.ReadAllText(wslConfigPath, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        var (mirrored, autoProxy) = ParseWslConfig(wslConfigText);
+        return EvaluateWsl2Status(hasWsl: true, hostUsesTun, mirrored, autoProxy);
+    }
+
+    public static string Wsl2ProxySnippet(int port)
+    {
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port), "端口必须位于 1-65535 之间。");
+        return string.Join(Environment.NewLine,
+            "# 1. 在 Windows 的 %USERPROFILE%\\.wslconfig 中启用镜像网络与自动代理：",
+            "[wsl2]",
+            "networkingMode=mirrored",
+            "autoProxy=true",
+            "",
+            "# 2. 重启 WSL（wsl --shutdown）后，在 WSL 终端中显式指向专用通道：",
+            $"export HTTP_PROXY=\"http://127.0.0.1:{port}\"",
+            $"export HTTPS_PROXY=\"http://127.0.0.1:{port}\"",
+            "export NO_PROXY=\"localhost,127.0.0.1,::1\"");
+    }
+
+    internal static (bool Ok, string Message) InstallPowerShellWrapperAt(string ccrpPath, IReadOnlyList<string> profilePaths)
+    {
+        if (!TryValidateCcrpPath(ccrpPath, out string normalizedCcrp))
+            return (false, "ccrp.exe 路径无效、不存在或包含不受信任的链接，已中止写入 PowerShell 配置。");
+        if (profilePaths.Count == 0)
+            return (false, "未找到可写入的 PowerShell 配置文件路径。");
+
+        int updated = 0;
+        foreach (var rawPath in profilePaths)
+        {
+            if (!IsSafeWriteTarget(rawPath, out string fullPath))
+                return (false, "目标 PowerShell 配置文件或父目录包含不受信任的链接，已拒绝修改。");
+
+            try
+            {
+                string existing = "";
+                if (File.Exists(fullPath))
+                {
+                    var info = new FileInfo(fullPath);
+                    if (info.Length > MaxConfigBytes)
+                        return (false, "现有 PowerShell 配置文件过大，已中止修改。");
+                    existing = File.ReadAllText(fullPath, Encoding.UTF8);
+                    if (!CreateBackup(fullPath))
+                        return (false, "无法安全创建 .ccrp-bak 备份文件，已中止修改。");
+                }
+
+                if (!TryUpsertPowerShellBlock(existing, normalizedCcrp, out string next))
+                    return (false, "检测到残缺的 CC-RouteProtect 标记块，请手动检查 PowerShell 配置文件后重试。");
+
+                WriteFileAtomic(fullPath, next, utf8Bom: true);
+                updated++;
+            }
+            catch
+            {
+                return (false, "写入 PowerShell 配置文件失败，请检查文件权限。");
+            }
+        }
+
+        return (true, $"已为 {updated} 个 PowerShell 配置文件安装 claude 保护包装函数。");
+    }
+
+    internal static (bool Ok, string Message) UninstallPowerShellWrapperAt(IReadOnlyList<string> profilePaths)
+    {
+        int removed = 0;
+        foreach (var rawPath in profilePaths)
+        {
+            if (!TryNormalizeFixedLocalPath(rawPath, out string fullPath))
+                return (false, "目标 PowerShell 配置文件路径不受信任。");
+            if (!File.Exists(fullPath)) continue;
+            if (!IsSafeWriteTarget(fullPath, out _))
+                return (false, "目标 PowerShell 配置文件或父目录包含不受信任的链接，已拒绝修改。");
+
+            try
+            {
+                string existing = File.ReadAllText(fullPath, Encoding.UTF8);
+                if (!TryRemovePowerShellBlock(existing, out string next, out bool changed))
+                    return (false, "检测到残缺的 CC-RouteProtect 标记块，请手动检查 PowerShell 配置文件。");
+                if (!changed) continue;
+                if (!CreateBackup(fullPath))
+                    return (false, "无法安全创建 .ccrp-bak 备份文件，已中止修改。");
+                WriteFileAtomic(fullPath, next, utf8Bom: true);
+                removed++;
+            }
+            catch
+            {
+                return (false, "移除 PowerShell 包装函数失败，请检查文件权限。");
+            }
+        }
+
+        return removed > 0
+            ? (true, $"已从 {removed} 个 PowerShell 配置文件移除 claude 包装函数。")
+            : (true, "未在 PowerShell 配置文件中发现 CC-RouteProtect 包装块。");
+    }
+
+    internal static (bool Ok, string Message) InstallClaudeHookAt(string settingsPath, string ccrpPath, int? fixedPort = null)
+    {
+        if (!TryValidateCcrpPath(ccrpPath, out string normalizedCcrp))
+            return (false, "ccrp.exe 路径无效、不存在或包含不受信任的链接，已中止修改 Claude Code 配置。");
+        if (fixedPort.HasValue && fixedPort.Value is < 30000 or > 46000)
+            return (false, "固定代理端口必须位于 30000-46000 之间。");
+        if (!IsSafeWriteTarget(settingsPath, out string fullPath))
+            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+
+        JsonObject root;
+        bool existed = File.Exists(fullPath);
+        if (existed)
+        {
+            try
+            {
+                var info = new FileInfo(fullPath);
+                if (info.Length > MaxConfigBytes)
+                    return (false, "现有 settings.json 过大，已中止修改。");
+                string raw = File.ReadAllText(fullPath, Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    root = new JsonObject();
+                }
+                else
+                {
+                    var parsed = JsonNode.Parse(raw, null, StrictJson);
+                    if (parsed is not JsonObject obj)
+                        return (false, "现有 ~/.claude/settings.json 根节点不是有效的 JSON 对象，已中止修改以避免破坏配置。");
+                    root = obj;
+                }
+            }
+            catch (JsonException)
+            {
+                return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
+            }
+            catch
+            {
+                return (false, "无法读取现有 ~/.claude/settings.json，已中止修改。");
+            }
+        }
+        else
+        {
+            root = new JsonObject();
+        }
+
+        if (root["hooks"] is not null && root["hooks"] is not JsonObject)
+            return (false, "现有 settings.json 中的 hooks 字段结构异常，已中止修改以避免覆盖用户配置。");
+        var hooksObj = root["hooks"] as JsonObject;
+        if (hooksObj is null)
+        {
+            hooksObj = new JsonObject();
+            root["hooks"] = hooksObj;
+        }
+
+        if (hooksObj["UserPromptSubmit"] is not null && hooksObj["UserPromptSubmit"] is not JsonArray)
+            return (false, "现有 settings.json 中的 UserPromptSubmit Hook 结构异常，已中止修改。");
+        var submitArr = hooksObj["UserPromptSubmit"] as JsonArray;
+        if (submitArr is null)
+        {
+            submitArr = new JsonArray();
+            hooksObj["UserPromptSubmit"] = submitArr;
+        }
+
+        RemoveOurHookEntries(submitArr);
+
+        string command = $"\"{normalizedCcrp}\" --hook-gate";
+        var hookGroup = new JsonObject
+        {
+            ["hooks"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "command",
+                    ["command"] = command
+                }
+            }
+        };
+        submitArr.Add(hookGroup);
+
+        if (fixedPort is int port)
+        {
+            if (root["env"] is not null && root["env"] is not JsonObject)
+                return (false, "现有 settings.json 中的 env 字段结构异常，已中止修改。");
+            var envObj = root["env"] as JsonObject;
+            if (envObj is null)
+            {
+                envObj = new JsonObject();
+                root["env"] = envObj;
+            }
+            string proxyUrl = $"http://127.0.0.1:{port}";
+            envObj["HTTP_PROXY"] = proxyUrl;
+            envObj["HTTPS_PROXY"] = proxyUrl;
+            envObj["NO_PROXY"] = "localhost,127.0.0.1,::1";
+        }
+
+        try
+        {
+            if (existed && !CreateBackup(fullPath))
+                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+            string json = root.ToJsonString(JsonFormat) + "\n";
+            WriteFileAtomic(fullPath, json, utf8Bom: false);
+            return (true, fixedPort.HasValue
+                ? $"已安装 Claude Code UserPromptSubmit 门禁 Hook，并写入固定通道环境变量（127.0.0.1:{fixedPort.Value}）。"
+                : "已安装 Claude Code UserPromptSubmit 门禁 Hook。");
+        }
+        catch
+        {
+            return (false, "写入 ~/.claude/settings.json 失败，请检查文件权限。");
+        }
+    }
+
+    internal static (bool Ok, string Message) UninstallClaudeHookAt(string settingsPath, bool removeLoopbackProxyEnv = false)
+    {
+        if (!TryNormalizeFixedLocalPath(settingsPath, out string fullPath))
+            return (false, "目标 settings.json 路径不受信任。");
+        if (!File.Exists(fullPath))
+            return (true, "未发现 ~/.claude/settings.json，无需卸载。");
+        if (!IsSafeWriteTarget(fullPath, out _))
+            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+
+        JsonObject root;
+        try
+        {
+            string raw = File.ReadAllText(fullPath, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw))
+                return (true, "settings.json 为空，未发现 CC-RouteProtect Hook。");
+            var parsed = JsonNode.Parse(raw, null, StrictJson);
+            if (parsed is not JsonObject obj)
+                return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
+            root = obj;
+        }
+        catch (JsonException)
+        {
+            return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
+        }
+        catch
+        {
+            return (false, "无法读取现有 ~/.claude/settings.json。");
+        }
+
+        bool changed = false;
+        if (root["hooks"] is JsonObject hooksObj && hooksObj["UserPromptSubmit"] is JsonArray submitArr)
+        {
+            changed = RemoveOurHookEntries(submitArr);
+            if (submitArr.Count == 0)
+                hooksObj.Remove("UserPromptSubmit");
+            if (hooksObj.Count == 0)
+                root.Remove("hooks");
+        }
+
+        if (removeLoopbackProxyEnv && root["env"] is JsonObject envObj)
+        {
+            if (IsLoopbackTunnelProxyUrl(envObj["HTTP_PROXY"]?.ToString()))
+            {
+                envObj.Remove("HTTP_PROXY");
+                changed = true;
+            }
+            if (IsLoopbackTunnelProxyUrl(envObj["HTTPS_PROXY"]?.ToString()))
+            {
+                envObj.Remove("HTTPS_PROXY");
+                changed = true;
+            }
+            if (string.Equals(envObj["NO_PROXY"]?.ToString(), "localhost,127.0.0.1,::1", StringComparison.OrdinalIgnoreCase))
+            {
+                envObj.Remove("NO_PROXY");
+                changed = true;
+            }
+            if (envObj.Count == 0)
+                root.Remove("env");
+        }
+
+        if (!changed)
+            return (true, "未在 ~/.claude/settings.json 中发现 CC-RouteProtect Hook。");
+
+        try
+        {
+            if (!CreateBackup(fullPath))
+                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+            string json = root.ToJsonString(JsonFormat) + "\n";
+            WriteFileAtomic(fullPath, json, utf8Bom: false);
+            return (true, "已从 ~/.claude/settings.json 移除 CC-RouteProtect 门禁 Hook，原有其他配置已完整保留。");
+        }
+        catch
+        {
+            return (false, "更新 ~/.claude/settings.json 失败，请检查文件权限。");
+        }
+    }
+
+    internal static bool HasPowerShellWrapper(string profilePath)
+    {
+        try
+        {
+            if (!ClaudeCode.IsSafeLocalFile(profilePath)) return false;
+            string text = File.ReadAllText(profilePath, Encoding.UTF8);
+            return FindMarkerSpan(text, out _, out _) == MarkerState.Valid;
+        }
+        catch { return false; }
+    }
+
+    internal static bool HasClaudeHook(string settingsPath)
+    {
+        try
+        {
+            if (!ClaudeCode.IsSafeLocalFile(settingsPath)) return false;
+            string raw = File.ReadAllText(settingsPath, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            if (JsonNode.Parse(raw, null, StrictJson) is not JsonObject root) return false;
+            if (root["hooks"] is not JsonObject hooksObj || hooksObj["UserPromptSubmit"] is not JsonArray submitArr)
+                return false;
+            foreach (var entry in submitArr)
+            {
+                if (entry is JsonObject group && group["hooks"] is JsonArray inner)
+                {
+                    foreach (var hook in inner)
+                        if (IsOurHookCommand(hook)) return true;
+                }
+            }
+            return false;
+        }
+        catch { return false; }
+    }
+
+    internal static (bool Mirrored, bool AutoProxy) ParseWslConfig(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return (false, false);
+        bool inWsl2 = false;
+        bool mirrored = false;
+        bool autoProxy = false;
+
+        foreach (var rawLine in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line[0] is '#' or ';') continue;
+            if (line[0] == '[' && line[^1] == ']')
+            {
+                inWsl2 = line[1..^1].Trim().Equals("wsl2", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+            if (!inWsl2) continue;
+
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            string key = line[..eq].Trim();
+            string val = StripInlineComment(line[(eq + 1)..]).Trim();
+            if (key.Equals("networkingMode", StringComparison.OrdinalIgnoreCase))
+                mirrored = val.Equals("mirrored", StringComparison.OrdinalIgnoreCase);
+            else if (key.Equals("autoProxy", StringComparison.OrdinalIgnoreCase))
+                autoProxy = val.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return (mirrored, autoProxy);
+    }
+
+    internal static (bool Installed, bool ProxyWarning, string Detail) EvaluateWsl2Status(
+        bool hasWsl, bool hostUsesTun, bool mirrored, bool autoProxy)
+    {
+        if (!hasWsl)
+            return (false, false, "未检测到已安装的 WSL2 发行版。");
+        if (hostUsesTun)
+            return (true, false, "检测到 WSL2；宿主机当前启用了 TUN 模式，WSL2 流量通常随系统路由转发，建议仍核验出口。");
+        if (mirrored && autoProxy)
+            return (true, false, "检测到 WSL2，且 .wslconfig 已配置 networkingMode=mirrored 与 autoProxy=true。");
+        return (true, true, "检测到 WSL2，但 .wslconfig 未启用 mirrored/autoProxy 且宿主机未开启 TUN；WSL2 内的 Claude Code 可能绕过宿主机代理。");
+    }
+
+    private enum MarkerState { Absent, Valid, Corrupt }
+
+    private static bool TryUpsertPowerShellBlock(string existing, string ccrpPath, out string updated)
+    {
+        updated = "";
+        string escaped = ccrpPath.Replace("'", "''");
+        string nl = existing.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : Environment.NewLine;
+        string block = $"{BeginMarker}{nl}function claude {{ & '{escaped}' claude @args }}{nl}{EndMarker}";
+
+        var state = FindMarkerSpan(existing, out int startIdx, out int endIdx);
+        if (state == MarkerState.Corrupt) return false;
+        if (state == MarkerState.Valid)
+        {
+            updated = existing[..startIdx] + block + existing[endIdx..];
+            if (!updated.EndsWith('\n')) updated += nl;
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(existing))
+        {
+            updated = block + nl;
+            return true;
+        }
+
+        string trimmedEnd = existing.TrimEnd('\r', '\n');
+        updated = trimmedEnd + nl + nl + block + nl;
+        return true;
+    }
+
+    private static bool TryRemovePowerShellBlock(string existing, out string updated, out bool changed)
+    {
+        updated = existing;
+        changed = false;
+        var state = FindMarkerSpan(existing, out int startIdx, out int endIdx);
+        if (state == MarkerState.Corrupt) return false;
+        if (state == MarkerState.Absent) return true;
+
+        string before = existing[..startIdx].TrimEnd('\r', '\n');
+        string after = existing[endIdx..].TrimStart('\r', '\n');
+        string nl = existing.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : Environment.NewLine;
+
+        if (before.Length == 0 && after.Length == 0)
+            updated = "";
+        else if (before.Length == 0)
+            updated = after.EndsWith('\n') ? after : after + nl;
+        else if (after.Length == 0)
+            updated = before + nl;
+        else
+            updated = before + nl + after;
+
+        changed = true;
+        return true;
+    }
+
+    private static MarkerState FindMarkerSpan(string text, out int startIdx, out int endIdx)
+    {
+        startIdx = -1;
+        endIdx = -1;
+        int pos = 0;
+        while (pos < text.Length)
+        {
+            int lineEnd = text.IndexOf('\n', pos);
+            int nextPos = lineEnd < 0 ? text.Length : lineEnd + 1;
+            int contentLen = lineEnd < 0 ? text.Length - pos : lineEnd - pos;
+            if (contentLen > 0 && text[pos + contentLen - 1] == '\r') contentLen--;
+            string line = text.Substring(pos, contentLen).Trim();
+
+            if (line == BeginMarker)
+            {
+                if (startIdx >= 0) return MarkerState.Corrupt;
+                startIdx = pos;
+            }
+            else if (line == EndMarker)
+            {
+                if (startIdx < 0 || endIdx >= 0) return MarkerState.Corrupt;
+                endIdx = pos + contentLen;
+            }
+
+            pos = nextPos;
+        }
+
+        if (startIdx < 0 && endIdx < 0) return MarkerState.Absent;
+        if (startIdx >= 0 && endIdx > startIdx) return MarkerState.Valid;
+        return MarkerState.Corrupt;
+    }
+
+    private static bool RemoveOurHookEntries(JsonArray submitArr)
+    {
+        bool removed = false;
+        for (int i = submitArr.Count - 1; i >= 0; --i)
+        {
+            if (submitArr[i] is not JsonObject group || group["hooks"] is not JsonArray inner)
+                continue;
+            bool groupChanged = false;
+            for (int j = inner.Count - 1; j >= 0; --j)
+            {
+                if (IsOurHookCommand(inner[j]))
+                {
+                    inner.RemoveAt(j);
+                    groupChanged = true;
+                    removed = true;
+                }
+            }
+            if (groupChanged && inner.Count == 0)
+                submitArr.RemoveAt(i);
+        }
+        return removed;
+    }
+
+    private static bool IsOurHookCommand(JsonNode? node)
+    {
+        if (node is not JsonObject obj) return false;
+        if (!string.Equals(obj["type"]?.ToString(), "command", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string? cmd = obj["command"]?.ToString();
+        if (string.IsNullOrWhiteSpace(cmd)) return false;
+        return cmd.Contains("--hook-gate", StringComparison.OrdinalIgnoreCase) &&
+               cmd.Contains("ccrp.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsLoopbackTunnelProxyUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        const string prefix = "http://127.0.0.1:";
+        if (!value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        return int.TryParse(value[prefix.Length..], out int port) && port is >= 30000 and <= 46000;
+    }
+
+    private static bool TryValidateCcrpPath(string? ccrpPath, out string normalized)
+    {
+        normalized = "";
+        if (string.IsNullOrWhiteSpace(ccrpPath)) return false;
+        if (!TryNormalizeFixedLocalPath(ccrpPath, out string full)) return false;
+        if (!full.EndsWith(@"\ccrp.exe", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!ClaudeCode.IsSafeLocalFile(full)) return false;
+        normalized = full;
+        return true;
+    }
+
+    internal static bool IsSafeWriteTarget(string? rawPath, out string fullPath)
+    {
+        fullPath = "";
+        if (!TryNormalizeFixedLocalPath(rawPath, out fullPath)) return false;
+        try
+        {
+            if (Directory.Exists(fullPath)) return false;
+            return NoExistingReparsePoints(fullPath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryNormalizeFixedLocalPath(string? path, out string full)
+    {
+        full = "";
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string s = path.Trim();
+        if (s.Length is < 4 or > 260 || s.Any(char.IsControl) || s.IndexOfAny(InvalidPathChars) >= 0 ||
+            s.Contains("://", StringComparison.Ordinal) ||
+            !char.IsAsciiLetter(s[0]) || s[1] != ':' || s[2] is not ('\\' or '/') ||
+            s.AsSpan(2).Contains(':') || !Path.IsPathFullyQualified(s))
+            return false;
+        try
+        {
+            full = Path.GetFullPath(s);
+            if (full.Length is < 4 or > 260 || !char.IsAsciiLetter(full[0]) ||
+                full[1] != ':' || full[2] != '\\' || full.AsSpan(2).Contains(':'))
+                return false;
+            return new DriveInfo(full[..3]).DriveType == DriveType.Fixed;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool NoExistingReparsePoints(string fullPath)
+    {
+        try
+        {
+            string? current = fullPath;
+            while (!string.IsNullOrEmpty(current))
+            {
+                try
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+
+                string? parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || parent.Equals(current, StringComparison.OrdinalIgnoreCase))
+                    break;
+                current = parent;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool CreateBackup(string fullPath)
+    {
+        string backupPath = fullPath + ".ccrp-bak";
+        if (!IsSafeWriteTarget(backupPath, out _)) return false;
+        try
+        {
+            File.Copy(fullPath, backupPath, overwrite: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void WriteFileAtomic(string fullPath, string content, bool utf8Bom)
+    {
+        string? dir = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(dir))
+            throw new IOException("Invalid target directory.");
+        Directory.CreateDirectory(dir);
+        if (!NoExistingReparsePoints(fullPath))
+            throw new UnauthorizedAccessException("Reparse point detected.");
+
+        string tmpPath = fullPath + ".ccrp-tmp-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: utf8Bom);
+            byte[] data = encoding.GetBytes(content);
+            byte[] preamble = encoding.GetPreamble();
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (preamble.Length > 0) fs.Write(preamble, 0, preamble.Length);
+                fs.Write(data, 0, data.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            File.Move(tmpPath, fullPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
+        }
+    }
+
+    private static string? RunCommandBounded(string exePath, string arguments, int timeoutMs)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = arguments,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            psi.Environment["WSL_UTF8"] = "1";
+
+            using var proc = Process.Start(psi);
+            if (proc is null) return null;
+
+            var readTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(timeoutMs))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+            if (!readTask.Wait(300)) return null;
+            errTask.Wait(100);
+            if (proc.ExitCode != 0) return null;
+            return readTask.Result.Replace("\0", "");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool HasWslDistributions(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return false;
+        foreach (var raw in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            if (line.Contains("no installed distributions", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("没有已安装的分发", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IndicatesInstalledWsl(string? statusOutput)
+    {
+        if (string.IsNullOrWhiteSpace(statusOutput)) return false;
+        return statusOutput.Contains("Default Distribution:", StringComparison.OrdinalIgnoreCase) ||
+               statusOutput.Contains("默认分发:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string StripInlineComment(string value)
+    {
+        int hash = value.IndexOf('#');
+        int semi = value.IndexOf(';');
+        int cut = hash >= 0 && semi >= 0 ? Math.Min(hash, semi) : Math.Max(hash, semi);
+        return cut >= 0 ? value[..cut] : value;
+    }
+}

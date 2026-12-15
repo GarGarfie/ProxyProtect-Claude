@@ -33,7 +33,9 @@ public static class CheckCatalog
         ["17"] = ("访问失败原因", 60, "claude.ai"),
         ["18"] = ("官方服务状态", 300, "status.claude.com"),
         ["22"] = ("IP 信誉查询", 300, "api.country.is、proxycheck.io"),
-        ["24"] = ("时区与语言", 1800, "")
+        ["24"] = ("时区与语言", 1800, ""),
+        ["25"] = ("UDP / WebRTC STUN 直连探测", 60, "stun.cloudflare.com、stun.l.google.com"),
+        ["26"] = ("启动参数、孤儿残留与 WSL2 代理核对", 60, "")
     };
     internal static string Name(string id) => Checks.TryGetValue(id, out var check) ? check.Name : id;
     internal static int Lifetime(string id) => Checks[id].Seconds;
@@ -44,7 +46,7 @@ public static class CheckCatalog
     internal static string[] Select(string selector) => selector switch
     {
         "local" => Checks.Keys.Where(id => !Remote(id)).ToArray(),
-        "tunnel" => ["02","03","04","06","16","17"],
+        "tunnel" => ["02","03","04","06","16","17","25"],
         "deep" => Checks.Keys.ToArray(),
         _ when Checks.ContainsKey(selector) => [selector],
         _ => []

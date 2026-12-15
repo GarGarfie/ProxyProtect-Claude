@@ -112,14 +112,28 @@ public static class DiagnosticPipe
         catch { return ""; }
     }
 
-    public static async Task<ChannelInfo> QueryChannelAsync()
+    public static Settings SavedSettings()
+    {
+        try { return new Storage(readOnly: true).Load().Settings; }
+        catch { return new Settings(); }
+    }
+
+    public static string? CurrentDesktopPath()
+    {
+        try { return ClaudePackage.Current(); }
+        catch { return null; }
+    }
+
+    public static async Task<ChannelInfo> QueryChannelAsync(int timeoutMs = 3000)
     {
         try
         {
+            int bounded = Math.Clamp(timeoutMs, 150, 10000);
+            int connectMs = Math.Min(bounded, 600);
             using var pipe = new NamedPipeClientStream(".", Name(), PipeDirection.InOut,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
-            using var timer = new CancellationTokenSource(3000);
-            try { await pipe.ConnectAsync(600, timer.Token); }
+            using var timer = new CancellationTokenSource(bounded);
+            try { await pipe.ConnectAsync(connectMs, timer.Token); }
             catch (TimeoutException)
             {
                 return new(false, "Offline", 0, "同目录的 CC-RouteProtect 桌面端未运行。");

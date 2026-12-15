@@ -23,13 +23,15 @@ internal sealed class GuardService : ServiceBase
     private Task? runner;
     private Task? packageMonitor;
     private WfpGuard? guard;
+    private WfpEvents? events;
     private string app = "", owner = "";
     private string? ownerProfile;
     private string[] extraCodePaths = [];
     private const string ParametersKey = @"SYSTEM\CurrentControlSet\Services\" + GuardProtocol.Service + @"\Parameters";
     private const string RulesSuspendedValue = "RulesSuspended";
+    private const string BootGuardValue = "BootGuard";
     private volatile bool approved, audit;
-    private volatile bool stale, suspended;
+    private volatile bool stale, suspended, isMsixApp, bootGuard;
     private volatile int claudeCodeAllowedCount, claudeCodeInvalidCount;
     private readonly HashSet<string> covered = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> initialVersions = new(StringComparer.OrdinalIgnoreCase);
@@ -46,24 +48,39 @@ internal sealed class GuardService : ServiceBase
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    private static bool ReadSuspended()
+    private static bool ReadFlag(string valueName)
     {
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(ParametersKey, writable: false);
-            return key?.GetValue(RulesSuspendedValue) is int v && v == 1;
+            return key?.GetValue(valueName) is int v && v == 1;
         }
-        catch { return false; } // Fail-closed: if unreadable, stay armed.
+        catch { return false; }
     }
 
-    private static void WriteSuspended(bool value)
+    private static void WriteFlag(string valueName, bool value)
     {
         using var key = Registry.LocalMachine.CreateSubKey(ParametersKey, writable: true)
             ?? throw new InvalidOperationException("Cannot open service parameters registry key.");
         if (value)
-            key.SetValue(RulesSuspendedValue, 1, RegistryValueKind.DWord);
+            key.SetValue(valueName, 1, RegistryValueKind.DWord);
         else
-            key.DeleteValue(RulesSuspendedValue, throwOnMissingValue: false);
+            key.DeleteValue(valueName, throwOnMissingValue: false);
+    }
+
+    private static bool ReadSuspended() => ReadFlag(RulesSuspendedValue);
+    private static void WriteSuspended(bool value) => WriteFlag(RulesSuspendedValue, value);
+    private static bool ReadBootGuard() => ReadFlag(BootGuardValue);
+    private static void WriteBootGuard(bool value) => WriteFlag(BootGuardValue, value);
+
+    private static bool IsMsixClaudePath(string candidate)
+    {
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+        return Path.IsPathFullyQualified(candidate) &&
+            string.Equals(candidate, Path.GetFullPath(candidate), StringComparison.OrdinalIgnoreCase) &&
+            candidate.StartsWith(folder + @"\Claude_", StringComparison.OrdinalIgnoreCase) &&
+            candidate.EndsWith(@"__pzs8sxrjxfjjc\app\Claude.exe", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Directory.GetParent(candidate)?.Parent?.Parent?.FullName, folder, StringComparison.OrdinalIgnoreCase);
     }
 
     protected override void OnStart(string[] args)
@@ -71,19 +88,25 @@ internal sealed class GuardService : ServiceBase
         string Read(string file) => File.ReadAllText(Path.Combine(GuardProtocol.Home, file)).Trim();
         owner = new SecurityIdentifier(Read("owner.sid")).Value;
         app = Read("claude.path");
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-        if (!Path.IsPathFullyQualified(app) || !string.Equals(app, Path.GetFullPath(app), StringComparison.OrdinalIgnoreCase)
-            || !app.StartsWith(folder + @"\Claude_", StringComparison.OrdinalIgnoreCase)
-            || !app.EndsWith(@"__pzs8sxrjxfjjc\app\Claude.exe", StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(Directory.GetParent(app)?.Parent?.Parent?.FullName, folder, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Claude package identity changed.");
-        if (!File.Exists(app))
+        if (IsMsixClaudePath(app))
         {
-            app = Versions().FirstOrDefault() ?? throw new InvalidDataException("Claude is no longer installed.");
-            stale = true;
+            isMsixApp = true;
+            if (!File.Exists(app))
+            {
+                app = Versions().FirstOrDefault() ?? throw new InvalidDataException("Claude is no longer installed.");
+                stale = true;
+            }
+        }
+        else if (ClaudeCode.IsValidAnthropicDesktopExe(app))
+        {
+            isMsixApp = false;
+        }
+        else
+        {
+            throw new InvalidDataException("Claude package identity changed.");
         }
         ownerProfile = ClaudeCode.ResolveUserProfile(owner);
-        var initialCode = ClaudeCode.Discover(ownerProfile);
+        var initialCode = ClaudeCode.Discover(ownerProfile, null, owner);
         List<string> denyCode = [], allowCode = [];
         foreach (var item in initialCode)
         {
@@ -100,26 +123,38 @@ internal sealed class GuardService : ServiceBase
         appliedCodeAllow.UnionWith(allowCode);
         claudeCodeAllowedCount = allowCode.Count;
         claudeCodeInvalidCount = denyCode.Count - allowCode.Count;
-        guard = new WfpGuard(app, GuardProtocol.Family, GuardProtocol.Worker, denyCode, allowCode);
+        events = new WfpEvents();
+        guard = new WfpGuard(app, isMsixApp ? GuardProtocol.Family : "", GuardProtocol.Worker, denyCode, allowCode, events);
         suspended = ReadSuspended();
+        bootGuard = ReadBootGuard();
         initialVersions.Add(app);
         if (suspended)
         {
             WfpGuard.Uninstall();
             appliedCodeDeny.Clear();
             appliedCodeAllow.Clear();
-            foreach (var path in Versions()) initialVersions.Add(path);
+            if (isMsixApp)
+                foreach (var path in Versions()) initialVersions.Add(path);
         }
         else
         {
             guard.Install();
             covered.Add(app);
-            foreach (var path in Versions())
+            if (isMsixApp)
             {
-                Cover(path);
-                initialVersions.Add(path);
+                foreach (var path in Versions())
+                {
+                    Cover(path);
+                    initialVersions.Add(path);
+                }
+            }
+            if (bootGuard)
+            {
+                try { guard.SetBootGuard(true); }
+                catch { bootGuard = guard.BootGuardActive; }
             }
         }
+        events.TryStart();
         var hash = Hash(app);
         var mode = Read("release.mode");
         approved = !stale && mode == "verified:" + hash;
@@ -133,6 +168,7 @@ internal sealed class GuardService : ServiceBase
     private static IEnumerable<string> Versions()
     {
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+        if (!Directory.Exists(dir)) yield break;
         foreach (var folder in Directory.EnumerateDirectories(dir, "Claude_*_x64__pzs8sxrjxfjjc"))
         {
             if (!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(folder),
@@ -148,9 +184,25 @@ internal sealed class GuardService : ServiceBase
     private void Cover(string path)
     {
         if (covered.Contains(path)) return;
-        using var other = new WfpGuard(path, GuardProtocol.Family, GuardProtocol.Worker);
+        using var other = new WfpGuard(path, GuardProtocol.Family, GuardProtocol.Worker, events: events);
         other.Install();
         covered.Add(path);
+    }
+
+    private void SyncBootGuardLocked(bool requested)
+    {
+        if (suspended) return;
+        if (requested == guard!.BootGuardActive && requested == bootGuard) return;
+        try
+        {
+            guard.SetBootGuard(requested);
+            WriteBootGuard(requested);
+            bootGuard = requested;
+        }
+        catch
+        {
+            bootGuard = guard.BootGuardActive;
+        }
     }
 
     private (List<string> Deny, List<string> Allow) ScanClaudeCode(string[]? extra = null)
@@ -163,7 +215,7 @@ internal sealed class GuardService : ServiceBase
             activeExtra = extraCodePaths;
         }
 
-        var candidates = ClaudeCode.EnumerateCandidates(ownerProfile, activeExtra).Select(x => x.Path);
+        var candidates = ClaudeCode.EnumerateCandidates(ownerProfile, activeExtra, owner).Select(x => x.Path);
         List<string> deny = [], allow = [];
         foreach (var path in candidates)
         {
@@ -239,27 +291,44 @@ internal sealed class GuardService : ServiceBase
             if (suspended) continue;
             try
             {
-                var files = Versions().ToArray();
-                bool needsAction;
-                lock (stateSync)
+                if (isMsixApp)
                 {
-                    if (suspended) continue;
-                    needsAction = !File.Exists(app) || files.Any(path => !covered.Contains(path));
+                    var files = Versions().ToArray();
+                    bool needsAction;
+                    lock (stateSync)
+                    {
+                        if (suspended) continue;
+                        needsAction = !File.Exists(app) || files.Any(path => !covered.Contains(path));
+                        if (needsAction)
+                        {
+                            stale = true;
+                            approved = audit = false;
+                            guard!.Block();
+                        }
+                    }
                     if (needsAction)
                     {
-                        stale = true;
-                        approved = audit = false;
-                        guard!.Block();
+                        foreach (var file in files)
+                        {
+                            lock (stateSync)
+                            {
+                                if (suspended) break;
+                                Cover(file);
+                            }
+                        }
                     }
                 }
-                if (needsAction)
+                else
                 {
-                    foreach (var file in files)
+                    bool missing = !File.Exists(app) || !ClaudeCode.IsValidAnthropicDesktopExe(app);
+                    if (missing)
                     {
                         lock (stateSync)
                         {
-                            if (suspended) break;
-                            Cover(file);
+                            if (suspended) continue;
+                            stale = true;
+                            approved = audit = false;
+                            guard!.Block();
                         }
                     }
                 }
@@ -292,7 +361,11 @@ internal sealed class GuardService : ServiceBase
         stop.Cancel();
         try { Task.WhenAll(runner ?? Task.CompletedTask, packageMonitor ?? Task.CompletedTask).GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { }
-        finally { guard?.Dispose(); }
+        finally
+        {
+            events?.Dispose();
+            guard?.Dispose();
+        }
     }
     protected override void OnShutdown() => OnStop();
 
@@ -410,6 +483,14 @@ internal sealed class GuardService : ServiceBase
             {
                 switch (q.Op)
                 {
+                    case "Events":
+                        var (totalDrops, recentDrops) = events is not null ? events.Snapshot(WfpEvents.MaxIpcEvents) : (0L, []);
+                        reply = new(true, "Events",
+                            TotalDrops: totalDrops,
+                            RecentDrops: recentDrops,
+                            BootGuardActive: guard!.BootGuardActive,
+                            EventsSubscribed: events?.Subscribed ?? false);
+                        break;
                     case "Release":
                         guard!.Release();
                         covered.Clear();
@@ -418,7 +499,10 @@ internal sealed class GuardService : ServiceBase
                         pending = null; worker = 0; upstreamOwner = 0;
                         suspended = true;
                         WriteSuspended(true);
-                        reply = new(true, "Released");
+                        reply = new(true, "Released",
+                            TotalDrops: events?.TotalDrops ?? 0,
+                            BootGuardActive: false,
+                            EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Block":
                         guard!.Block();
@@ -434,13 +518,21 @@ internal sealed class GuardService : ServiceBase
                                 guard.Install();
                                 covered.Clear();
                                 covered.Add(app);
-                                var currentVersions = Versions().ToArray();
-                                if (!File.Exists(app) || currentVersions.Any(path => !initialVersions.Contains(path)))
+                                if (isMsixApp)
+                                {
+                                    var currentVersions = Versions().ToArray();
+                                    if (!File.Exists(app) || currentVersions.Any(path => !initialVersions.Contains(path)))
+                                    {
+                                        stale = true;
+                                        approved = audit = false;
+                                    }
+                                    foreach (var path in currentVersions) Cover(path);
+                                }
+                                else if (!File.Exists(app) || !ClaudeCode.IsValidAnthropicDesktopExe(app))
                                 {
                                     stale = true;
                                     approved = audit = false;
                                 }
-                                foreach (var path in currentVersions) Cover(path);
                                 ok = guard.Check();
                             }
                             catch { ok = false; }
@@ -450,19 +542,27 @@ internal sealed class GuardService : ServiceBase
                             try { ApplyClaudeCodeLocked(blockCode.Deny, blockCode.Allow); }
                             catch { ok = false; }
                         }
+                        if (ok) SyncBootGuardLocked(q.BootGuard);
                         reply = new(ok, approved ? "Ready" : audit ? "Audit" : "Unverified", app, approved,
-                            claudeCodeAllowedCount, claudeCodeInvalidCount);
+                            claudeCodeAllowedCount, claudeCodeInvalidCount,
+                            TotalDrops: events?.TotalDrops ?? 0,
+                            BootGuardActive: guard.BootGuardActive,
+                            EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Prepare" when !suspended && !stale && (approved || audit) && pending is null && worker == 0 &&
                         ValidatePrepare(q, out var host, out var upOwner):
                         if (refreshedCode is { } prepCode)
                             ApplyClaudeCodeLocked(prepCode.Deny, prepCode.Allow);
+                        SyncBootGuardLocked(q.BootGuard);
                         guard!.SetAccess(q.LocalPort, host.Length > 0 ? [host] : [], q.UpstreamPort, false,
                             q.ProtectClaudeCode, q.UpstreamMode, q.UpstreamProtocol, q.InterfaceLuid);
                         pending = q with { Host = host };
                         upstreamOwner = upOwner;
                         reply = new(guard.Check(), "Prepared",
-                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount);
+                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount,
+                            TotalDrops: events?.TotalDrops ?? 0,
+                            BootGuardActive: guard.BootGuardActive,
+                            EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Enable" when !suspended && !stale && (approved || audit) && worker == 0 && pending is not null && q.WorkerPid > 0 &&
                         q.WorkerPid != upstreamOwner &&
@@ -472,17 +572,23 @@ internal sealed class GuardService : ServiceBase
                             pending.ProtectClaudeCode, pending.UpstreamMode, pending.UpstreamProtocol, pending.InterfaceLuid);
                         worker = q.WorkerPid;
                         reply = new(guard.Check(), "Enabled",
-                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount);
+                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount,
+                            TotalDrops: events?.TotalDrops ?? 0,
+                            BootGuardActive: guard.BootGuardActive,
+                            EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Renew" when !suspended && !stale && (approved || audit) && worker > 0 && pending is not null &&
                         LocalPorts.Owner(pending.LocalPort) == worker && MatchesProcess(worker, GuardProtocol.Worker) &&
                         UpstreamStillValid(pending, upstreamOwner):
                         reply = new(guard!.Check(), "Live",
-                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount);
+                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount,
+                            TotalDrops: events?.TotalDrops ?? 0,
+                            BootGuardActive: guard.BootGuardActive,
+                            EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     default: return;
                 }
-                if (!reply.Ok || (stale && q.Op is not ("Block" or "Release"))) { guard!.Block(); return; }
+                if (!reply.Ok || (stale && q.Op is not ("Block" or "Release" or "Events"))) { guard!.Block(); return; }
             }
             await GuardProtocol.Write(pipe, reply, deadline.Token);
         }

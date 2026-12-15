@@ -12,10 +12,13 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
     byte[][]? claudeCodeDeny = null, byte[][]? claudeCodeAllow = null)
 {
     internal static readonly Guid SublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a57");
+    internal static readonly Guid BootSublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a58");
     internal const string Name = "CC-RouteProtect";
     internal readonly record struct Term(Guid Field, uint Type, uint Number = 0, byte[]? Bytes = null, ulong Long = 0);
-    internal sealed record Rule(Guid Key, Guid Layer, bool IsPersistent, bool Allow, Term[] Terms)
+    internal sealed record Rule(Guid Key, Guid Layer, bool IsPersistent, bool Allow, Term[] Terms,
+        bool IsBootTime = false, Guid? SublayerOverride = null, string SubjectLabel = "", string ReasonLabel = "")
     {
+        public Guid Sublayer => SublayerOverride ?? SublayerKey;
         // The first matching terminating action wins inside our own sublayer.
         // Permits stay soft so that unrelated providers can block a connection.
         public ulong Weight => Allow ? 0xD000000000000000 : 0x2000000000000000;
@@ -24,33 +27,68 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
     private static readonly Term Tcp = new(Protocol, Uint8Type, (uint)ProtocolType.Tcp);
     private static readonly Term Udp = new(Protocol, Uint8Type, (uint)ProtocolType.Udp);
 
+    private List<(Term Term, string Subject)> CollectDenySubjects(bool includePackageSid)
+    {
+        var list = new List<(Term Term, string Subject)>();
+        var seenAppIds = new List<byte[]>();
+        void AddApp(byte[] id, string label)
+        {
+            if (seenAppIds.Any(existing => existing.AsSpan().SequenceEqual(id))) return;
+            seenAppIds.Add(id);
+            list.Add((new Term(AppId, BlobType, Bytes: id), label));
+        }
+
+        AddApp(claude, "Claude Desktop");
+        if (includePackageSid && packageSid.Length > 0)
+            list.Add((new Term(PackageId, SidType, Bytes: packageSid), "Claude Desktop"));
+        AddApp(worker, "专用代理");
+        foreach (var id in helpers) AddApp(id, "辅助程序");
+        if (claudeCodeDeny is not null)
+            foreach (var id in claudeCodeDeny) AddApp(id, "Claude Code");
+        return list;
+    }
+
+    private static Guid RuleKey(Guid sublayer, Guid layer, Term subject)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(sublayer.ToByteArray());
+        hash.AppendData(layer.ToByteArray());
+        hash.AppendData(subject.Field.ToByteArray());
+        hash.AppendData(subject.Bytes!);
+        return new Guid(hash.GetHashAndReset().AsSpan(0, 16));
+    }
+
     internal Rule[] Baseline()
     {
         var rules = new List<Rule>();
         // Match SID *or* path in separate filters. Full-trust MSIX processes
-        // cannot be assumed to have an AppContainer SID.
-        var appIds = new List<byte[]> { claude, worker };
-        foreach (var id in helpers)
-            if (!appIds.Any(existing => existing.AsSpan().SequenceEqual(id))) appIds.Add(id);
-        if (claudeCodeDeny is not null)
-            foreach (var id in claudeCodeDeny)
-                if (!appIds.Any(existing => existing.AsSpan().SequenceEqual(id))) appIds.Add(id);
-        Term[] subjects = [new(AppId, BlobType, Bytes: claude),
-                           new(PackageId, SidType, Bytes: packageSid),
-                           new(AppId, BlobType, Bytes: worker),
-                           ..appIds.Skip(2).Select(id => new Term(AppId, BlobType, Bytes: id))];
+        // cannot be assumed to have an AppContainer SID; non-MSIX installs have empty packageSid.
+        var subjects = CollectDenySubjects(includePackageSid: true);
         foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
-        foreach (var subject in subjects)
+        foreach (var (subject, label) in subjects)
         {
             // A versioned executable path gets a new deny. Never retire a
             // previous version's deny during an installation or an upgrade.
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            hash.AppendData(SublayerKey.ToByteArray());
-            hash.AppendData(layer.ToByteArray());
-            hash.AppendData(subject.Field.ToByteArray());
-            hash.AppendData(subject.Bytes!);
-            var key = new Guid(hash.GetHashAndReset().AsSpan(0, 16));
-            rules.Add(new Rule(key, layer, true, false, [subject]));
+            var key = RuleKey(SublayerKey, layer, subject);
+            string reason = layer == Connect4 || layer == Connect6 ? "禁止直连外网" : "禁止非授权入站";
+            rules.Add(new Rule(key, layer, true, false, [subject], SubjectLabel: label, ReasonLabel: reason));
+        }
+        return rules.ToArray();
+    }
+
+    internal Rule[] BootBaseline()
+    {
+        var rules = new List<Rule>();
+        // BFE requires FWPM_FILTER_FLAG_BOOTTIME without FWPM_FILTER_FLAG_PERSISTENT.
+        // Boot-time rules target explicit executable AppIds only (no AppContainer PackageId SID).
+        var subjects = CollectDenySubjects(includePackageSid: false);
+        foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
+        foreach (var (subject, label) in subjects)
+        {
+            var key = RuleKey(BootSublayerKey, layer, subject);
+            rules.Add(new Rule(key, layer, IsPersistent: false, Allow: false, [subject],
+                IsBootTime: true, SublayerOverride: BootSublayerKey,
+                SubjectLabel: label, ReasonLabel: "开机阶段直连拦截"));
         }
         return rules.ToArray();
     }
@@ -63,7 +101,9 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
 
         var rules = new List<Rule>();
         void Add(Guid layer, bool allow, params Term[] terms) =>
-            rules.Add(new Rule(Guid.NewGuid(), layer, false, allow, terms));
+            rules.Add(new Rule(Guid.NewGuid(), layer, false, allow, terms,
+                SubjectLabel: allow ? "" : "其他进程",
+                ReasonLabel: allow ? "" : "专用端口保留拦截"));
 
         var workerId = new Term(AppId, BlobType, Bytes: worker);
         var port = new Term(LocalPort, Uint16Type, (uint)localPort);

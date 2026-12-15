@@ -14,10 +14,16 @@ internal static class DiagnosticCases
     internal static async Task Run()
     {
         var all = CheckCatalog.Select("deep");
-        Expect(all.Length == 18 && all.Distinct().Count() == 18 && CheckCatalog.Select("local").All(id => !CheckCatalog.Remote(id)),
+        Expect(all.Length == 20 && all.Distinct().Count() == 20 && CheckCatalog.Select("local").All(id => !CheckCatalog.Remote(id)),
             "catalog classification");
+        Expect(CheckCatalog.Remote("25") && CheckCatalog.Select("tunnel").Contains("25") &&
+            !CheckCatalog.Remote("26") && CheckCatalog.Select("local").Contains("26"),
+            "check 25/26 catalog classification");
         Expect(CheckCatalog.Notice("local") == "" && CheckCatalog.Notice("deep").Contains("proxycheck.io") &&
-            CheckCatalog.Notice("tunnel").Contains("claude.ai"), "consent scope");
+            CheckCatalog.Notice("tunnel").Contains("claude.ai") && CheckCatalog.Notice("tunnel").Contains("stun.cloudflare.com"), "consent scope");
+        Expect(LocalChecks.TimezoneCheck("JP", TimeSpan.FromHours(9)).Level == "通过", "timezone match JP +9");
+        Expect(LocalChecks.TimezoneCheck("US", TimeSpan.FromHours(8)).Level == "提醒", "timezone mismatch US +8");
+        Expect(LocalChecks.TimezoneCheck("", TimeSpan.FromHours(8)).Level == "信息", "timezone unknown country");
         foreach (var id in all.Where(CheckCatalog.Remote))
         {
             try { await DiagnosticPipe.Query(id, false); throw new InvalidOperationException("CLI allowed outbound request"); }
@@ -130,6 +136,9 @@ internal static class DiagnosticCases
             history.Observe(state,store.Append);
             history.Observe(state with { Ip = "2606:4700:4700::1111" },store.Append);
             store.Append("出口记录","出口 1.1.*.*  US");
+            var recentCountries = store.RecentExitCountries(7);
+            Expect(recentCountries.Count == 3 && recentCountries.All(r => r.Country == "US"),
+                "RecentExitCountries parsing failed");
             string csvPath = Path.Combine(temp.FullName,"history.csv");
             store.Export(csvPath);
             string csv = File.ReadAllText(csvPath);
@@ -141,6 +150,8 @@ internal static class DiagnosticCases
             Expect(results.Count == all.Length && results.All(r => r.CheckedAt.HasValue && r.ExpiresAt > r.CheckedAt),summary);
             Expect(results.Where(r => CheckCatalog.Remote(r.Id)).All(r => r.Level=="未知" && r.Detail.Contains("跳过")), "attempted network without tunnel");
             Expect(results.Single(r => r.Id == "01").Level == "通过","fault scenarios");
+            Expect(results.Single(r => r.Id == "25") is { Level: "未知" } r25 && r25.Detail.Contains("跳过"), "check 25 attempted network without tunnel");
+            Expect(results.Single(r => r.Id == "26").Level is "通过" or "提醒" or "异常", "check 26 missing or unexpected level");
             string report = controller.Report();
             using var json = JsonDocument.Parse(report);
             var exits = json.RootElement.GetProperty("Recent").EnumerateArray()
@@ -149,7 +160,7 @@ internal static class DiagnosticCases
                 !report.Contains("secret label"), "JSON must preserve new IPs without reconstructing old ones");
             string cli = controller.Report("local",summary);
             Expect(cli.Contains("2606:4700:4700::1111") && !cli.Contains(marker), "CLI report exit history");
-            Expect(json.RootElement.GetProperty("Checks").GetArrayLength()==18 && !report.Contains(marker)
+            Expect(json.RootElement.GetProperty("Checks").GetArrayLength()==20 && !report.Contains(marker)
                 && !report.Contains(temp.Name) && store.Load().Manual, "report or manual state");
             controller.InvalidateResults();
             Expect(controller.Findings.All(r => r.Stale),"data not invalidated");
@@ -259,6 +270,24 @@ internal static class DiagnosticCases
                 "VpnAdapter change did not invalidate results");
             await controller.SaveAsync(controller.Settings with { VpnAdapter = "bad\nname" });
             Expect(controller.Settings.VpnAdapter == "Tailscale", "control char VpnAdapter saved");
+            await controller.DiagnoseAsync("24");
+            Expect(controller.Findings.Count(r => !r.Stale) == 1, "refresh before exit policy settings");
+            await controller.SaveAsync(controller.Settings with
+            {
+                BootGuard = true,
+                AutoBlockUnsafeExit = true,
+                AllowedCountries = "US, JP",
+                LockedExitIp = "203.0.113.0/24"
+            });
+            var savedPolicy = store.Load().Settings;
+            Expect(controller.Findings.All(r => r.Stale) && savedPolicy.BootGuard &&
+                savedPolicy.AutoBlockUnsafeExit && savedPolicy.AllowedCountries == "US, JP" &&
+                savedPolicy.LockedExitIp == "203.0.113.0/24",
+                "BootGuard / ExitPolicy settings not saved or did not invalidate results");
+            await controller.SaveAsync(controller.Settings with { AllowedCountries = "USA, 123" });
+            Expect(controller.Settings.AllowedCountries == "US, JP", "invalid AllowedCountries saved");
+            await controller.SaveAsync(controller.Settings with { LockedExitIp = "203.0.113.1/33" });
+            Expect(controller.Settings.LockedExitIp == "203.0.113.0/24", "invalid LockedExitIp saved");
             controller.ClearHistory();
             Expect(controller.Logs.Count == 0 && controller.Findings.All(r => r.CheckedAt == null)
                 && store.Recall() == null && store.Load().Manual,"clear touched settings or left history");
@@ -267,6 +296,154 @@ internal static class DiagnosticCases
         {
             foreach (var entry in temp.EnumerateFiles()) entry.Delete();
             temp.Delete();
+        }
+
+        await TestExitPolicyPreEnableAndLatchAsync();
+        TestProtectedBrowserPipeDetachment();
+    }
+
+    private static void TestProtectedBrowserPipeDetachment()
+    {
+        string drive = Path.GetPathRoot(Path.GetTempPath())!;
+        string profile = Path.Combine(drive, "Temp", "ccrp-browser-profile");
+        var psi = ProtectedBrowser.CreateStartInfo(Path.Combine(drive, "Edge", "msedge.exe"), profile, 34567, "https://claude.ai/");
+        Expect(!psi.UseShellExecute && psi.RedirectStandardInput && psi.RedirectStandardOutput && psi.RedirectStandardError,
+            "ProtectedBrowser must detach child stdio pipes via RedirectStandardInput/Output/Error");
+    }
+
+    private static async Task TestExitPolicyPreEnableAndLatchAsync()
+    {
+        // 1. Disallowed exit (TW vs AllowedCountries="US"): Enable must be called 0 times, latched across background ticks
+        var guard = new LatchTestGuard();
+        var env = new LatchTestEnvironment { Exit = ("203.0.113.10", "TW") };
+        using var session = new Session(guard, env);
+        var usOnly = new Settings { AutoBlockUnsafeExit = true, AllowedCountries = "US" };
+
+        var t1 = await session.Step(usOnly, false, true, false, _ => { }, default);
+        Expect(t1.State == GuardState.Switching && guard.EnableCalls == 0, "latch test startup");
+
+        var t2 = await session.Step(usOnly, false, true, false, _ => { }, default);
+        Expect(t2.State == GuardState.Blocked && guard.EnableCalls == 0 && env.CreateCalls == 1 &&
+            t2.Reason.StartsWith("出口风控已自动熔断：", StringComparison.Ordinal) &&
+            !env.LastWorker!.Healthy,
+            "disallowed exit must block before Enable with exact policy-cut reason");
+
+        for (int i = 0; i < 4; ++i)
+        {
+            var bg = await session.Step(usOnly, false, true, false, _ => { }, default);
+            Expect(bg.State == GuardState.Blocked && bg.Reason == t2.Reason &&
+                !bg.Reason.Contains("上次连接失败") && guard.EnableCalls == 0 && env.CreateCalls == 1,
+                $"background tick {i + 1} overwrote policy-cut reason or flap-restarted tunnel");
+        }
+
+        // 2. Updating AllowedCountries unlatches cleanly and succeeds once allowed
+        var allowTw = usOnly with { AllowedCountries = "US, TW" };
+        var u1 = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(u1.State == GuardState.Switching && guard.EnableCalls == 0, "policy change did not unlatch");
+        var u2 = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(u2.State == GuardState.Protected && guard.EnableCalls == 1 && guard.Enabled,
+            "allowed policy after unlatch did not reach Protected");
+
+        // 3. Re-latch on disallowed node, then verify node rev change unlatches cleanly
+        env.Node = "B";
+        env.Exit = ("203.0.113.20", "DE");
+        var n1 = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(n1.State == GuardState.Switching && !guard.Enabled, "node switch to DE did not revoke");
+        var n2 = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(n2.State == GuardState.Blocked && guard.EnableCalls == 1 &&
+            n2.Reason.StartsWith("出口风控已自动熔断：", StringComparison.Ordinal),
+            "disallowed node DE called Enable or lost reason");
+        var n2Bg = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(n2Bg.State == GuardState.Blocked && n2Bg.Reason == n2.Reason && env.CreateCalls == 3,
+            "node DE background tick flapped");
+
+        env.Node = "C";
+        env.Exit = ("203.0.113.30", "US");
+        var n3 = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(n3.State == GuardState.Switching, "node change to C did not unlatch");
+        var n4 = await session.Step(allowTw, false, true, false, _ => { }, default);
+        Expect(n4.State == GuardState.Protected && guard.EnableCalls == 2,
+            "allowed node C after unlatch did not reach Protected");
+
+        // 4. Empty or throwing Lookup() with AutoBlockUnsafeExit=true fails closed with Enable count 0 and stays latched
+        foreach (bool throwOnLookup in new[] { false, true })
+        {
+            var g2 = new LatchTestGuard();
+            var e2 = new LatchTestEnvironment { Exit = ("", ""), ThrowLookup = throwOnLookup };
+            using var s2 = new Session(g2, e2);
+            Expect((await s2.Step(usOnly, false, true, false, _ => { }, default)).State == GuardState.Switching,
+                "failed-lookup startup");
+            var blocked = await s2.Step(usOnly, false, true, false, _ => { }, default);
+            Expect(blocked.State == GuardState.Blocked && g2.EnableCalls == 0 && e2.CreateCalls == 1 &&
+                blocked.Reason.Contains("出口风控已自动熔断") && blocked.Reason.Contains("无法核对"),
+                $"failed/empty lookup (throw={throwOnLookup}) did not fail closed before Enable");
+            var bg = await s2.Step(usOnly, false, true, false, _ => { }, default);
+            Expect(bg.State == GuardState.Blocked && bg.Reason == blocked.Reason &&
+                g2.EnableCalls == 0 && e2.CreateCalls == 1,
+                $"failed/empty lookup (throw={throwOnLookup}) did not stay latched");
+
+            // 5. Explicit manual retry (selfTest: true) unlatches and succeeds when dynamic IP becomes allowed
+            e2.ThrowLookup = false;
+            e2.Exit = ("203.0.113.44", "US");
+            var retry1 = await s2.Step(usOnly, false, true, true, _ => { }, default);
+            Expect(retry1.State == GuardState.Switching && g2.EnableCalls == 0, "manual retry did not unlatch");
+            var retry2 = await s2.Step(usOnly, false, true, false, _ => { }, default);
+            Expect(retry2.State == GuardState.Protected && g2.EnableCalls == 1, "manual retry did not succeed on allowed exit");
+        }
+    }
+
+    private sealed class LatchTestGuard : IGuardChannel
+    {
+        public bool Connected { get; private set; }
+        public bool Enabled { get; private set; }
+        public int EnableCalls { get; private set; }
+        public Task<Reply> Send(Request req, CancellationToken token)
+        {
+            Connected = true;
+            if (req.Op == "Block") Enabled = false;
+            if (req.Op == "Enable") { Enabled = true; EnableCalls++; }
+            return Task.FromResult(new Reply(true, "Ready", "current", true));
+        }
+        public void Dispose() { Connected = Enabled = false; }
+    }
+
+    private sealed class LatchTestTunnel(Func<(string Ip, string Country)> lookup) : ITunnel
+    {
+        public bool Healthy { get; private set; }
+        public int Pid => 321;
+        public Task Start(System.Text.Json.Nodes.JsonObject config, CancellationToken token) { Healthy = true; return Task.CompletedTask; }
+        public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
+        public Task<(string Ip, string Country)> Lookup() => Task.FromResult(lookup());
+        public void Dispose() => Healthy = false;
+    }
+
+    private sealed class LatchTestEnvironment : SessionEnvironment
+    {
+        public string Node = "A";
+        public (string Ip, string Country) Exit = ("203.0.113.10", "US");
+        public bool ThrowLookup;
+        public int CreateCalls;
+        public LatchTestTunnel? LastWorker;
+        public override string CurrentPackage() => "current";
+        public override bool ClaudeRunning() => false;
+        public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => false;
+        public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => [];
+        public override TrafficSample Sample(string path, int pid, int port, System.Net.IPAddress? address, int remotePort,
+            IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+            string upstreamMode = "direct", IReadOnlyCollection<System.Net.IPAddress>? workerLocalIps = null)
+            => new(true, false, "未观测", "未观测");
+        public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token) =>
+            Task.FromResult(new ProxySnapshot
+            {
+                Node = Node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = Node,
+                Outbound = new System.Text.Json.Nodes.JsonObject { ["type"] = "shadowsocks", ["server"] = "1.1.1.1", ["server_port"] = 443 }
+            });
+        public override string Verify(Settings settings, ProxySnapshot snapshot) => "";
+        public override void Route(System.Net.IPAddress address, string bind) { }
+        public override ITunnel CreateTunnel(int port)
+        {
+            CreateCalls++;
+            return LastWorker = new LatchTestTunnel(() => ThrowLookup ? throw new IOException("lookup boom") : Exit);
         }
     }
 }

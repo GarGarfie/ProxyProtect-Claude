@@ -5,11 +5,15 @@ using System.Net.Sockets;
 
 namespace RouteProtect.Core;
 
+public sealed record WfpDropEvent(long TimestampMs, string Subject, string Protocol, string RemoteKind, int RemotePort, string Reason);
 public sealed record Request(string Op, int LocalPort = 0, string Host = "", int UpstreamPort = 0, int WorkerPid = 0,
     bool ProtectClaudeCode = true, string[]? ExtraClaudeCodePaths = null,
-    string UpstreamMode = "direct", string UpstreamProtocol = "tcp", ulong InterfaceLuid = 0);
+    string UpstreamMode = "direct", string UpstreamProtocol = "tcp", ulong InterfaceLuid = 0,
+    bool BootGuard = false);
 public sealed record Reply(bool Ok, string Code, string ClaudePath = "", bool Approved = false,
-    int ClaudeCodeAllowed = 0, int ClaudeCodeInvalid = 0);
+    int ClaudeCodeAllowed = 0, int ClaudeCodeInvalid = 0,
+    long TotalDrops = 0, WfpDropEvent[]? RecentDrops = null,
+    bool BootGuardActive = false, bool EventsSubscribed = false);
 
 public static class GuardProtocol
 {

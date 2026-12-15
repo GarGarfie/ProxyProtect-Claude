@@ -48,7 +48,27 @@ public sealed partial class DesktopController
                         store.Append("环境变化",changes + "已变化，建议重新检测。");
                     store.Remember(stamp);
                 }
-                return exits.Observe(value, store.Append);
+                value = exits.Observe(value, store.Append);
+                if (value.TunnelOk && value.Ip.Length > 0)
+                {
+                    var (asn, org) = session.LastExitNetwork();
+                    var recent = store.RecentExitCountries(7);
+                    var verdict = ExitPolicy.Evaluate(value.Ip, value.Country, asn, org,
+                        Settings.AllowedCountries, Settings.LockedExitIp, recent);
+                    string asnTier = verdict.AsnTier != ExitPolicy.TierUnknown ? verdict.AsnTier : value.AsnTier;
+                    var alerts = new List<string>();
+                    if (value.Alert.Length > 0) alerts.Add(value.Alert);
+                    if (verdict.Violation && !Settings.AutoBlockUnsafeExit && !alerts.Contains(verdict.Reason))
+                        alerts.Add(verdict.Reason);
+                    if (verdict.GeoVelocityAlert.Length > 0 && !alerts.Contains(verdict.GeoVelocityAlert))
+                        alerts.Add(verdict.GeoVelocityAlert);
+                    value = value with { AsnTier = asnTier, Alert = string.Join(" ", alerts) };
+                }
+                var hygiene = CachedHygiene(value.TunnelPort);
+                string hygieneAlert = (hygiene.AnyRunning && !hygiene.AllProtected) || hygiene.OrphanCount > 0
+                    ? hygiene.Summary
+                    : "";
+                return value with { HygieneAlert = hygieneAlert, OrphanCount = hygiene.OrphanCount };
             }
             catch { return value; } // Storage failure must not interrupt the guard.
         }
@@ -116,6 +136,21 @@ public sealed partial class DesktopController
                         return (empty with { Level = "未知", Detail = "没有可用的专用通道或本机代理，已跳过联网请求。" }).Stamp();
                     }
                     return (empty with { Level = "未知", Detail = "没有可用的专用通道，已跳过联网请求。" }).Stamp();
+                }
+                if (id == "25")
+                {
+                    try
+                    {
+                        var exitIp = System.Net.IPAddress.TryParse(state.Ip, out var parsed) && GuardProtocol.PublicIp(parsed)
+                            ? parsed : null;
+                        var res = await StunProbe.ProbeAsync(exitIp, ct);
+                        string level = !res.Ran ? "未知" : res.LeaksDirect ? (state.RulesOk ? "提醒" : "异常") : "通过";
+                        return new Finding("25", level, res.Summary, "stun.cloudflare.com、stun.l.google.com").Stamp();
+                    }
+                    catch (Exception) when (!ct.IsCancellationRequested)
+                    {
+                        return (empty with { Level = "未知", Detail = "UDP STUN 探测未完成。" }).Stamp();
+                    }
                 }
                 try { return (await RemoteChecks.Run(id,view.Tunnel,ct)).Stamp(); }
                 catch (Exception) when (!ct.IsCancellationRequested)

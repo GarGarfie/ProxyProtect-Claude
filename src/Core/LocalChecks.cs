@@ -193,6 +193,11 @@ internal static class LocalChecks
                             nodeRequiresDns, allowedCode, blockedCode,
                             auditMode, view.WorkerLocalIps, view.AdapterName, allowWorkerUdp);
                         finding = traffic.Single(item => item.Id == id);
+                        if (id is "02" or "07" && state.EventsSubscribed)
+                            finding = finding with
+                            {
+                                Detail = finding.Detail + $" 内核 WFP 实时事件流已订阅，累计拦截 {state.BlockedDropsTotal} 次。"
+                            };
                         if (id == "06") finding = finding with {
                             Detail = (state.RulesOk ? "服务已确认双栈规则。" : "系统规则尚未确认。") + finding.Detail,
                             Level = !state.RulesOk && finding.Level == "通过" ? "未知" : finding.Level
@@ -225,7 +230,15 @@ internal static class LocalChecks
                         }
                         break;
                     case "24":
-                        finding = new(id,"信息",$"时区 {TimeZoneInfo.Local.Id}，界面语言 {CultureInfo.CurrentUICulture.Name}，区域格式 {CultureInfo.CurrentCulture.Name}。","Windows 只读");
+                        finding = TimezoneCheck(state.Country, TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow));
+                        break;
+                    case "26":
+                        var hygiene = ProcessHygiene.AuditDesktop(path, view.Port);
+                        var wsl = CliIntegration.InspectWsl2(settings.Tun);
+                        string hLevel = hygiene.AnyRunning && !hygiene.AllProtected ? "异常"
+                            : hygiene.OrphanCount > 0 || wsl.ProxyWarning ? "提醒"
+                            : "通过";
+                        finding = new(id, hLevel, $"{hygiene.Summary} {wsl.Detail}", "进程启动参数与 WSL2 配置");
                         break;
                     default: throw new ArgumentException();
                 }
@@ -235,5 +248,13 @@ internal static class LocalChecks
             results.Add(finding.Stamp());
         }
         return results;
+    }
+
+    internal static Finding TimezoneCheck(string? countryCode, TimeSpan localUtcOffset)
+    {
+        string baseInfo = $"时区 {TimeZoneInfo.Local.Id}，界面语言 {CultureInfo.CurrentUICulture.Name}，区域格式 {CultureInfo.CurrentCulture.Name}。";
+        var (checkedTz, aligned, detail) = ExitPolicy.CheckTimezoneMatch(countryCode, localUtcOffset);
+        string level = !checkedTz ? "信息" : aligned ? "通过" : "提醒";
+        return new("24", level, baseInfo + detail, "Windows 只读与出口时区核对");
     }
 }

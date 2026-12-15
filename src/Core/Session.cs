@@ -33,6 +33,8 @@ internal interface ITunnel : IDisposable
     bool Healthy { get; }
     int Pid { get; }
     string Location => "";
+    string LastAsn => "";
+    string LastOrg => "";
     Task Start(JsonObject config, CancellationToken token);
     Task<bool> Probe(CancellationToken token);
     Task<(string Ip, string Country)> Lookup();
@@ -82,6 +84,11 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     private IPAddress[] workerLocalIps = [];
     private string connection = "未观测";
     private (string Ip,string Country) lastExit = ("","");
+    private bool lastBootGuard, bootGuardActive, eventsSubscribed;
+    private long totalDrops, lastFetchedDrops = -1;
+    private WfpDropEvent[] recentDrops = [];
+    private string? policyLatchedRev, policyLatchedKey, policyLatchedReason;
+    private sealed class PolicyViolationError(string message) : Exception(message);
     internal ChannelView View() => enabled
         ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel,
             upstreamMode, upstreamProtocol, adapterName, workerLocalIps)
@@ -89,6 +96,11 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     private bool enabled;
 
     public bool Live => enabled && guard.Connected && tunnel?.Healthy == true;
+    internal bool Connected => guard.Connected;
+    internal bool HasNewDrops => guard.Connected && totalDrops != lastFetchedDrops;
+    internal (long Total, WfpDropEvent[] Recent, bool Subscribed, bool BootGuard) EventsSnapshot() =>
+        (totalDrops, recentDrops, eventsSubscribed, bootGuardActive);
+    internal (string Asn, string Org) LastExitNetwork() => (tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "");
     private bool IdentityOk => baseline is { Ok: true } &&
         string.Equals(environment.CurrentPackage(), baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
 
@@ -148,16 +160,36 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         selection.Reset();
     }
 
-    private async Task<bool> Deny(string[]? extraPaths = null)
+    private async Task<bool> Deny(string[]? extraPaths = null, bool? bootGuard = null)
     {
         try
         {
-            baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths), CancellationToken.None);
+            baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths, BootGuard: bootGuard ?? lastBootGuard), CancellationToken.None);
+            SyncReplyMeta(baseline);
             if (IdentityOk) return true;
         }
         catch { baseline = null; }
         finally { Close(); }
         return false;
+    }
+
+    internal async Task<(long Total, WfpDropEvent[] Recent, bool Subscribed, bool BootGuard)> QueryEventsAsync(CancellationToken ct)
+    {
+        if (!guard.Connected) return EventsSnapshot();
+        try
+        {
+            var reply = await guard.Send(new("Events"), ct);
+            if (reply.Ok)
+            {
+                totalDrops = reply.TotalDrops;
+                recentDrops = reply.RecentDrops ?? [];
+                bootGuardActive = reply.BootGuardActive;
+                eventsSubscribed = reply.EventsSubscribed;
+                lastFetchedDrops = reply.TotalDrops;
+            }
+        }
+        catch { }
+        return EventsSnapshot();
     }
 
     public static Dashboard Unknown(string reason) => new(GuardState.Unknown, reason, "", "", "", "",
@@ -175,6 +207,8 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             : (display.Item2.Length == 2 ? LocationFormatter.CountryName(display.Item2) : "");
         int allowedCode = baseline is { Ok: true } ? baseline.ClaudeCodeAllowed : discoveredCode.Count(b => b.SignatureValid);
         int invalidCode = baseline is { Ok: true } ? baseline.ClaudeCodeInvalid : discoveredCode.Count(b => !b.SignatureValid);
+        string asn = tunnel?.LastAsn ?? "", org = tunnel?.LastOrg ?? "";
+        string asnTier = Live && (asn.Length > 0 || org.Length > 0) ? ExitPolicy.ClassifyAsn(asn, org) : "";
         return new(state, reason, candidate?.Mode ?? "", candidate?.Node ?? "", display.Item1, display.Item2,
             DateTime.Now, state != GuardState.Unknown, Live, baseline?.Approved == true && state != GuardState.Unknown,
             environment.ClaudeRunning())
@@ -185,6 +219,10 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             ClaudeCodeRunning = environment.ClaudeCodeRunning(lastExtraPaths),
             ClaudeCodeAllowed = allowedCode,
             ClaudeCodeInvalid = invalidCode,
+            BlockedDropsTotal = totalDrops,
+            BootGuardActive = bootGuardActive,
+            EventsSubscribed = eventsSubscribed,
+            AsnTier = asnTier,
             NodeKey = candidate is null ? "" : EnvironmentStamp.Node(candidate),
             RouteKey = candidate?.Revision ?? ""
         };
@@ -218,10 +256,40 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         }
     }
 
-    private void SyncCodeCounts(Reply reply)
+    private void SyncReplyMeta(Reply reply)
     {
         if (baseline is not null)
             baseline = baseline with { ClaudeCodeAllowed = reply.ClaudeCodeAllowed, ClaudeCodeInvalid = reply.ClaudeCodeInvalid };
+        totalDrops = reply.TotalDrops;
+        bootGuardActive = reply.BootGuardActive;
+        eventsSubscribed = reply.EventsSubscribed;
+        if (reply.RecentDrops is not null)
+        {
+            recentDrops = reply.RecentDrops;
+            lastFetchedDrops = reply.TotalDrops;
+        }
+    }
+
+    private static string PolicyKey(Settings s) =>
+        $"{(s.AutoBlockUnsafeExit ? 1 : 0)}|{s.AllowedCountries.Trim()}|{s.LockedExitIp.Trim()}";
+
+    private void ClearPolicyLatch()
+    {
+        policyLatchedRev = null;
+        policyLatchedKey = null;
+        policyLatchedReason = null;
+    }
+
+    private void CheckExitPolicy(Settings settings)
+    {
+        if (location is { IsCompletedSuccessfully: true } && location.Result.Ip.Length > 0)
+            lastExit = location.Result;
+        if (!settings.AutoBlockUnsafeExit || lastExit.Ip.Length == 0) return;
+        var verdict = ExitPolicy.Evaluate(lastExit.Ip, lastExit.Country,
+            tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "",
+            settings.AllowedCountries, settings.LockedExitIp, []);
+        if (verdict.Violation)
+            throw new PolicyViolationError("出口风控已自动熔断：" + verdict.Reason);
     }
 
     private void VerifyConnections(bool closing, Settings settings)
@@ -244,6 +312,7 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
 
     public async Task<Dashboard> Halt(string reason, bool manual = false)
     {
+        if (manual) ClearPolicyLatch();
         var confirmed = await Deny();
         return Status(Selection.Inactive(confirmed, manual, false),
             confirmed ? reason : "无法确认阻断。请检查保护服务、安装位置和 Claude 版本。");
@@ -251,6 +320,7 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
 
     internal async Task<ExitReleaseResult> ReleaseAsync(CancellationToken token)
     {
+        ClearPolicyLatch();
         Close();
         if (!guard.Connected && !environment.ServiceRunning())
         {
@@ -278,18 +348,23 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     public async Task<Dashboard> Step(Settings settings, bool manual, bool configured, bool selfTest,
         Action<Dashboard> update, CancellationToken token)
     {
+        string[] extraPaths = [];
+        string? currentRev = null, currentPolicyKey = null;
+        ProxySnapshot? currentSnap = null;
         try
         {
-            var extraPaths = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
+            extraPaths = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
             lastExtraPaths = extraPaths;
+            lastBootGuard = settings.BootGuard;
             if (!enabled && settings.FixedPort is >= 30000 and <= 46000 && port != settings.FixedPort)
                 port = settings.FixedPort;
             if (manual) return await Halt("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", true);
-            if (!settings.QueryIp) ClearExit();
-            if (!enabled && !guard.Connected) await Deny(extraPaths);
+            if (!settings.QueryIp && !settings.AutoBlockUnsafeExit) ClearExit();
+            if (!enabled && !guard.Connected) await Deny(extraPaths, settings.BootGuard);
             if (guard.Connected && !IdentityOk)
             {
-                await Deny(extraPaths);
+                ClearPolicyLatch();
+                await Deny(extraPaths, settings.BootGuard);
                 return Unknown("Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。");
             }
             if (!configured && !selfTest)
@@ -298,23 +373,39 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             if (settings.FixedPort != 0 && settings.FixedPort is < 30000 or > 46000)
                 throw new AdapterError("固定专用代理端口必须在 30000 到 46000 之间。");
             var snap = await environment.Read(settings, token);
+            currentSnap = snap;
             var bind = environment.Verify(settings, snap);
             token.ThrowIfCancellationRequested();
             if (!guard.Connected || !IdentityOk)
             {
-                if (enabled || guard.Connected) await Deny(extraPaths);
+                if (enabled || guard.Connected) await Deny(extraPaths, settings.BootGuard);
                 return Status(GuardState.Unknown, "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。", snap);
             }
             if (baseline!.Code == "Unverified")
             {
-                await Deny(extraPaths);
+                await Deny(extraPaths, settings.BootGuard);
                 return Status(guard.Connected && IdentityOk ? GuardState.Blocked : GuardState.Unknown,
                     "当前 Claude 版本尚未通过抓包验证。请参考安装包中的验证指南。", snap);
             }
             var rev = snap.Revision + "|" + bind;
+            var policyKey = PolicyKey(settings);
+            currentRev = rev;
+            currentPolicyKey = policyKey;
+            if (policyLatchedReason is not null)
+            {
+                if (selfTest || policyLatchedRev != rev || policyLatchedKey != policyKey)
+                {
+                    ClearPolicyLatch();
+                }
+                else
+                {
+                    if (enabled) await Deny(extraPaths, settings.BootGuard);
+                    return Status(GuardState.Blocked, policyLatchedReason, snap);
+                }
+            }
             if (!selection.Observe(rev))
             {
-                if (!await Deny(extraPaths)) return Unknown("无法确认旧连接已阻断。");
+                if (!await Deny(extraPaths, settings.BootGuard)) return Unknown("无法确认旧连接已阻断。");
                 selection.Observe(rev);
                 return Status(GuardState.Switching, "正在确认代理状态和节点选择。", snap);
             }
@@ -392,22 +483,39 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                     }
                 }
                 repickPort = true;
-                SyncCodeCounts(await guard.Send(new("Prepare", port, prepareHost, upstreamPort,
+                SyncReplyMeta(await guard.Send(new("Prepare", port, prepareHost, upstreamPort,
                     ProtectClaudeCode: settings.ProtectClaudeCode, ExtraClaudeCodePaths: extraPaths,
-                    UpstreamMode: upstreamMode, UpstreamProtocol: upstreamProtocol, InterfaceLuid: interfaceLuid), ct));
+                    UpstreamMode: upstreamMode, UpstreamProtocol: upstreamProtocol, InterfaceLuid: interfaceLuid,
+                    BootGuard: settings.BootGuard), ct));
                 tunnel = environment.CreateTunnel(port);
                 await tunnel.Start(Tunnel.Configuration(snap, upstream, port, bind), ct);
                 repickPort = false;
                 if (!await tunnel.Probe(ct)) throw new AdapterError("专用通道未通过 HTTPS 连通性检测。");
+                if (settings.AutoBlockUnsafeExit)
+                {
+                    (string Ip, string Country) exit;
+                    try
+                    {
+                        location = tunnel.Lookup();
+                        exit = await location.WaitAsync(ct);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch { exit = ("", ""); }
+                    if (exit.Ip.Length == 0 || exit.Country.Length != 2)
+                        throw new PolicyViolationError("出口风控已自动熔断：无法核对当前出口地区或 IP。");
+                    lastExit = exit;
+                    CheckExitPolicy(settings);
+                }
                 var latest = await environment.Read(settings, ct);
                 if (latest.Revision != snap.Revision || environment.Verify(settings, latest) != bind || !IdentityOk)
                     throw new AdapterError("检测期间节点或应用发生变化，正在重新确认。");
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyConnections(false, settings);
-                SyncCodeCounts(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
+                SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
                 enabled = true;
                 nextProbe = Environment.TickCount64 + 30000;
-                if (settings.QueryIp) location = tunnel.Lookup();
+                if (settings.QueryIp && !settings.AutoBlockUnsafeExit)
+                    location = tunnel.Lookup();
             }
             else
             {
@@ -421,22 +529,25 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                 if (!Live || !upstreamValid) throw new AdapterError("专用代理已退出或端口归属异常。");
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyConnections(false, settings);
+                CheckExitPolicy(settings);
                 if (probe?.IsCompleted == true)
                 {
                     if (!await probe) throw new AdapterError("专用通道连通性检测失败。");
                     probe = null;
                 }
+                bool needLookup = settings.QueryIp || settings.AutoBlockUnsafeExit;
                 if (probe is null && (selfTest || Environment.TickCount64 >= nextProbe))
                 {
                     probe = tunnel!.Probe(CancellationToken.None);
                     nextProbe = Environment.TickCount64 + 30000;
-                    if (settings.QueryIp && location?.IsCompleted != false) location = tunnel.Lookup();
+                    if (needLookup && location?.IsCompleted != false) location = tunnel.Lookup();
                 }
-                else if (settings.QueryIp && location is null)
+                else if (needLookup && location is null)
                 {
                     location = tunnel!.Lookup();
                 }
-                SyncCodeCounts(await guard.Send(new("Renew"), token));
+                CheckExitPolicy(settings);
+                SyncReplyMeta(await guard.Send(new("Renew"), token));
             }
 
             return baseline.Approved
@@ -449,11 +560,20 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             Close();
             throw;
         }
+        catch (PolicyViolationError ex)
+        {
+            policyLatchedRev = currentRev;
+            policyLatchedKey = currentPolicyKey;
+            policyLatchedReason = ex.Message;
+            var confirmed = await Deny(extraPaths, settings.BootGuard);
+            return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, ex.Message +
+                (!confirmed ? " 未确认系统阻断。" : ""), currentSnap);
+        }
         catch (Exception ex)
         {
             if (tunnel is not null) nextAttempt = Environment.TickCount64 + 5000;
             var message = ex is AdapterError ? ex.Message : "连接检测失败，请检查代理、网络与保护服务。";
-            var confirmed = await Deny();
+            var confirmed = await Deny(extraPaths, settings.BootGuard);
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, message +
                 (!confirmed ? " 未确认系统阻断。" : ""));
         }
@@ -463,7 +583,7 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     {
         if (!Live || !IdentityOk) return "当前通道或应用版本未通过验证。";
         if (environment.ClaudeRunning()) return "Claude 已运行。请先完全退出，再从受保护入口启动。";
-        ClaudePackage.Launch(port);
+        ClaudePackage.Launch(port, baseline?.ClaudePath);
         return "已向 Windows 发送启动请求。";
     }
 
@@ -489,6 +609,8 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         info.Environment["https_proxy"] = proxy;
         info.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
         info.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
+        info.Environment["DISABLE_TELEMETRY"] = "1";
+        info.Environment["DISABLE_ERROR_REPORTING"] = "1";
         info.Environment.Remove("ALL_PROXY");
         info.Environment.Remove("all_proxy");
         info.Environment["CCRP_CLAUDE_EXE"] = primary.Path;
