@@ -1,6 +1,14 @@
+<p align="center">
+  <a href="./README.md"><kbd>&nbsp;简体中文&nbsp;</kbd></a>
+  &nbsp;
+  <a href="./README.en.md"><kbd>&nbsp;<strong>✓ English</strong>&nbsp;</kbd></a>
+  &nbsp;
+  <a href="./README.ru.md"><kbd>&nbsp;Русский&nbsp;</kbd></a>
+</p>
+
 # CC-RouteProtect
 
-Windows 11 x64 network guard for Claude Desktop. [中文](README.md)
+Windows 11 x64 network guard for Claude Desktop.
 
 CC-RouteProtect follows the active node in v2rayN or Mihomo. It checks for conflicting settings and compares public IPs. The guard service is designed to pause Claude traffic when the proxy goes offline, switches to DIRECT or changes nodes. This independent project has no affiliation with Anthropic.
 
@@ -43,3 +51,12 @@ Connection credentials go to the worker through standard input. The app does not
 The adapter supports a subset of Shadowsocks AEAD, obfs, VLESS and Trojan over TCP. Unsupported transports, unverifiable groups, unknown controllers and ambiguous routes are rejected. The tests exercise local policy structures, synthetic adapter inputs, the controller state machine and a loopback-only encrypted proxy exchange. They do not certify real-world enforcement.
 
 Build on Windows with .NET 10 and PowerShell 7 using Build.ps1. Use -TestOnly to run local checks without publishing. Output is in artifacts. See ThirdParty.md in the bundle or docs/ThirdParty.md in source before redistribution.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=GarGarfie%2FCC-RouteProtect&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;theme=dark&amp;legend=top-left">
+    <img alt="GitHub stars over time for CC-RouteProtect" src="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;legend=top-left" width="100%">
+  </picture>
+</a>

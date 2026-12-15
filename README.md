@@ -1,6 +1,14 @@
+<p align="center">
+  <a href="./README.md"><kbd>&nbsp;<strong>✓ 简体中文</strong>&nbsp;</kbd></a>
+  &nbsp;
+  <a href="./README.en.md"><kbd>&nbsp;English&nbsp;</kbd></a>
+  &nbsp;
+  <a href="./README.ru.md"><kbd>&nbsp;Русский&nbsp;</kbd></a>
+</p>
+
 # CC-RouteProtect
 
-Windows 11 x64 上的 Claude Desktop 网络诊断与代理保护工具 · [English](README.en.md)
+Windows 11 x64 上的 Claude Desktop 网络诊断与代理保护工具
 
 CC-RouteProtect 跟随 v2rayN 或 Mihomo 当前选中的节点。它可以检查代理冲突、核对多个来源的出口 IP，并在保护服务发现代理中断、切为直连或节点变更时暂停 Claude 联网。本项目独立开发，与 Anthropic 无隶属关系。
 
@@ -90,3 +98,12 @@ CC-RouteProtect 跟随 v2rayN 或 Mihomo 当前选中的节点。它可以检查
 ~~~
 
 脚本运行测试并在 artifacts 生成自包含发行包与 SHA-256 校验文件。独立运行离线测试可用 dotnet run --project tests/Tests.csproj。额外参数 --live-read 仅供本机已配置 v2rayN 和 Claude 时做只读检查。详见 [第三方组件](docs/ThirdParty.md)。
+
+## Star 走势
+
+<a href="https://www.star-history.com/?repos=GarGarfie%2FCC-RouteProtect&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;theme=dark&amp;legend=top-left">
+    <img alt="CC-RouteProtect 在 GitHub 上的 Star 数量变化" src="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;legend=top-left" width="100%">
+  </picture>
+</a>
