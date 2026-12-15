@@ -1772,10 +1772,19 @@ public partial class MainWindow : Window
 
         string src = (binary.Source ?? "").Trim();
         if (src.StartsWith("WinGet", StringComparison.OrdinalIgnoreCase))
+        {
+            bool hashMismatch = detail.Contains("哈希", StringComparison.Ordinal) ||
+                detail.Contains("损坏", StringComparison.Ordinal) ||
+                detail.Contains("受损", StringComparison.Ordinal) ||
+                detail.Contains("无效", StringComparison.Ordinal);
+            string wingetAdvice = hashMismatch
+                ? "处理建议：因便携包文件哈希已变化，WinGet 默认会拒绝卸载，加 --force 即可卸载旧版或强制升级覆盖："
+                : "处理建议：如不再需要此旧版 WinGet 便携包，可在终端使用 --force 卸载旧版或强制升级覆盖：";
             return (explanation,
-                "处理建议：如不再需要此旧版 WinGet 包，可在终端卸载；或升级覆盖损坏文件：",
-                "卸载旧版", "winget uninstall Anthropic.ClaudeCode",
-                "升级替换", "winget upgrade Anthropic.ClaudeCode");
+                wingetAdvice,
+                "卸载旧版", "winget uninstall Anthropic.ClaudeCode --force",
+                "强制升级", "winget upgrade Anthropic.ClaudeCode --force");
+        }
         if (src.Equals("npm", StringComparison.OrdinalIgnoreCase) ||
             src.Equals("nvm", StringComparison.OrdinalIgnoreCase) ||
             src.Equals("fnm", StringComparison.OrdinalIgnoreCase))
