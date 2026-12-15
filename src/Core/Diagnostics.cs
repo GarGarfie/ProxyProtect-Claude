@@ -48,7 +48,11 @@ public sealed partial class DesktopController
                         store.Append("环境变化",changes + "已变化，建议重新检测。");
                     store.Remember(stamp);
                 }
+                string incomingAlert = value.Alert;
                 value = exits.Observe(value, store.Append);
+                if (incomingAlert.Length > 0 && !value.Alert.Contains(incomingAlert, StringComparison.Ordinal))
+                    value = value with { Alert = value.Alert.Length > 0 ? value.Alert + " " + incomingAlert : incomingAlert };
+                string ipStabilityAlert = "";
                 if (value.TunnelOk && value.Ip.Length > 0)
                 {
                     var (asn, org) = session.LastExitNetwork();
@@ -62,13 +66,34 @@ public sealed partial class DesktopController
                         alerts.Add(verdict.Reason);
                     if (verdict.GeoVelocityAlert.Length > 0 && !alerts.Contains(verdict.GeoVelocityAlert))
                         alerts.Add(verdict.GeoVelocityAlert);
+                    var stability = ExitPolicy.EvaluateIpStability(value.Ip, store.RecentExitIps(30));
+                    if (stability.Warning) ipStabilityAlert = stability.Summary;
                     value = value with { AsnTier = asnTier, Alert = string.Join(" ", alerts) };
                 }
+                if (Current.DesktopPolicyActive != value.DesktopPolicyActive)
+                    lock (auditCacheSync) desktopPolicyExpires = 0;
                 var hygiene = CachedHygiene(value.TunnelPort);
                 string hygieneAlert = (hygiene.AnyRunning && !hygiene.AllProtected) || hygiene.OrphanCount > 0
                     ? hygiene.Summary
                     : "";
-                return value with { HygieneAlert = hygieneAlert, OrphanCount = hygiene.OrphanCount };
+                string? desktopPath = null;
+                try { desktopPath = ClaudePackage.Current(); }
+                catch { }
+                IReadOnlyList<ClaudeCodeBinary> discovered = [];
+                try { discovered = CachedClaudeCode(Settings.ClaudeCodePaths); }
+                catch { }
+                var childAlerts = CachedChildAlerts(desktopPath, discovered.Select(b => b.Path));
+                var cowork = CachedCoworkVm(Settings.Tun);
+                var desktopPolicy = CachedDesktopPolicy();
+                return value with
+                {
+                    HygieneAlert = hygieneAlert,
+                    OrphanCount = hygiene.OrphanCount,
+                    IpStabilityAlert = ipStabilityAlert,
+                    ChildLeakCount = childAlerts.Length,
+                    CoworkVmWarning = cowork.RiskWarning,
+                    DesktopPolicyActive = value.DesktopPolicyActive || desktopPolicy.Active
+                };
             }
             catch { return value; } // Storage failure must not interrupt the guard.
         }
@@ -145,11 +170,19 @@ public sealed partial class DesktopController
                             ? parsed : null;
                         var res = await StunProbe.ProbeAsync(exitIp, ct);
                         string level = !res.Ran ? "未知" : res.LeaksDirect ? (state.RulesOk ? "提醒" : "异常") : "通过";
-                        return new Finding("25", level, res.Summary, "stun.cloudflare.com、stun.l.google.com").Stamp();
+                        return new Finding("25", level, res.Summary, "stun.miwifi.com、stun.chat.bilibili.com、stun.cloudflare.com、stun.l.google.com").Stamp();
                     }
                     catch (Exception) when (!ct.IsCancellationRequested)
                     {
                         return (empty with { Level = "未知", Detail = "UDP STUN 探测未完成。" }).Stamp();
+                    }
+                }
+                if (id == "27")
+                {
+                    try { return (await RemoteChecks.RunIpv6DirectProbeAsync(ct)).Stamp(); }
+                    catch (Exception) when (!ct.IsCancellationRequested)
+                    {
+                        return (empty with { Level = "未知", Detail = "公网 IPv6 直连探测未完成。" }).Stamp();
                     }
                 }
                 try { return (await RemoteChecks.Run(id,view.Tunnel,ct)).Stamp(); }

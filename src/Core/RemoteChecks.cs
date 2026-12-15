@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -35,9 +36,10 @@ internal static class RemoteChecks
         timeout.CancelAfter(TimeSpan.FromSeconds(9));
         try
         {
-            using var client = tunnel.ViaTunnel();
+            string capturedIssuer = "";
+            using var client = tunnel.ViaTunnel(id == "17" ? issuer => capturedIssuer = issuer : null);
             var result = id == "16" ? await Measure(tunnel, timeout.Token)
-                : await Inspect(id, client, tunnel.Details, timeout.Token);
+                : await Inspect(id, client, tunnel.Details, timeout.Token, () => capturedIssuer);
             token.ThrowIfCancellationRequested();
             return tunnel.Healthy ? result : Unknown("专用通道发生变化，结果已作废。");
         }
@@ -125,20 +127,26 @@ internal static class RemoteChecks
     }
 
     // The production entry point creates the client above. Tests supply an in-memory HTTP handler.
-    internal static async Task<Finding> Inspect(string id, HttpClient client, ExitDetails details, CancellationToken token)
+    internal static async Task<Finding> Inspect(string id, HttpClient client, ExitDetails details, CancellationToken token,
+        Func<string?>? getTlsIssuer = null)
     {
         if (id == "17")
         {
             using var request = new HttpRequestMessage(HttpMethod.Head, "https://claude.ai/");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             int code = (int)response.StatusCode;
+            string issuer = getTlsIssuer?.Invoke() ?? "";
+            var (suspicious, keyword) = ExitPolicy.DetectSuspiciousTlsIssuer(issuer);
+            if (suspicious)
+                return new(id, "异常", $"HTTP {code}，检测到可疑 TLS 证书签发者（{keyword}），疑似被 MITM/抓包或企业代理拦截。", "claude.ai");
             bool challenge = response.Headers.TryGetValues("cf-mitigated", out var values) &&
                 values.Contains("challenge", StringComparer.OrdinalIgnoreCase);
+            if (code == 403)
+                return new(id, "提醒", $"HTTP 403，出口 IP 可能被 Anthropic/Cloudflare 限制访问（{(challenge ? "需要网页验证" : "站点拒绝访问")}）。仅反映本次匿名请求。", "claude.ai");
             string message = challenge ? "需要网页验证" : code switch
             {
                 >= 200 and < 300 => "站点有响应",
                 >= 300 and < 400 => "收到重定向，未跟随",
-                403 => "站点拒绝访问",
                 429 => "请求频率受限",
                 >= 500 and < 600 => "服务端或网关异常",
                 _ => "站点未接受该请求"
@@ -422,5 +430,118 @@ internal static class RemoteChecks
             break;
         }
         throw new InvalidDataException();
+    }
+
+    internal static IPAddress[] GetPublicLocalIpv6Addresses()
+    {
+        var result = new List<IPAddress>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up ||
+                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                    !nic.Supports(NetworkInterfaceComponent.IPv6))
+                    continue;
+                try
+                {
+                    foreach (var unicast in nic.GetIPProperties().UnicastAddresses)
+                    {
+                        var addr = unicast.Address;
+                        if (addr.AddressFamily != AddressFamily.InterNetworkV6 ||
+                            IPAddress.IsLoopback(addr) || addr.IsIPv6LinkLocal ||
+                            addr.IsIPv6Multicast || addr.IsIPv6SiteLocal || addr.IsIPv4MappedToIPv6)
+                            continue;
+                        var bytes = addr.GetAddressBytes();
+                        if ((bytes[0] & 0xfe) == 0xfc) continue; // ULA fc00::/7
+                        var normalized = new IPAddress(bytes);
+                        if (!GuardProtocol.PublicIp(normalized)) continue;
+                        if (seen.Add(normalized.ToString())) result.Add(normalized);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return [.. result];
+    }
+
+    internal static Finding ClassifyIpv6DirectProbe(IReadOnlyList<IPAddress> localGlobalV6, IPAddress? directEgressV6)
+    {
+        const string source = "api6.ipify.org、icanhazip.com";
+        if (directEgressV6 is not null)
+            return new("27", "提醒",
+                $"本机存在可直连公网的 IPv6 出口（{directEgressV6}），建议在网卡关闭 IPv6 或确保代理完整接管双栈；受保护的 Claude 进程已由 WFP 封锁 IPv6。",
+                source);
+        if (localGlobalV6.Count > 0)
+            return new("27", "通过",
+                $"本机检测到 {localGlobalV6.Count} 个公网 IPv6 地址，但直连公网 IPv6 探测未连通（已阻断或无公网路由）；受保护的 Claude 进程已由 WFP 封锁 IPv6。",
+                source);
+        return new("27", "通过",
+            "本机未检测到公网 IPv6 地址，且直连 IPv6 探测无出口。",
+            source);
+    }
+
+    internal static async Task<Finding> RunIpv6DirectProbeAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var localV6 = GetPublicLocalIpv6Addresses();
+        if (!Socket.OSSupportsIPv6)
+            return ClassifyIpv6DirectProbe(localV6, null);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(2500));
+        var ct = deadline.Token;
+
+        IPAddress? directEgress = null;
+        try
+        {
+            using var handler = new SocketsHttpHandler
+            {
+                UseProxy = false,
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                ActivityHeadersPropagator = null,
+                SslOptions = Tunnel.TlsOptions(),
+                MaxResponseHeadersLength = 32,
+                ConnectCallback = async (ctx, connectToken) =>
+                {
+                    var ips = await Dns.GetHostAddressesAsync(ctx.DnsEndPoint.Host, AddressFamily.InterNetworkV6, connectToken);
+                    var target = ips.FirstOrDefault(GuardProtocol.PublicIp) ?? throw new SocketException();
+                    var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        await socket.ConnectAsync(target, ctx.DnsEndPoint.Port, connectToken);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch { socket.Dispose(); throw; }
+                }
+            };
+            using var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromMilliseconds(2500),
+                MaxResponseContentBufferSize = 1024
+            };
+            foreach (string endpoint in new[] { "https://api6.ipify.org/", "https://icanhazip.com/" })
+            {
+                try
+                {
+                    string raw = (await client.GetStringAsync(endpoint, ct)).Trim();
+                    if (!raw.Contains('%') && IPAddress.TryParse(raw, out var parsed) &&
+                        parsed.AddressFamily == AddressFamily.InterNetworkV6 && GuardProtocol.PublicIp(parsed))
+                    {
+                        directEgress = parsed;
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch { }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch { }
+
+        return ClassifyIpv6DirectProbe(localV6, directEgress);
     }
 }

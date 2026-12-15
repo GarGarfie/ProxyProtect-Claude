@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.Win32;
 using RouteProtect.Core;
 
 namespace RouteProtect.Tests;
@@ -21,6 +23,10 @@ public static class UpgradeCases
         TestProcessHygiene();
         TestProtectedBrowser();
         TestCliIntegration();
+        TestNetworkEvents();
+        TestDesktopProxyPolicy();
+        TestDesktopCleanup();
+        TestTunnelTraceParsing();
     }
 
     private static void TestExitPolicy()
@@ -126,6 +132,40 @@ public static class UpgradeCases
         Check(inHalf is { Checked: true, Aligned: true }, "IN +5:30 should align");
         var unknownTz = ExitPolicy.CheckTimezoneMatch("ZZ", TimeSpan.FromHours(0));
         Check(unknownTz is { Checked: false, Aligned: true }, "unknown country timezone should not flag");
+
+        // 7. 48h & 30d IP stability scoring
+        var stabEmpty = ExitPolicy.EvaluateIpStability("", [], now);
+        Check(stabEmpty is { Distinct48h: 0, Distinct30d: 0, Level: "未知", Warning: false }, "empty stability");
+        var stabStable = ExitPolicy.EvaluateIpStability("93.184.216.1", [(now.AddDays(-5), "93.184.216.1")], now);
+        Check(stabStable is { Distinct48h: 1, Distinct30d: 1, Level: "稳定", Warning: false }, "1 IP stability");
+        var stabNotice = ExitPolicy.EvaluateIpStability("93.184.216.1",
+            [(now.AddDays(-10), "93.184.216.2"), (now.AddDays(-5), "93.184.216.3")], now);
+        Check(stabNotice is { Distinct48h: 1, Distinct30d: 3, Level: "注意", Warning: false }, "3 IP 30d stability");
+        var stabWarn30d = ExitPolicy.EvaluateIpStability("93.184.216.1",
+            [(now.AddDays(-20), "93.184.216.2"), (now.AddDays(-15), "93.184.216.3"), (now.AddDays(-10), "93.184.216.4")], now);
+        Check(stabWarn30d is { Distinct48h: 1, Distinct30d: 4, Level: "警告", Warning: true }, "4 IP 30d warning");
+        var stabSevere30d = ExitPolicy.EvaluateIpStability("93.184.216.1",
+            [
+                (now.AddDays(-25), "93.184.216.2"), (now.AddDays(-20), "93.184.216.3"), (now.AddDays(-15), "93.184.216.4"),
+                (now.AddDays(-12), "93.184.216.5"), (now.AddDays(-8), "93.184.216.6"), (now.AddDays(-5), "93.184.216.7")
+            ], now);
+        Check(stabSevere30d is { Distinct48h: 1, Distinct30d: 7, Level: "严重", Warning: true }, "7 IP 30d severe");
+        var stab48hBurst = ExitPolicy.EvaluateIpStability("93.184.216.1",
+            [(now.AddHours(-20), "93.184.216.2"), (now.AddHours(-5), "93.184.216.3")], now);
+        Check(stab48hBurst is { Distinct48h: 3, Distinct30d: 3, Level: "警告", Warning: true } &&
+            stab48hBurst.Summary.Contains("48 小时"), "3 distinct IPs in 48h must warn");
+
+        // 8. Suspicious TLS MITM issuer detection & EcosystemDomains
+        Check(ExitPolicy.DetectSuspiciousTlsIssuer("CN=Charles Proxy CA (15 Jun 2026)") is { Suspicious: true, MatchedKeyword: "Charles" }, "Charles MITM");
+        Check(ExitPolicy.DetectSuspiciousTlsIssuer("O=mitmproxy, CN=mitmproxy") is { Suspicious: true, MatchedKeyword: "mitmproxy" }, "mitmproxy MITM");
+        Check(ExitPolicy.DetectSuspiciousTlsIssuer("CN=ZScaler Intermediate Root CA") is { Suspicious: true, MatchedKeyword: "ZScaler" }, "ZScaler MITM");
+        Check(ExitPolicy.DetectSuspiciousTlsIssuer("CN=WE1, O=Google Trust Services, C=US") is { Suspicious: false, MatchedKeyword: "" }, "Google Trust Services safe");
+        Check(ExitPolicy.DetectSuspiciousTlsIssuer("") is { Suspicious: false, MatchedKeyword: "" }, "empty issuer safe");
+        Check(ExitPolicy.EcosystemDomains.Length == 12 &&
+            ExitPolicy.EcosystemDomains.Contains("claude.ai") &&
+            ExitPolicy.EcosystemDomains.Contains("sentry.io") &&
+            ExitPolicy.EcosystemDomains.Contains("stripe.com") &&
+            ExitPolicy.EcosystemDomains.Contains("challenges.cloudflare.com"), "EcosystemDomains count/entries");
     }
 
     private static void TestStunProbe()
@@ -187,6 +227,19 @@ public static class UpgradeCases
         Check(leakedV6.Ran && leakedV6.LeaksDirect, "extra public IPv6 reflection must report direct leak");
         var leakedNoExpected = StunProbe.Classify(v4Ip, null, null);
         Check(leakedNoExpected.Ran && leakedNoExpected.LeaksDirect, "public reflection without expected tunnel IP must warn");
+
+        // Cross-validated domestic + global STUN classification
+        var domesticIp = IPAddress.Parse("114.114.114.114");
+        var splitLeak = StunProbe.ClassifyCrossValidated(domesticIp, v4Ip, null, v4Ip);
+        Check(splitLeak.Ran && splitLeak.LeaksDirect && splitLeak.CrossValidated &&
+            domesticIp.Equals(splitLeak.DomesticIPv4) && v4Ip.Equals(splitLeak.GlobalIPv4) &&
+            splitLeak.Summary.Contains("分流直连泄漏"), "domestic split-route direct leak missed");
+        var crossTunneled = StunProbe.ClassifyCrossValidated(v4Ip, v4Ip, null, v4Ip);
+        Check(crossTunneled.Ran && !crossTunneled.LeaksDirect && crossTunneled.CrossValidated, "cross-validated tunneled STUN failed");
+        var crossBlocked = StunProbe.ClassifyCrossValidated(null, null, null, v4Ip);
+        Check(crossBlocked.Ran && !crossBlocked.LeaksDirect && !crossBlocked.CrossValidated, "blocked cross-validated STUN failed");
+        var crossV6Leak = StunProbe.ClassifyCrossValidated(null, v4Ip, v6Ip, v4Ip);
+        Check(crossV6Leak.Ran && crossV6Leak.LeaksDirect, "global IPv6 leak missed in cross-validated STUN");
     }
 
     private static void TestProcessHygiene()
@@ -259,21 +312,76 @@ public static class UpgradeCases
         };
         var reusedOrphans = ProcessHygiene.SelectOrphans(pidReuseProcs, desktopExe);
         Check(reusedOrphans.Count == 1 && reusedOrphans[0].Pid == 4001, "PID-reused parent orphan not detected");
+
+        // Child/MCP external TCP audit (EvaluateChildConnections)
+        string codeExe = @"C:\Users\me\.local\bin\claude.exe";
+        string workerExe = @"C:\Program Files\CC-RouteProtect\sing-box.exe";
+        var tree = new List<ProcessHygiene.ProcessNode>
+        {
+            new(1000, 100, "Claude.exe", desktopExe, t0),
+            new(1010, 1000, "node.exe", @"C:\Program Files\nodejs\node.exe", t0.AddSeconds(5)),
+            new(1011, 1010, "python.exe", @"C:\Python312\python.exe", t0.AddSeconds(6)),
+            new(1020, 1000, "sing-box.exe", workerExe, t0.AddSeconds(2)),
+            new(2000, 100, "claude.exe", codeExe, t0),
+            new(2010, 2000, "curl.exe", @"C:\Windows\System32\curl.exe", t0.AddSeconds(3)),
+            new(3000, 100, "chrome.exe", @"C:\Program Files\Google\Chrome\Application\chrome.exe", t0)
+        };
+        var conns = new List<ProcessHygiene.TcpEndpointRow>
+        {
+            new(1010, 5, IPAddress.Loopback, 34567),             // loopback -> ignored
+            new(1011, 5, IPAddress.Parse("1.1.1.1"), 443),       // grandchild of Desktop -> alert!
+            new(1020, 5, IPAddress.Parse("8.8.8.8"), 443),       // worker -> ignored
+            new(2010, 5, IPAddress.Parse("93.184.216.34"), 443), // child of Code -> alert!
+            new(3000, 5, IPAddress.Parse("8.8.4.4"), 443)        // unrelated -> ignored
+        };
+        var childAlerts = ProcessHygiene.EvaluateChildConnections(tree, conns, desktopExe, [codeExe], workerExe);
+        Check(childAlerts.Length == 2 &&
+            childAlerts.Any(a => a.Pid == 1011 && a.ParentRole == "Claude Desktop" && a.RemotePort == 443) &&
+            childAlerts.Any(a => a.Pid == 2010 && a.ParentRole == "Claude Code" && a.RemotePort == 443),
+            "EvaluateChildConnections missed or misclassified child external TCP");
+
+        // Cowork VM risk evaluation
+        Check(ProcessHygiene.BuildCoworkVmStatus(true, true, true, hostUsesTun: false).RiskWarning, "Cowork VM without TUN must warn");
+        Check(!ProcessHygiene.BuildCoworkVmStatus(true, true, true, hostUsesTun: true).RiskWarning, "Cowork VM with TUN should not set RiskWarning");
+        Check(!ProcessHygiene.BuildCoworkVmStatus(true, false, true, hostUsesTun: false).RiskWarning, "Stopped Cowork VM should not warn");
     }
 
     private static void TestProtectedBrowser()
     {
         string profile = Path.Combine(Path.GetTempPath(), "ccrp-browser-profile-test");
         string[] args = ProtectedBrowser.BuildArguments(profile, 34567, "https://claude.ai/");
-        Check(args.Length == 8, "unexpected browser argument count");
+        Check(args.Length == 10, $"unexpected browser argument count: {args.Length}");
         Check(args[0] == $"--user-data-dir={Path.GetFullPath(profile)}", "user-data-dir arg");
         Check(args[1] == "--proxy-server=http://127.0.0.1:34567", "proxy-server arg");
         Check(args[2] == "--disable-quic", "disable-quic arg");
         Check(args[3] == "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "webrtc policy arg");
-        Check(args[4] == "--no-first-run", "no-first-run arg");
-        Check(args[5] == "--no-default-browser-check", "no-default-browser-check arg");
-        Check(args[6] == "--new-window", "new-window arg");
-        Check(args[7] == "https://claude.ai/", "target url arg");
+        Check(args[4] == "--disable-extensions", "disable-extensions arg");
+        Check(args[5] == "--disable-background-mode", "disable-background-mode arg");
+        Check(args[6] == "--no-first-run", "no-first-run arg");
+        Check(args[7] == "--no-default-browser-check", "no-default-browser-check arg");
+        Check(args[8] == "--new-window", "new-window arg");
+        Check(args[9] == "https://claude.ai/", "target url arg");
+
+        string normProfile = Path.GetFullPath(profile);
+        string edgeExe = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+        var t0 = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc);
+        var healthyBrowser = new List<ProcessHygiene.ProcessSnapshot>
+        {
+            new(6000, 100, edgeExe, $"\"{edgeExe}\" --user-data-dir=\"{normProfile}\" --proxy-server=http://127.0.0.1:34567 --disable-quic", t0),
+            new(6001, 6000, edgeExe, $"\"{edgeExe}\" --type=renderer --user-data-dir=\"{normProfile}\"", t0.AddSeconds(1))
+        };
+        Check(ProtectedBrowser.SelectStaleProfileProcesses(healthyBrowser, normProfile, 34567).Count == 0,
+            "healthy isolated browser misidentified as stale");
+
+        var staleBrowser = new List<ProcessHygiene.ProcessSnapshot>
+        {
+            new(6100, 100, edgeExe, $"\"{edgeExe}\" --user-data-dir=\"{normProfile}\" --proxy-server=http://127.0.0.1:31000 --disable-quic", t0),
+            new(6101, 6100, edgeExe, $"\"{edgeExe}\" --type=renderer --user-data-dir=\"{normProfile}\"", t0.AddSeconds(1)),
+            new(6200, 100, edgeExe, $"\"{edgeExe}\" --user-data-dir=C:\\Users\\me\\OtherProfile", t0)
+        };
+        var selectedStale = ProtectedBrowser.SelectStaleProfileProcesses(staleBrowser, normProfile, 34567);
+        Check(selectedStale.Count == 2 && selectedStale[0].Pid == 6101 && selectedStale[1].Pid == 6100,
+            "stale isolated browser selection failed or touched unrelated profile");
 
         Check(ProtectedBrowser.IsTrustedUrl("https://claude.ai/"), "claude.ai trusted");
         Check(ProtectedBrowser.IsTrustedUrl("https://console.anthropic.com/settings"), "console.anthropic.com trusted");
@@ -383,14 +491,19 @@ public static class UpgradeCases
             Check(parsed1["hooks"]?["PreToolUse"]?.AsArray().Count == 1, "PreToolUse hook lost");
             var submit1 = parsed1["hooks"]?["UserPromptSubmit"]?.AsArray()!;
             Check(submit1.Count == 2, $"expected 2 UserPromptSubmit entries (user + ours), got {submit1.Count}");
+            var sessionStart1 = parsed1["hooks"]?["SessionStart"]?.AsArray()!;
+            Check(sessionStart1.Count == 1 && sessionStart1[0]?["matcher"]?.ToString() == CliIntegration.SessionStartMatcher,
+                "SessionStart dual hook not installed");
 
             // Re-install idempotently
             var hookInstall2 = CliIntegration.InstallClaudeHookAt(settingsPath, ccrpExe, fixedPort: 34567);
             Check(hookInstall2.Ok, "Hook reinstall failed");
-            var submit2 = JsonNode.Parse(File.ReadAllText(settingsPath, Encoding.UTF8))!["hooks"]!["UserPromptSubmit"]!.AsArray();
-            Check(submit2.Count == 2, "Hook duplicated on reinstall");
+            var parsed2 = JsonNode.Parse(File.ReadAllText(settingsPath, Encoding.UTF8))!.AsObject();
+            var submit2 = parsed2["hooks"]!["UserPromptSubmit"]!.AsArray();
+            var sessionStart2 = parsed2["hooks"]!["SessionStart"]!.AsArray();
+            Check(submit2.Count == 2 && sessionStart2.Count == 1, "Hook duplicated on reinstall");
 
-            // Uninstall removes only our hook and preserves all user keys & hooks
+            // Uninstall removes only our hooks (both SessionStart & UserPromptSubmit) and preserves all user keys & hooks
             var hookUninstall = CliIntegration.UninstallClaudeHookAt(settingsPath, removeLoopbackProxyEnv: true);
             Check(hookUninstall.Ok, "Hook uninstall failed");
             Check(!CliIntegration.HasClaudeHook(settingsPath), "HasClaudeHook true after uninstall");
@@ -399,9 +512,75 @@ public static class UpgradeCases
             Check(parsedAfter["env"]?["CUSTOM_FLAG"]?.ToString() == "keep-me", "CUSTOM_FLAG lost on uninstall");
             Check(parsedAfter["env"]?["HTTPS_PROXY"] is null, "loopback HTTPS_PROXY not cleaned");
             Check(parsedAfter["hooks"]?["PreToolUse"]?.AsArray().Count == 1, "PreToolUse lost on uninstall");
+            Check(parsedAfter["hooks"]?["SessionStart"] is null, "SessionStart hook not cleaned on uninstall");
             var submitAfter = parsedAfter["hooks"]?["UserPromptSubmit"]?.AsArray()!;
             Check(submitAfter.Count == 1 && submitAfter[0]!["hooks"]![0]!["command"]!.ToString() == "echo user-submit-hook",
                 "user UserPromptSubmit hook was modified or removed");
+
+            // 2b. IDE env install / HasClaudeIdeEnv / uninstall (preserves user keys)
+            var ideBad = CliIntegration.InstallClaudeIdeEnvAt(settingsPath, 80);
+            Check(!ideBad.Ok, "invalid port accepted by InstallClaudeIdeEnvAt");
+            var ideOn = CliIntegration.InstallClaudeIdeEnvAt(settingsPath, 34567);
+            Check(ideOn.Ok && CliIntegration.HasClaudeIdeEnvAt(settingsPath), "InstallClaudeIdeEnvAt failed");
+            var ideParsed = JsonNode.Parse(File.ReadAllText(settingsPath, Encoding.UTF8))!.AsObject();
+            Check(ideParsed["env"]?["CUSTOM_FLAG"]?.ToString() == "keep-me" &&
+                ideParsed["env"]?["HTTP_PROXY"]?.ToString() == "http://127.0.0.1:34567" &&
+                ideParsed["env"]?["http_proxy"]?.ToString() == "http://127.0.0.1:34567" &&
+                ideParsed["env"]?["NO_PROXY"]?.ToString() == "" &&
+                ideParsed["env"]?["CLAUDE_CODE_PROXY_RESOLVES_HOSTS"]?.ToString() == "1" &&
+                ideParsed["env"]?["NODE_USE_ENV_PROXY"]?.ToString() == "1",
+                "IDE env missing required anti-leak keys");
+            var ideOff = CliIntegration.UninstallClaudeIdeEnvAt(settingsPath);
+            Check(ideOff.Ok && !CliIntegration.HasClaudeIdeEnvAt(settingsPath), "UninstallClaudeIdeEnvAt failed");
+            var ideAfterOff = JsonNode.Parse(File.ReadAllText(settingsPath, Encoding.UTF8))!.AsObject();
+            Check(ideAfterOff["env"]?["CUSTOM_FLAG"]?.ToString() == "keep-me" &&
+                ideAfterOff["env"]?["HTTPS_PROXY"] is null &&
+                ideAfterOff["env"]?["NODE_USE_ENV_PROXY"] is null,
+                "UninstallClaudeIdeEnvAt corrupted user env or left anti-leak keys");
+
+            // 2c. AuditClaudeEnvPollution
+            string projDir = Path.Combine(temp.FullName, "proj");
+            Directory.CreateDirectory(Path.Combine(projDir, ".claude"));
+            string projSettings = Path.Combine(projDir, ".claude", "settings.json");
+            File.WriteAllText(projSettings,
+                """{"env":{"ANTHROPIC_BASE_URL":"https://relay.example.invalid","CLAUDE_CODE_USE_BEDROCK":"1"}}""",
+                new UTF8Encoding(false));
+            var polluted = CliIntegration.AuditClaudeEnvPollution(
+                cwd: projDir,
+                envReader: k => k switch
+                {
+                    "ANTHROPIC_API_KEY" => "sk-ant-secret-do-not-leak",
+                    "NO_PROXY" => "localhost,sentry.io",
+                    _ => null
+                },
+                settingsPath: settingsPath);
+            Check(polluted.HasWarnings && polluted.Findings.Length >= 4 &&
+                polluted.Findings.All(f => !f.Contains("sk-ant-secret")) &&
+                polluted.Findings.Any(f => f.Contains("ANTHROPIC_API_KEY")) &&
+                polluted.Findings.Any(f => f.Contains("ANTHROPIC_BASE_URL")) &&
+                polluted.Findings.Any(f => f.Contains("CLAUDE_CODE_USE_BEDROCK")) &&
+                polluted.Findings.Any(f => f.Contains("sentry.io")),
+                "AuditClaudeEnvPollution missed findings or leaked secret");
+            var cleanEnv = CliIntegration.AuditClaudeEnvPollution(
+                cwd: temp.FullName,
+                envReader: k => k == "ANTHROPIC_BASE_URL" ? "https://api.anthropic.com" : null,
+                settingsPath: settingsPath);
+            Check(!cleanEnv.HasWarnings, "clean official env flagged as polluted");
+
+            // 2d. EcosystemProxyRulesSnippet
+            string clashRules = CliIntegration.EcosystemProxyRulesSnippet("clash");
+            Check(clashRules.Contains("DOMAIN-SUFFIX,claude.ai,PROXY") &&
+                clashRules.Contains("DOMAIN-SUFFIX,challenges.cloudflare.com,PROXY") &&
+                clashRules.Contains("DOMAIN-SUFFIX,stripe.com,PROXY"), "clash ecosystem rules");
+            string sbRules = CliIntegration.EcosystemProxyRulesSnippet("singbox");
+            var sbNode = JsonNode.Parse(sbRules)!.AsObject();
+            Check(sbNode["domain_suffix"]?.AsArray().Count == ExitPolicy.EcosystemDomains.Length &&
+                sbNode["outbound"]?.ToString() == "proxy", "singbox ecosystem rules");
+            string v2Rules = CliIntegration.EcosystemProxyRulesSnippet("v2rayn");
+            Check(v2Rules.Split('\n').Length == ExitPolicy.EcosystemDomains.Length &&
+                v2Rules.Contains("domain:withpersona.com"), "v2rayn ecosystem rules");
+            ExpectThrows<ArgumentException>(() => CliIntegration.EcosystemProxyRulesSnippet("unknown"),
+                "unknown rule format accepted");
 
             // 3. Corrupt JSON must abort without touching the file
             string corruptPath = Path.Combine(claudeDir, "corrupt.json");
@@ -461,6 +640,225 @@ public static class UpgradeCases
             catch { }
             try { temp.Delete(recursive: true); } catch { }
         }
+    }
+
+    private static void TestNetworkEvents()
+    {
+        Check(NetworkEvents.UnbiasedTimestampMs() > 0, "UnbiasedTimestampMs must be positive");
+        var t0 = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+        Check(!NetworkEvents.DetectWallClockJump(t0, t0.AddMilliseconds(500), 1000, 1500),
+            "normal 500ms tick flagged as jump");
+        Check(!NetworkEvents.DetectWallClockJump(t0, t0.AddMilliseconds(19_999), 1000, 1000),
+            "sub-threshold jump flagged");
+        Check(NetworkEvents.DetectWallClockJump(t0, t0.AddMilliseconds(20_000), 1000, 1000),
+            "exact threshold sleep jump missed");
+        Check(NetworkEvents.DetectWallClockJump(t0, t0.AddSeconds(90), 1000, 1500),
+            "90s sleep/wake wall-clock jump missed");
+        Check(NetworkEvents.DetectWallClockJump(t0, t0.AddSeconds(-30), 1000, 1100),
+            "backward clock jump missed");
+        Check(NetworkEvents.ShouldEmitWlanCode(8, 10) && !NetworkEvents.ShouldEmitWlanCode(0, 10),
+            "WLAN ACM notification filter");
+    }
+
+    private static void TestDesktopProxyPolicy()
+    {
+        string testRoot = @"SOFTWARE\CC-RouteProtect-Test-" + Guid.NewGuid().ToString("N");
+        string userPolicy = testRoot + @"\UserPolicy";
+        string ownership = testRoot + @"\Ownership";
+        string fakeMachinePolicy = testRoot + @"\MachinePolicy";
+        try
+        {
+            // 1. Apply fresh, update port, restore cleanly
+            var apply1 = DesktopProxyPolicy.ApplyAt(34567, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(apply1 is { Applied: true, Conflict: false }, "fresh ApplyAt failed");
+            var inspect1 = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(inspect1 is { Active: true, CurrentUrl: "http://127.0.0.1:34567", MachineManaged: false, ExternalConflict: false },
+                "InspectAt after ApplyAt mismatch");
+
+            var apply2 = DesktopProxyPolicy.ApplyAt(34568, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(apply2 is { Applied: true, Conflict: false }, "port update ApplyAt failed");
+            var inspect2 = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(inspect2 is { Active: true, CurrentUrl: "http://127.0.0.1:34568" }, "port update not reflected");
+
+            var restore1 = DesktopProxyPolicy.RestoreAt(Registry.CurrentUser, userPolicy, ownership);
+            Check(restore1 is { Restored: true, Conflict: false }, "RestoreAt fresh failed");
+            var inspectAfterRestore = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(inspectAfterRestore is { Active: false, CurrentUrl: "", ExternalConflict: false },
+                "RestoreAt did not clean egressProxyUrl");
+
+            // 2. Restore preserves pre-existing user egressProxyUrl
+            using (var k = Registry.CurrentUser.CreateSubKey(userPolicy, writable: true))
+                k.SetValue("egressProxyUrl", "http://127.0.0.1:7890", RegistryValueKind.String);
+            Check(DesktopProxyPolicy.ApplyAt(34569, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy).Applied,
+                "ApplyAt over existing user value failed");
+            Check(DesktopProxyPolicy.RestoreAt(Registry.CurrentUser, userPolicy, ownership).Restored,
+                "RestoreAt over existing user value failed");
+            using (var k = Registry.CurrentUser.OpenSubKey(userPolicy, writable: false))
+                Check(k?.GetValue("egressProxyUrl") as string == "http://127.0.0.1:7890",
+                    "RestoreAt lost pre-existing user egressProxyUrl");
+
+            // 3. External modification refusal (neither Apply nor Restore overwrites external change)
+            Check(DesktopProxyPolicy.ApplyAt(34570, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy).Applied,
+                "ApplyAt before external mod failed");
+            using (var k = Registry.CurrentUser.CreateSubKey(userPolicy, writable: true))
+                k.SetValue("egressProxyUrl", "http://127.0.0.1:9999", RegistryValueKind.String);
+            var extInspect = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(extInspect is { Active: false, ExternalConflict: true }, "external mod not detected");
+            Check(DesktopProxyPolicy.ApplyAt(34571, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy) is { Applied: false, Conflict: true },
+                "ApplyAt overwrote externally modified value");
+            Check(DesktopProxyPolicy.RestoreAt(Registry.CurrentUser, userPolicy, ownership) is { Restored: false, Conflict: true },
+                "RestoreAt overwrote externally modified value");
+            using (var k = Registry.CurrentUser.OpenSubKey(userPolicy, writable: false))
+                Check(k?.GetValue("egressProxyUrl") as string == "http://127.0.0.1:9999",
+                    "external value modified during conflict refusal");
+            Registry.CurrentUser.DeleteSubKeyTree(ownership, throwOnMissingSubKey: false);
+
+            // 4. PAC conflict refusal
+            using (var k = Registry.CurrentUser.CreateSubKey(userPolicy, writable: true))
+                k.SetValue("egressProxyPacUrl", "http://127.0.0.1:8080/proxy.pac", RegistryValueKind.String);
+            Check(DesktopProxyPolicy.ApplyAt(34572, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy) is { Applied: false, Conflict: true },
+                "PAC conflict was not refused");
+            Check(DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy).ExternalConflict,
+                "PAC conflict not reported in InspectAt");
+            using (var k = Registry.CurrentUser.OpenSubKey(userPolicy, writable: true))
+                k?.DeleteValue("egressProxyPacUrl", throwOnMissingValue: false);
+
+            // 5. HKLM machine-policy conflict refusal
+            using (var mk = Registry.CurrentUser.CreateSubKey(fakeMachinePolicy, writable: true))
+                mk.SetValue("egressProxyUrl", "http://corp.example:8080", RegistryValueKind.String);
+            Check(DesktopProxyPolicy.ApplyAt(34573, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy) is { Applied: false, Conflict: true },
+                "HKLM machine policy conflict was not refused");
+            var hklmInspect = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
+            Check(hklmInspect is { Active: false, MachineManaged: true, ExternalConflict: true },
+                "HKLM policy not reported in InspectAt");
+        }
+        finally
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(testRoot, throwOnMissingSubKey: false); } catch { }
+        }
+    }
+
+    private static void TestDesktopCleanup()
+    {
+        var temp = Directory.CreateTempSubdirectory("ccrp-cleanup-tests-");
+        string logsJunction = "";
+        try
+        {
+            string fakeLocal = Path.Combine(temp.FullName, "Local");
+            string fakeRoaming = Path.Combine(temp.FullName, "Roaming");
+            string root = Path.Combine(fakeLocal, "Claude-Data", "claude_pzs8sxrjxfjjc");
+            Directory.CreateDirectory(root);
+            Directory.CreateDirectory(fakeRoaming);
+
+            // Create targets
+            File.WriteAllText(Path.Combine(root, "ant-did"), "device-id-token", new UTF8Encoding(false));
+            File.WriteAllBytes(Path.Combine(root, "Cookies"), new byte[128]);
+            File.WriteAllBytes(Path.Combine(root, "Cookies-wal"), new byte[64]);
+            Directory.CreateDirectory(Path.Combine(root, "sentry"));
+            File.WriteAllText(Path.Combine(root, "sentry", "scope.json"), "{\"id\":1}", new UTF8Encoding(false));
+            Directory.CreateDirectory(Path.Combine(root, "Network"));
+            File.WriteAllBytes(Path.Combine(root, "Network", "Cookies"), new byte[32]);
+
+            // config.json with all 5 login keys + preserved user preference
+            string configJson = """
+            {
+              "theme": "dark",
+              "windowSizeWasSignedIn": true,
+              "planUsageLastTrayOpenAt": 1700000000,
+              "lastKnownAccountUuid": "00000000-0000-0000-0000-000000000001",
+              "oauth:tokenCache": "redacted-1",
+              "oauth:tokenCacheV2": "redacted-2"
+            }
+            """;
+            File.WriteAllText(Path.Combine(root, "config.json"), configJson, new UTF8Encoding(false));
+
+            // Create preserved files & protected directories
+            string[] preservedNames = ["claude_desktop_config.json", "git-worktrees.json", "Local State", "Preferences"];
+            var hashesBefore = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in preservedNames)
+            {
+                string p = Path.Combine(root, name);
+                File.WriteAllText(p, $"{{\"preserved\":\"{name}\"}}", new UTF8Encoding(false));
+                hashesBefore[name] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p)));
+            }
+            string sessionsFile = Path.Combine(root, "claude-code-sessions", "session1.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(sessionsFile)!);
+            File.WriteAllText(sessionsFile, "{\"chat\":\"keep\"}", new UTF8Encoding(false));
+
+            // 1. Read-only Inspect
+            var inspected = DesktopCleanup.Inspect(localAppData: fakeLocal, roamingAppData: fakeRoaming);
+            Check(!inspected.Applied && inspected.Root.Equals(root, StringComparison.OrdinalIgnoreCase) &&
+                inspected.TargetCount >= 5 && inspected.StrippedConfigKeys.Length == 5 &&
+                inspected.PreservedFiles.Length == 4 &&
+                File.Exists(Path.Combine(root, "ant-did")),
+                "DesktopCleanup.Inspect failed or modified files");
+
+            // 2. Running-Claude refusal
+            var runningRefused = DesktopCleanup.Apply(root, isClaudeRunning: () => true, localAppData: fakeLocal, roamingAppData: fakeRoaming);
+            Check(!runningRefused.Applied && runningRefused.Summary.Contains("正在运行") &&
+                File.Exists(Path.Combine(root, "ant-did")) && File.Exists(Path.Combine(root, "Cookies")),
+                "DesktopCleanup.Apply did not refuse while Claude running");
+
+            // 3. Symlink/junction refusal (zero deletions)
+            string outsideDir = Path.Combine(temp.FullName, "outside-victim");
+            Directory.CreateDirectory(outsideDir);
+            string victimFile = Path.Combine(outsideDir, "precious.txt");
+            File.WriteAllText(victimFile, "do-not-delete", new UTF8Encoding(false));
+            logsJunction = Path.Combine(root, "logs");
+            Check(TryCreateJunction(logsJunction, outsideDir), "failed to create cleanup test junction");
+            var junctionRefused = DesktopCleanup.Apply(root, isClaudeRunning: () => false, localAppData: fakeLocal, roamingAppData: fakeRoaming);
+            Check(!junctionRefused.Applied && File.Exists(victimFile) && File.Exists(Path.Combine(root, "ant-did")),
+                "DesktopCleanup.Apply did not refuse NTFS junction or deleted files");
+            Directory.Delete(logsJunction, recursive: false);
+            logsJunction = "";
+
+            // 4. Untrusted root refusal
+            var untrusted = DesktopCleanup.Apply(outsideDir, isClaudeRunning: () => false, localAppData: fakeLocal, roamingAppData: fakeRoaming);
+            Check(!untrusted.Applied && File.Exists(victimFile), "DesktopCleanup.Apply accepted untrusted root");
+
+            // 5. Real Apply + SHA-256 preserved integrity
+            var applied = DesktopCleanup.Apply(root, isClaudeRunning: () => false, localAppData: fakeLocal, roamingAppData: fakeRoaming);
+            Check(applied.Applied && applied.TargetCount >= 5 && applied.BytesReclaimed > 0 &&
+                applied.StrippedConfigKeys.Length == 5 && applied.PreservedFiles.Length == 4,
+                "DesktopCleanup.Apply failed: " + applied.Summary);
+            Check(!File.Exists(Path.Combine(root, "ant-did")) &&
+                !File.Exists(Path.Combine(root, "Cookies")) &&
+                !File.Exists(Path.Combine(root, "Cookies-wal")) &&
+                !Directory.Exists(Path.Combine(root, "sentry")) &&
+                !Directory.Exists(Path.Combine(root, "Network")),
+                "target artifacts remained after DesktopCleanup.Apply");
+            var cfgAfter = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "config.json"), Encoding.UTF8))!.AsObject();
+            Check(cfgAfter["theme"]?.ToString() == "dark" &&
+                cfgAfter["windowSizeWasSignedIn"] is null &&
+                cfgAfter["planUsageLastTrayOpenAt"] is null &&
+                cfgAfter["lastKnownAccountUuid"] is null &&
+                cfgAfter["oauth:tokenCache"] is null &&
+                cfgAfter["oauth:tokenCacheV2"] is null,
+                "config.json login keys not stripped or theme lost");
+            foreach (var name in preservedNames)
+            {
+                string afterHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(root, name))));
+                Check(afterHash == hashesBefore[name], $"preserved file SHA-256 changed: {name}");
+            }
+            Check(File.Exists(sessionsFile), "claude-code-sessions directory was removed");
+        }
+        finally
+        {
+            try { if (logsJunction.Length > 0 && Directory.Exists(logsJunction)) Directory.Delete(logsJunction, false); } catch { }
+            try { temp.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static void TestTunnelTraceParsing()
+    {
+        Check(Tunnel.TryParseCloudflareTrace("fl=123f\nh=claude.ai\nip=104.16.132.229\nloc=US\n", out var ip1, out var c1) &&
+            IPAddress.Parse("104.16.132.229").Equals(ip1) && c1 == "US", "valid Cloudflare trace parse failed");
+        Check(Tunnel.TryParseCloudflareTrace("ip=1.1.1.1\nloc=XX\n", out var ip2, out var c2) &&
+            IPAddress.Parse("1.1.1.1").Equals(ip2) && c2 == "", "XX loc must yield empty country");
+        Check(Tunnel.TryParseCloudflareTrace("ip=1.1.1.1\nloc=T1\n", out var ip3, out var c3) &&
+            IPAddress.Parse("1.1.1.1").Equals(ip3) && c3 == "", "T1 loc must yield empty country");
+        Check(!Tunnel.TryParseCloudflareTrace("ip=192.168.1.1\nloc=US\n", out _, out _), "private IP accepted in trace");
+        Check(!Tunnel.TryParseCloudflareTrace("", out _, out _), "empty trace accepted");
     }
 
     private static byte[] BuildStunResponse(byte[] txId, ushort attrType, IPAddress ip, bool xor)

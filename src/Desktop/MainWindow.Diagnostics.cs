@@ -148,9 +148,12 @@ public partial class MainWindow
             "启动受保护的 Claude Code\r\n.\\ccrp.exe claude\r\n\r\n" +
             "启动安全登录浏览器（默认 https://claude.ai/）\r\n.\\ccrp.exe --browser\r\n\r\n" +
             "安全清理残留 Claude 孤儿进程\r\n.\\ccrp.exe --clean-orphans\r\n\r\n" +
+            "只读盘点与安全清理 Claude Desktop 登录痕迹（保留 MCP 与工作文件）\r\n.\\ccrp.exe --cleanup-inspect\r\n.\\ccrp.exe --cleanup-apply --root <目录路径>\r\n\r\n" +
+            "只读审计防封环境（环境变量污染、Cowork VM、官方策略、IDE、WSL2）\r\n.\\ccrp.exe --env-audit\r\n\r\n" +
+            "生成 12 个 Claude 生态与风控验证域名的代理分流规则\r\n.\\ccrp.exe --rules clash\r\n.\\ccrp.exe --rules singbox\r\n.\\ccrp.exe --rules v2rayn\r\n\r\n" +
             "查询当前通道地址\r\n.\\ccrp.exe --proxy-env\r\n\r\n" +
             "查看已发现的 Claude Code 与签名\r\n.\\ccrp.exe --claude-code\r\n\r\n" +
-            "安装 / 卸载 PowerShell 包装函数与 Claude Code Hook 门禁\r\n.\\ccrp.exe --install-shell\r\n.\\ccrp.exe --install-hook\r\n\r\n" +
+            "安装 / 卸载 PowerShell 包装函数、双重 Hook 门禁与 IDE 防漏环境\r\n.\\ccrp.exe --install-shell\r\n.\\ccrp.exe --install-hook\r\n.\\ccrp.exe --install-ide-env\r\n.\\ccrp.exe --uninstall-ide-env\r\n\r\n" +
             "只读检测 WSL2 代理状态\r\n.\\ccrp.exe --wsl-check\r\n\r\n" +
             "本机快检\r\n.\\ccrp.exe --check local\r\n\r\n" +
             "联网深检\r\n.\\ccrp.exe --check deep --allow-network\r\n\r\n" +

@@ -9,7 +9,8 @@ namespace RouteProtect.Core;
 internal static class LocalChecks
 {
     internal static Finding Conflicts(Settings options, int? port, string? exceptions, string? noProxy,
-        Func<string,string?> variable, bool proxyEnabled, string? server, string? pac, Func<int, bool>? sameCore = null)
+        Func<string,string?> variable, bool proxyEnabled, string? server, string? pac, Func<int, bool>? sameCore = null,
+        EnvPollutionReport? envPollution = null)
     {
         List<string> problems = [];
         bool noSysProxyRequired = options.Client == "VpnInterface" ||
@@ -35,11 +36,16 @@ internal static class LocalChecks
             {
                 string domain = part.ToLowerInvariant().Split(':')[0].Trim().TrimStart('*','.');
                 return domain == "" && part.Contains('*') || domain.Length != 0 &&
-                    new[]{"claude.ai", "api.anthropic.com", "anthropic.com", "claude.com", "claudeusercontent.com"}
+                    ExitPolicy.EcosystemDomains
                     .Any(host => host == domain || host.EndsWith("." + domain) || domain.EndsWith("." + host));
             });
-        if (Bypasses(exceptions)) problems.Add("系统代理例外可能包含聊天域名。");
-        if (Bypasses(noProxy)) problems.Add("NO_PROXY 可能包含聊天域名。");
+        if (Bypasses(exceptions)) problems.Add("系统代理例外可能包含聊天域名或生态风控域名。");
+        if (Bypasses(noProxy)) problems.Add("NO_PROXY 可能包含聊天域名或生态风控域名。");
+        if (envPollution is { HasWarnings: true })
+        {
+            foreach (var warning in envPollution.Findings)
+                if (!problems.Contains(warning)) problems.Add(warning);
+        }
         return problems.Count > 0 ? new("09","提醒",string.Join("",problems),"系统代理与环境变量")
             : options.Client == "VpnInterface" ? new("09","通过","VPN 虚拟网卡模式不依赖系统代理，未发现聊天域名例外或代理变量冲突。","系统代理与环境变量")
             : port is null or <= 0 ? new("09","未知","未识别代理端口，只核对了本机例外列表。","环境变量")
@@ -58,10 +64,11 @@ internal static class LocalChecks
             _ => 0
         };
         Func<int, bool>? sameCore = owner > 0 ? p => LocalPorts.Owner(p) == owner : null;
+        var envPollution = CliIntegration.AuditClaudeEnvPollution();
         return Conflicts(settings, snapshot is { Port: > 0 } ? snapshot.Port : null, key?.GetValue("ProxyOverride") as string,
             Environment.GetEnvironmentVariable("NO_PROXY"), Environment.GetEnvironmentVariable,
             key?.GetValue("ProxyEnable") is 1, key?.GetValue("ProxyServer") as string, key?.GetValue("AutoConfigURL") as string,
-            sameCore);
+            sameCore, envPollution);
     }
 
     internal static Finding Routes(Settings settings, ProxySnapshot? snapshot, ChannelView view)
@@ -152,7 +159,7 @@ internal static class LocalChecks
     {
         var results = new List<Finding>();
         string path = ClaudePackage.Current() ?? "";
-        IReadOnlyList<ClaudeCodeBinary> codeBinaries = ids.Any(id => id is "02" or "03" or "05" or "06" or "07" or "08")
+        IReadOnlyList<ClaudeCodeBinary> codeBinaries = ids.Any(id => id is "02" or "03" or "05" or "06" or "07" or "08" or "26")
             ? ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths))
             : [];
         string[] allowedCode = settings.ProtectClaudeCode
@@ -234,11 +241,19 @@ internal static class LocalChecks
                         break;
                     case "26":
                         var hygiene = ProcessHygiene.AuditDesktop(path, view.Port);
+                        var childAlerts = ProcessHygiene.AuditChildNetwork(path, codeBinaries.Select(b => b.Path));
+                        var cowork = ProcessHygiene.InspectCoworkVm(settings.Tun);
+                        var policy = DesktopProxyPolicy.Inspect();
                         var wsl = CliIntegration.InspectWsl2(settings.Tun);
-                        string hLevel = hygiene.AnyRunning && !hygiene.AllProtected ? "异常"
-                            : hygiene.OrphanCount > 0 || wsl.ProxyWarning ? "提醒"
-                            : "通过";
-                        finding = new(id, hLevel, $"{hygiene.Summary} {wsl.Detail}", "进程启动参数与 WSL2 配置");
+                        bool hasError = (hygiene.AnyRunning && !hygiene.AllProtected) || childAlerts.Length > 0;
+                        bool hasWarn = hygiene.OrphanCount > 0 || cowork.RiskWarning || policy.ExternalConflict || wsl.ProxyWarning;
+                        string hLevel = hasError ? "异常" : hasWarn ? "提醒" : "通过";
+                        string childSummary = childAlerts.Length == 0
+                            ? "未发现 Claude 子进程或 MCP 工具直连外部 TCP。"
+                            : $"检测到 {childAlerts.Length} 条 Claude 子进程/MCP 工具外网 TCP 连接（示例：{childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}）。";
+                        finding = new(id, hLevel,
+                            $"{hygiene.Summary} {childSummary} {cowork.Summary} {policy.Detail} {wsl.Detail}",
+                            "进程参数、子进程连接、Cowork VM、注册表策略与 WSL2");
                         break;
                     default: throw new ArgumentException();
                 }

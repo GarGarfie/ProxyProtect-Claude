@@ -19,6 +19,11 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public bool BootGuardActive { get; init; }
     public bool EventsSubscribed { get; init; }
     public string AsnTier { get; init; } = "";
+    public string IpStabilityAlert { get; init; } = "";
+    public int ChildLeakCount { get; init; }
+    public bool CoworkVmWarning { get; init; }
+    public bool DesktopPolicyActive { get; init; }
+    public string MitmWarning { get; init; } = "";
     internal string NodeKey { get; init; } = "";
     internal string RouteKey { get; init; } = "";
 }
@@ -26,7 +31,9 @@ public sealed record LogEntry(DateTime Time, string Status, string Reason);
 public sealed record ExitReleaseResult(bool Ok, bool ServiceUnavailable, string Message);
 public sealed record ConnectionRow(string Subject, string Family, string Local, string Remote, string TcpState, string Verdict, bool Unsafe);
 public sealed record LiveStatusSnapshot(bool Available, string Summary, string IPv6Summary, int WorkerPid, int LocalPort, string UpstreamEndpoint, IReadOnlyList<ConnectionRow> Rows,
-    long TotalDrops = 0, IReadOnlyList<WfpDropEvent>? RecentDrops = null, bool EventsSubscribed = false, bool BootGuardActive = false, int OrphanCount = 0, string HygieneSummary = "");
+    long TotalDrops = 0, IReadOnlyList<WfpDropEvent>? RecentDrops = null, bool EventsSubscribed = false, bool BootGuardActive = false, int OrphanCount = 0, string HygieneSummary = "",
+    ChildConnectionAlert[]? ChildAlerts = null, bool CoworkVmRunning = false, string CoworkVmDetail = "",
+    bool DesktopPolicyActive = false, string DesktopPolicyDetail = "", string EnvPollutionSummary = "", string IpStabilitySummary = "");
 public sealed record Settings
 {
     public string Client { get; init; } = "v2rayN";
@@ -50,6 +57,7 @@ public sealed record Settings
     public bool AutoBlockUnsafeExit { get; init; } = false;
     public string AllowedCountries { get; init; } = "";
     public string LockedExitIp { get; init; } = "";
+    public bool SyncDesktopProxyPolicy { get; init; } = false;
 }
 
 public sealed class ProxySnapshot

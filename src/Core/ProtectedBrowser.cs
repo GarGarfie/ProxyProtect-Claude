@@ -19,6 +19,7 @@ public static class ProtectedBrowser
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetHandleInformation(nint hObject, uint dwMask, uint dwFlags);
+
     private static readonly string[] TrustedDomains =
     [
         "claude.ai",
@@ -34,6 +35,8 @@ public static class ProtectedBrowser
         "NO_PROXY",
         "FTP_PROXY"
     };
+
+    private static readonly string[] SupportedBrowserNames = ["msedge", "chrome"];
 
     public static string? FindBrowser()
     {
@@ -76,6 +79,8 @@ public static class ProtectedBrowser
             $"--proxy-server=http://127.0.0.1:{tunnelPort}",
             "--disable-quic",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-extensions",
+            "--disable-background-mode",
             "--no-first-run",
             "--no-default-browser-check",
             "--new-window",
@@ -83,7 +88,47 @@ public static class ProtectedBrowser
         ];
     }
 
-    public static (bool Ok, string Message) Launch(int tunnelPort, string url = "https://claude.ai/")
+    public static IReadOnlyList<OrphanProcess> FindStaleProfileProcesses(string profileDir, int expectedPort)
+    {
+        if (expectedPort is < 30000 or > 46000) return [];
+        if (!TryValidateProfileDir(profileDir, out string normalizedProfile)) return [];
+
+        var snapshots = new List<ProcessHygiene.ProcessSnapshot>();
+        foreach (var name in SupportedBrowserNames)
+        {
+            Process[] procs;
+            try { procs = Process.GetProcessesByName(name); }
+            catch { continue; }
+            try
+            {
+                foreach (var p in procs)
+                {
+                    try
+                    {
+                        int pid = p.Id;
+                        string? image = LocalPorts.ProcessImagePath(pid);
+                        DateTime? start = ProxyAdapter.ProcessStartTimeUtc(pid);
+                        if (string.IsNullOrEmpty(image) || !start.HasValue || !IsSupportedBrowserImage(image))
+                            continue;
+                        string? cmd = ProcessHygiene.QueryCommandLine(pid);
+                        if (!MatchesIsolatedProfile(cmd, normalizedProfile))
+                            continue;
+                        int? parentPid = ProcessHygiene.QueryParentPid(pid);
+                        snapshots.Add(new ProcessHygiene.ProcessSnapshot(pid, parentPid, image, cmd, start.Value));
+                    }
+                    catch { }
+                }
+            }
+            finally
+            {
+                foreach (var p in procs) p.Dispose();
+            }
+        }
+
+        return SelectStaleProfileProcesses(snapshots, normalizedProfile, expectedPort);
+    }
+
+    public static (bool Ok, string Message) Launch(int tunnelPort, string url = "https://claude.ai/", bool restartStaleProfile = true)
     {
         if (tunnelPort is < 30000 or > 46000)
             return (false, "专用通道未就绪或端口无效（需位于 30000-46000），已拒绝启动受保护浏览器。");
@@ -109,6 +154,14 @@ public static class ProtectedBrowser
             if (!NoExistingReparsePoints(normalizedProfile))
                 return (false, "隔离浏览器配置目录包含不受信任的链接，已中止启动。");
 
+            int replacedCount = 0;
+            if (restartStaleProfile)
+            {
+                var stale = FindStaleProfileProcesses(normalizedProfile, tunnelPort);
+                if (stale.Count > 0)
+                    replacedCount = TerminateStaleProfileProcesses(stale, normalizedProfile);
+            }
+
             var psi = CreateStartInfo(browserPath, normalizedProfile, tunnelPort, safeUrl);
             if (!StartDetached(psi))
                 return (false, "启动受保护浏览器失败。");
@@ -116,12 +169,175 @@ public static class ProtectedBrowser
             string browserName = Path.GetFileName(browserPath).Equals("msedge.exe", StringComparison.OrdinalIgnoreCase)
                 ? "Microsoft Edge"
                 : "Google Chrome";
-            return (true, $"已使用独立隔离配置通过专用通道（127.0.0.1:{tunnelPort}）启动 {browserName}（已禁用 QUIC 与非代理 UDP/WebRTC）。");
+            string prefix = replacedCount > 0
+                ? $"已替换 {replacedCount} 个旧参数隔离浏览器进程，并"
+                : "已";
+            return (true, $"{prefix}使用独立隔离配置通过专用通道（127.0.0.1:{tunnelPort}）启动 {browserName}（已禁用 QUIC、扩展、后台模式与非代理 UDP/WebRTC）。");
         }
         catch
         {
             return (false, "启动受保护浏览器失败，请检查本机权限与安全软件设置。");
         }
+    }
+
+    internal static IReadOnlyList<OrphanProcess> SelectStaleProfileProcesses(
+        IReadOnlyList<ProcessHygiene.ProcessSnapshot> processes,
+        string normalizedProfileDir,
+        int expectedPort)
+    {
+        if (processes.Count == 0 || expectedPort is < 30000 or > 46000) return [];
+        string expectedProfile = NormalizeDirForCompare(normalizedProfileDir);
+        if (expectedProfile.Length == 0) return [];
+
+        var isolated = new List<ProcessHygiene.ProcessSnapshot>();
+        foreach (var proc in processes)
+        {
+            if (proc.Pid <= 4) continue;
+            if (!IsSupportedBrowserImage(proc.Path)) continue;
+            if (!MatchesIsolatedProfile(proc.CommandLine, expectedProfile)) continue;
+            isolated.Add(proc);
+        }
+        if (isolated.Count == 0) return [];
+
+        bool hasHealthyMain = false;
+        bool hasStaleMain = false;
+        foreach (var proc in isolated)
+        {
+            if (ProcessHygiene.IsChildElectronProcess(proc.CommandLine)) continue;
+            if (HasRequiredIsolatedFlags(proc.CommandLine, expectedPort))
+                hasHealthyMain = true;
+            else
+                hasStaleMain = true;
+        }
+
+        // Only replace when a stale main browser process exists on our isolated profile,
+        // or when orphaned child processes linger with no healthy main process.
+        if (!hasStaleMain && hasHealthyMain)
+            return [];
+
+        // Order children-first so Chromium releases locks cleanly.
+        return isolated
+            .OrderByDescending(p => ProcessHygiene.IsChildElectronProcess(p.CommandLine))
+            .ThenByDescending(p => p.StartTimeUtc)
+            .ThenByDescending(p => p.Pid)
+            .Select(p => new OrphanProcess(p.Pid, Path.GetFileName(p.Path), p.Path, p.StartTimeUtc))
+            .ToArray();
+    }
+
+    internal static bool IsStaleIsolatedProfileCommandLine(string? commandLine, string profileDir, int expectedPort)
+    {
+        if (expectedPort is < 30000 or > 46000) return false;
+        if (!TryValidateProfileDir(profileDir, out string normalizedProfile)) return false;
+        if (!MatchesIsolatedProfile(commandLine, normalizedProfile)) return false;
+        return !HasRequiredIsolatedFlags(commandLine, expectedPort);
+    }
+
+    internal static bool MatchesIsolatedProfile(string? commandLine, string normalizedProfileDir)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine) || string.IsNullOrWhiteSpace(normalizedProfileDir))
+            return false;
+        string expected = NormalizeDirForCompare(normalizedProfileDir);
+        if (expected.Length == 0) return false;
+
+        var tokens = ProcessHygiene.TokenizeCommandLine(commandLine);
+        for (int i = 0; i < tokens.Count; ++i)
+        {
+            string tok = tokens[i];
+            string? value = null;
+            if (tok.StartsWith("--user-data-dir=", StringComparison.OrdinalIgnoreCase))
+                value = tok["--user-data-dir=".Length..];
+            else if (tok.Equals("--user-data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
+                value = tokens[i + 1];
+
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            string actual = NormalizeDirForCompare(value);
+            if (actual.Length > 0 && actual.Equals(expected, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasRequiredIsolatedFlags(string? commandLine, int expectedPort)
+    {
+        if (string.IsNullOrWhiteSpace(commandLine)) return false;
+        var tokens = ProcessHygiene.TokenizeCommandLine(commandLine);
+        string expectedProxy = $"http://127.0.0.1:{expectedPort}";
+        bool hasProxy = false;
+        bool hasDisableQuic = false;
+
+        for (int i = 0; i < tokens.Count; ++i)
+        {
+            string tok = tokens[i];
+            if (tok.Equals("--disable-quic", StringComparison.OrdinalIgnoreCase))
+            {
+                hasDisableQuic = true;
+                continue;
+            }
+            if (tok.StartsWith("--proxy-server=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (tok["--proxy-server=".Length..].Trim().Equals(expectedProxy, StringComparison.OrdinalIgnoreCase))
+                    hasProxy = true;
+                continue;
+            }
+            if (tok.Equals("--proxy-server", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
+            {
+                if (tokens[i + 1].Trim().Equals(expectedProxy, StringComparison.OrdinalIgnoreCase))
+                    hasProxy = true;
+            }
+        }
+        return hasProxy && hasDisableQuic;
+    }
+
+    private static int TerminateStaleProfileProcesses(IReadOnlyList<OrphanProcess> stale, string normalizedProfile)
+    {
+        int terminated = 0;
+        int selfPid = Environment.ProcessId;
+        foreach (var procInfo in stale)
+        {
+            if (procInfo.Pid <= 4 || procInfo.Pid == selfPid) continue;
+            try
+            {
+                // Quadruple-verify (PID + StartTimeUtc + Browser Image + Isolated ProfileDir) before Kill.
+                string? livePath = LocalPorts.ProcessImagePath(procInfo.Pid);
+                DateTime? liveStart = ProxyAdapter.ProcessStartTimeUtc(procInfo.Pid);
+                if (livePath is null || liveStart is null) continue;
+                if (!livePath.Equals(procInfo.Path, StringComparison.OrdinalIgnoreCase) ||
+                    !IsSupportedBrowserImage(livePath) ||
+                    liveStart.Value != procInfo.StartTimeUtc)
+                    continue;
+
+                string? liveCmd = ProcessHygiene.QueryCommandLine(procInfo.Pid);
+                if (!MatchesIsolatedProfile(liveCmd, normalizedProfile))
+                    continue;
+
+                using var proc = Process.GetProcessById(procInfo.Pid);
+                if (proc.HasExited) continue;
+                proc.Kill(entireProcessTree: false);
+                proc.WaitForExit(1500);
+                terminated++;
+            }
+            catch { }
+        }
+        return terminated;
+    }
+
+    private static bool IsSupportedBrowserImage(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string file = Path.GetFileName(path);
+        return file.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase) ||
+               file.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeDirForCompare(string raw)
+    {
+        try
+        {
+            string trimmed = raw.Trim().Trim('"');
+            if (trimmed.Length < 4 || !Path.IsPathFullyQualified(trimmed)) return "";
+            return Path.GetFullPath(trimmed).TrimEnd('\\', '/');
+        }
+        catch { return ""; }
     }
 
     // Temporarily clear HANDLE_FLAG_INHERIT on our own stdio handles during Process.Start

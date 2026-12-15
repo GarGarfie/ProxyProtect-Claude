@@ -27,11 +27,20 @@ if (args is ["--help"] or ["-h"])
     Console.WriteLine("ccrp.exe --clean-orphans     安全清理残留的 Claude Desktop 孤儿辅助进程");
     Console.WriteLine("ccrp.exe --install-shell     在 PowerShell $PROFILE 中安装 claude 保护包装函数");
     Console.WriteLine("ccrp.exe --uninstall-shell   从 PowerShell $PROFILE 移除 claude 保护包装函数");
-    Console.WriteLine("ccrp.exe --install-hook      在 ~/.claude/settings.json 安装 UserPromptSubmit 门控 Hook");
+    Console.WriteLine("ccrp.exe --install-hook      在 ~/.claude/settings.json 安装 SessionStart 与 UserPromptSubmit 门控 Hook");
     Console.WriteLine("ccrp.exe --uninstall-hook    从 ~/.claude/settings.json 移除 CC-RouteProtect Hook");
+    Console.WriteLine("ccrp.exe --install-ide-env [--port <30000-46000>]");
+    Console.WriteLine("                             向 ~/.claude/settings.json 同步 IDE 代理与防泄露环境变量（缺省沿用固定端口）");
+    Console.WriteLine("ccrp.exe --uninstall-ide-env 从 ~/.claude/settings.json 移除 IDE 防泄露环境变量");
+    Console.WriteLine("ccrp.exe --cleanup-inspect   只读扫描 Claude Desktop 登录与缓存残留（不删除任何文件）");
+    Console.WriteLine("ccrp.exe --cleanup-apply --root <目录路径>");
+    Console.WriteLine("                             安全清理指定 Claude Desktop 目录登录残留（要求已退出 Claude Desktop）");
+    Console.WriteLine("ccrp.exe --env-audit         只读审计环境变量污染、Cowork VM、Desktop 策略、IDE 环境变量与 WSL2");
+    Console.WriteLine("ccrp.exe --rules <clash|singbox|v2rayn>");
+    Console.WriteLine("                             生成 12 个 Claude 生态与风控验证域名的代理分流规则片段");
     Console.WriteLine("ccrp.exe --wsl-check         只读检测 WSL2 镜像网络与代理配置状态");
     Console.WriteLine("local 仅访问本机。tunnel、deep 与单项联网检查须加 --allow-network，并在同目录桌面端建立专用通道。");
-    Console.WriteLine("deep 会联系 claude.ai、api.country.is、status.claude.com、STUN 并向 proxycheck.io 提交代理出口 IP。");
+    Console.WriteLine("deep 会联系 claude.ai、api.country.is、status.claude.com、STUN、IPv6 探测站并向 proxycheck.io 提交代理出口 IP。");
     foreach (var row in CheckCatalog.Empty) Console.WriteLine($"{row.Id}  {row.Name}  {row.Source}");
     return 0;
 }
@@ -99,6 +108,90 @@ if (args is ["--uninstall-hook"])
     if (ok) Console.WriteLine(message);
     else Console.Error.WriteLine(message);
     return ok ? 0 : 1;
+}
+if (args is ["--install-ide-env"] or ["--install-ide-env", "--port", _])
+{
+    int port;
+    if (args.Length == 3)
+    {
+        if (!int.TryParse(args[2], out port) || port is < 30000 or > 46000)
+        {
+            Console.Error.WriteLine("端口无效：请指定 30000 到 46000 之间的端口号。");
+            return 2;
+        }
+    }
+    else
+    {
+        port = DiagnosticPipe.SavedSettings().FixedPort;
+        if (port is < 30000 or > 46000)
+        {
+            Console.Error.WriteLine("未配置固定专用代理端口。请先在设置中配置固定端口，或使用 --install-ide-env --port <30000-46000>。");
+            return 2;
+        }
+    }
+    var (ok, message) = CliIntegration.InstallClaudeIdeEnv(port);
+    if (ok) Console.WriteLine(message);
+    else Console.Error.WriteLine(message);
+    return ok ? 0 : 1;
+}
+if (args is ["--uninstall-ide-env"])
+{
+    var (ok, message) = CliIntegration.UninstallClaudeIdeEnv();
+    if (ok) Console.WriteLine(message);
+    else Console.Error.WriteLine(message);
+    return ok ? 0 : 1;
+}
+if (args is ["--cleanup-inspect"])
+{
+    var report = DesktopCleanup.Inspect();
+    Console.WriteLine(report.Summary);
+    if (!string.IsNullOrEmpty(report.Root))
+        Console.WriteLine($"目录: {report.Root}");
+    if (report.DiscoveredRoots.Length > 1)
+        Console.WriteLine($"全部发现目录: {string.Join("; ", report.DiscoveredRoots)}");
+    if (report.Targets.Length > 0)
+        Console.WriteLine($"待清理项 ({report.TargetCount}): {string.Join(", ", report.Targets)}");
+    if (report.StrippedConfigKeys.Length > 0)
+        Console.WriteLine($"待清理 config.json 登录键: {string.Join(", ", report.StrippedConfigKeys)}");
+    if (report.PreservedFiles.Length > 0)
+        Console.WriteLine($"完整保留文件: {string.Join(", ", report.PreservedFiles)}");
+    return 0;
+}
+if (args is ["--cleanup-apply", "--root", _])
+{
+    var report = DesktopCleanup.Apply(args[2]);
+    if (report.Applied) Console.WriteLine(report.Summary);
+    else Console.Error.WriteLine(report.Summary);
+    return report.Applied ? 0 : 1;
+}
+if (args is ["--env-audit"])
+{
+    var saved = DiagnosticPipe.SavedSettings();
+    var env = CliIntegration.AuditClaudeEnvPollution(Environment.CurrentDirectory);
+    var cowork = ProcessHygiene.InspectCoworkVm(saved.Tun);
+    var policy = DesktopProxyPolicy.Inspect();
+    var integration = CliIntegration.GetStatus(saved.Tun);
+    Console.WriteLine($"[环境变量] {env.Summary}");
+    foreach (var item in env.Findings)
+        Console.WriteLine($"  - {item}");
+    Console.WriteLine($"[Cowork VM] {cowork.Summary}");
+    Console.WriteLine($"[Desktop 策略] {policy.Detail}");
+    Console.WriteLine($"[IDE 环境变量] {integration.IdeEnvDetail}");
+    Console.WriteLine($"[WSL2] {integration.WslDetail}");
+    return 0;
+}
+if (args is ["--rules", _])
+{
+    try
+    {
+        Console.WriteLine(CliIntegration.EcosystemProxyRulesSnippet(args[1]));
+        return 0;
+    }
+    catch (ArgumentException ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 2;
+    }
 }
 if (args is ["--wsl-check"])
 {
@@ -175,10 +268,10 @@ if (args.Length >= 1 && args[0] is "claude" or "run")
     psi.Environment["HTTPS_PROXY"] = proxy;
     psi.Environment["http_proxy"] = proxy;
     psi.Environment["https_proxy"] = proxy;
-    psi.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
-    psi.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
-    psi.Environment["DISABLE_TELEMETRY"] = "1";
-    psi.Environment["DISABLE_ERROR_REPORTING"] = "1";
+    psi.Environment["NO_PROXY"] = "";
+    psi.Environment["no_proxy"] = "";
+    foreach (var (key, val) in CliIntegration.AntiLeakEnvDefaults)
+        psi.Environment[key] = val;
     psi.Environment.Remove("ALL_PROXY");
     psi.Environment.Remove("all_proxy");
     Console.CancelKeyPress += (_, e) => e.Cancel = true;

@@ -35,6 +35,9 @@ internal interface ITunnel : IDisposable
     string Location => "";
     string LastAsn => "";
     string LastOrg => "";
+    string LastTlsIssuer => "";
+    string MitmWarning => "";
+    int LastClaudeStatusCode => 0;
     Task Start(JsonObject config, CancellationToken token);
     Task<bool> Probe(CancellationToken token);
     Task<(string Ip, string Country)> Lookup();
@@ -62,9 +65,23 @@ internal class SessionEnvironment
 internal sealed record ChannelView(int Pid, int Port, IPAddress? Address, int RemotePort, Tunnel? Tunnel,
     string UpstreamMode = "direct", string UpstreamProtocol = "tcp", string AdapterName = "", IPAddress[]? WorkerLocalIps = null);
 
-internal sealed class Session(IGuardChannel guard, SessionEnvironment environment) : IDisposable
+internal sealed class Session : IDisposable
 {
+    private readonly IGuardChannel guard;
+    private readonly SessionEnvironment environment;
+    private readonly Func<int, (bool Applied, bool Conflict, string Detail)> applyDesktopPolicy;
+    private readonly Action restoreDesktopPolicy;
+
     public Session() : this(new WindowsGuard(), new SessionEnvironment()) { }
+    internal Session(IGuardChannel guard, SessionEnvironment environment,
+        Func<int, (bool Applied, bool Conflict, string Detail)>? applyDesktopPolicy = null,
+        Action? restoreDesktopPolicy = null)
+    {
+        this.guard = guard;
+        this.environment = environment;
+        this.applyDesktopPolicy = applyDesktopPolicy ?? DesktopProxyPolicy.Apply;
+        this.restoreDesktopPolicy = restoreDesktopPolicy ?? (() => _ = DesktopProxyPolicy.Restore());
+    }
     private readonly Selection selection = new();
     private ITunnel? tunnel;
     private int port = PickPort();
@@ -88,6 +105,12 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     private long totalDrops, lastFetchedDrops = -1;
     private WfpDropEvent[] recentDrops = [];
     private string? policyLatchedRev, policyLatchedKey, policyLatchedReason;
+    private int networkChangedPending;
+    private string? networkChangedReason;
+    private DateTimeOffset? lastStepUtc;
+    private long lastStepUnbiasedMs;
+    private int desktopPolicyAttemptedPort;
+    private bool desktopPolicyApplied, desktopPolicyActive;
     private sealed class PolicyViolationError(string message) : Exception(message);
     internal ChannelView View() => enabled
         ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel,
@@ -140,9 +163,55 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         location = null;
     }
 
+    internal void NotifyNetworkChanged(string reason)
+    {
+        Volatile.Write(ref networkChangedReason, string.IsNullOrWhiteSpace(reason) ? "网络或电源状态变化" : reason);
+        Interlocked.Exchange(ref networkChangedPending, 1);
+        Volatile.Write(ref nextProbe, 0);
+    }
+
+    private void SyncDesktopPolicy(bool shouldApply)
+    {
+        if (shouldApply && enabled && port is >= 30000 and <= 46000)
+        {
+            if (desktopPolicyAttemptedPort == port) return;
+            desktopPolicyAttemptedPort = port;
+            try
+            {
+                var (applied, _, _) = applyDesktopPolicy(port);
+                if (applied)
+                {
+                    desktopPolicyApplied = true;
+                    desktopPolicyActive = true;
+                }
+                else
+                {
+                    desktopPolicyActive = false;
+                }
+            }
+            catch { desktopPolicyActive = false; }
+        }
+        else
+        {
+            desktopPolicyAttemptedPort = 0;
+            RestoreDesktopPolicyIfApplied();
+        }
+    }
+
+    private void RestoreDesktopPolicyIfApplied()
+    {
+        desktopPolicyAttemptedPort = 0;
+        if (!desktopPolicyApplied && !desktopPolicyActive) return;
+        desktopPolicyApplied = false;
+        desktopPolicyActive = false;
+        try { restoreDesktopPolicy(); }
+        catch { }
+    }
+
     private void Close()
     {
         enabled = false;
+        RestoreDesktopPolicyIfApplied();
         if (tunnel != null && tunnel.Pid != 0) previousPid = tunnel.Pid;
         tunnel?.Dispose();
         tunnel = null;
@@ -162,6 +231,7 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
 
     private async Task<bool> Deny(string[]? extraPaths = null, bool? bootGuard = null)
     {
+        RestoreDesktopPolicyIfApplied();
         try
         {
             baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths, BootGuard: bootGuard ?? lastBootGuard), CancellationToken.None);
@@ -209,11 +279,16 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         int invalidCode = baseline is { Ok: true } ? baseline.ClaudeCodeInvalid : discoveredCode.Count(b => !b.SignatureValid);
         string asn = tunnel?.LastAsn ?? "", org = tunnel?.LastOrg ?? "";
         string asnTier = Live && (asn.Length > 0 || org.Length > 0) ? ExitPolicy.ClassifyAsn(asn, org) : "";
+        string mitmWarning = Live ? (tunnel?.MitmWarning ?? "") : "";
+        string http403Alert = Live && tunnel?.LastClaudeStatusCode == 403
+            ? "警告：claude.ai 返回 HTTP 403，当前出口 IP 可能已被 Anthropic/Cloudflare 限制访问，建议尽快更换节点。"
+            : "";
         return new(state, reason, candidate?.Mode ?? "", candidate?.Node ?? "", display.Item1, display.Item2,
             DateTime.Now, state != GuardState.Unknown, Live, baseline?.Approved == true && state != GuardState.Unknown,
             environment.ClaudeRunning())
         {
             Connection = connection,
+            Alert = http403Alert,
             Location = Live ? loc : "",
             TunnelPort = Live ? port : 0,
             ClaudeCodeRunning = environment.ClaudeCodeRunning(lastExtraPaths),
@@ -223,6 +298,8 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             BootGuardActive = bootGuardActive,
             EventsSubscribed = eventsSubscribed,
             AsnTier = asnTier,
+            DesktopPolicyActive = Live && desktopPolicyActive,
+            MitmWarning = mitmWarning,
             NodeKey = candidate is null ? "" : EnvironmentStamp.Node(candidate),
             RouteKey = candidate?.Revision ?? ""
         };
@@ -284,7 +361,10 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     {
         if (location is { IsCompletedSuccessfully: true } && location.Result.Ip.Length > 0)
             lastExit = location.Result;
-        if (!settings.AutoBlockUnsafeExit || lastExit.Ip.Length == 0) return;
+        if (!settings.AutoBlockUnsafeExit) return;
+        if (tunnel?.LastClaudeStatusCode == 403)
+            throw new PolicyViolationError("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。");
+        if (lastExit.Ip.Length == 0) return;
         var verdict = ExitPolicy.Evaluate(lastExit.Ip, lastExit.Country,
             tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "",
             settings.AllowedCountries, settings.LockedExitIp, []);
@@ -356,6 +436,16 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             extraPaths = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
             lastExtraPaths = extraPaths;
             lastBootGuard = settings.BootGuard;
+            var nowUtc = DateTimeOffset.UtcNow;
+            long nowUnbiasedMs = NetworkEvents.UnbiasedTimestampMs();
+            if (lastStepUtc is { } prevUtc &&
+                NetworkEvents.DetectWallClockJump(prevUtc, nowUtc, lastStepUnbiasedMs, nowUnbiasedMs))
+            {
+                NotifyNetworkChanged("系统休眠或唤醒后时间跳变");
+            }
+            lastStepUtc = nowUtc;
+            lastStepUnbiasedMs = nowUnbiasedMs;
+            bool netChanged = Interlocked.Exchange(ref networkChangedPending, 0) == 1;
             if (!enabled && settings.FixedPort is >= 30000 and <= 46000 && port != settings.FixedPort)
                 port = settings.FixedPort;
             if (manual) return await Halt("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", true);
@@ -393,7 +483,7 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             currentPolicyKey = policyKey;
             if (policyLatchedReason is not null)
             {
-                if (selfTest || policyLatchedRev != rev || policyLatchedKey != policyKey)
+                if (selfTest || netChanged || policyLatchedRev != rev || policyLatchedKey != policyKey)
                 {
                     ClearPolicyLatch();
                 }
@@ -414,7 +504,7 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
 
             if (!enabled)
             {
-                if (!selfTest && Environment.TickCount64 < nextAttempt)
+                if (!selfTest && !netChanged && Environment.TickCount64 < nextAttempt)
                     return Status(GuardState.Blocked, "上次连接失败，稍后自动重试。", snap);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(8000);
@@ -491,6 +581,8 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                 await tunnel.Start(Tunnel.Configuration(snap, upstream, port, bind), ct);
                 repickPort = false;
                 if (!await tunnel.Probe(ct)) throw new AdapterError("专用通道未通过 HTTPS 连通性检测。");
+                if (settings.AutoBlockUnsafeExit && tunnel.LastClaudeStatusCode == 403)
+                    throw new PolicyViolationError("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。");
                 if (settings.AutoBlockUnsafeExit)
                 {
                     (string Ip, string Country) exit;
@@ -501,6 +593,8 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                     }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch { exit = ("", ""); }
+                    if (tunnel.LastClaudeStatusCode == 403)
+                        throw new PolicyViolationError("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。");
                     if (exit.Ip.Length == 0 || exit.Country.Length != 2)
                         throw new PolicyViolationError("出口风控已自动熔断：无法核对当前出口地区或 IP。");
                     lastExit = exit;
@@ -513,12 +607,22 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                 VerifyConnections(false, settings);
                 SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
                 enabled = true;
-                nextProbe = Environment.TickCount64 + 30000;
+                Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
+                SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
                 if (settings.QueryIp && !settings.AutoBlockUnsafeExit)
                     location = tunnel.Lookup();
             }
             else
             {
+                if (netChanged && (settings.AutoBlockUnsafeExit || upstreamMode is "loopback" or "interface"))
+                {
+                    ClearPolicyLatch();
+                    string changeReason = Volatile.Read(ref networkChangedReason) ?? "网络或电源状态变化";
+                    if (!await Deny(extraPaths, settings.BootGuard))
+                        return Unknown("网络变化后无法确认旧连接已阻断。");
+                    selection.Observe(rev);
+                    return Status(GuardState.Switching, $"{changeReason}，正在重新核验专用通道与出口。", snap);
+                }
                 bool upstreamValid = upstreamMode switch
                 {
                     "direct" => upstream is not null,
@@ -530,23 +634,34 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyConnections(false, settings);
                 CheckExitPolicy(settings);
-                if (probe?.IsCompleted == true)
-                {
-                    if (!await probe) throw new AdapterError("专用通道连通性检测失败。");
-                    probe = null;
-                }
-                bool needLookup = settings.QueryIp || settings.AutoBlockUnsafeExit;
-                if (probe is null && (selfTest || Environment.TickCount64 >= nextProbe))
+                if (netChanged)
                 {
                     probe = tunnel!.Probe(CancellationToken.None);
-                    nextProbe = Environment.TickCount64 + 30000;
-                    if (needLookup && location?.IsCompleted != false) location = tunnel.Lookup();
+                    Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
+                    if (settings.QueryIp) location = tunnel.Lookup();
                 }
-                else if (needLookup && location is null)
+                else
                 {
-                    location = tunnel!.Lookup();
+                    if (probe?.IsCompleted == true)
+                    {
+                        if (!await probe) throw new AdapterError("专用通道连通性检测失败。");
+                        probe = null;
+                        CheckExitPolicy(settings);
+                    }
+                    bool needLookup = settings.QueryIp || settings.AutoBlockUnsafeExit;
+                    if (probe is null && (selfTest || Environment.TickCount64 >= Volatile.Read(ref nextProbe)))
+                    {
+                        probe = tunnel!.Probe(CancellationToken.None);
+                        Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
+                        if (needLookup && location?.IsCompleted != false) location = tunnel.Lookup();
+                    }
+                    else if (needLookup && location is null)
+                    {
+                        location = tunnel!.Lookup();
+                    }
                 }
                 CheckExitPolicy(settings);
+                SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
                 SyncReplyMeta(await guard.Send(new("Renew"), token));
             }
 
@@ -607,10 +722,10 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         info.Environment["HTTPS_PROXY"] = proxy;
         info.Environment["http_proxy"] = proxy;
         info.Environment["https_proxy"] = proxy;
-        info.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
-        info.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
-        info.Environment["DISABLE_TELEMETRY"] = "1";
-        info.Environment["DISABLE_ERROR_REPORTING"] = "1";
+        info.Environment["NO_PROXY"] = "";
+        info.Environment["no_proxy"] = "";
+        foreach (var (key, val) in CliIntegration.AntiLeakEnvDefaults)
+            info.Environment[key] = val;
         info.Environment.Remove("ALL_PROXY");
         info.Environment.Remove("all_proxy");
         info.Environment["CCRP_CLAUDE_EXE"] = primary.Path;

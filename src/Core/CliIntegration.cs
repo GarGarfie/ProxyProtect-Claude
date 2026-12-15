@@ -15,14 +15,37 @@ public sealed record IntegrationStatus(
     string ClaudeSettingsPath,
     bool WslInstalled,
     bool WslProxyWarning,
-    string WslDetail);
+    string WslDetail,
+    bool IdeEnvInstalled = false,
+    string IdeEnvDetail = "");
+
+public sealed record EnvPollutionReport(bool HasWarnings, string[] Findings, string Summary);
 
 public static class CliIntegration
 {
     internal const string BeginMarker = "# >>> CC-RouteProtect >>>";
     internal const string EndMarker = "# <<< CC-RouteProtect <<<";
+    internal const string SessionStartMatcher = "startup|resume";
     private const int MaxConfigBytes = 2 * 1024 * 1024;
     private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
+
+    public static readonly (string Key, string Value)[] AntiLeakEnvDefaults =
+    [
+        ("CLAUDE_CODE_PROXY_RESOLVES_HOSTS", "1"),
+        ("NODE_USE_ENV_PROXY", "1"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ("DISABLE_TELEMETRY", "1"),
+        ("DISABLE_ERROR_REPORTING", "1"),
+        ("DISABLE_AUTOUPDATER", "1"),
+        ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", "1")
+    ];
+
+    private static readonly string[] CloudBackendEnvKeys =
+    [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY"
+    ];
 
     private static readonly JsonSerializerOptions JsonFormat = new()
     {
@@ -47,8 +70,15 @@ public static class CliIntegration
         bool psInstalled = HasPowerShellWrapper(psProfile);
         string settingsPath = ResolveClaudeSettingsPath();
         bool hookInstalled = HasClaudeHook(settingsPath);
+        bool ideEnvInstalled = HasClaudeIdeEnvAt(settingsPath);
+        string ideEnvDetail = ideEnvInstalled
+            ? "已同步 IDE 代理与防遥测防直连环境变量。"
+            : "尚未向 ~/.claude/settings.json 同步 IDE 防泄露环境变量。";
         var (wslInstalled, wslWarning, wslDetail) = InspectWsl2(hostUsesTun);
-        return new IntegrationStatus(psInstalled, psProfile, hookInstalled, settingsPath, wslInstalled, wslWarning, wslDetail);
+        return new IntegrationStatus(
+            psInstalled, psProfile, hookInstalled, settingsPath,
+            wslInstalled, wslWarning, wslDetail,
+            ideEnvInstalled, ideEnvDetail);
     }
 
     public static string ResolveDocumentsPath()
@@ -113,6 +143,83 @@ public static class CliIntegration
 
     public static (bool Ok, string Message) UninstallClaudeHook(bool removeLoopbackProxyEnv = false) =>
         UninstallClaudeHookAt(ResolveClaudeSettingsPath(), removeLoopbackProxyEnv);
+
+    public static (bool Ok, string Message) InstallClaudeIdeEnv(int fixedPort) =>
+        InstallClaudeIdeEnvAt(ResolveClaudeSettingsPath(), fixedPort);
+
+    public static (bool Ok, string Message) UninstallClaudeIdeEnv() =>
+        UninstallClaudeIdeEnvAt(ResolveClaudeSettingsPath());
+
+    public static bool HasClaudeIdeEnv() =>
+        HasClaudeIdeEnvAt(ResolveClaudeSettingsPath());
+
+    public static string EcosystemProxyRulesSnippet(string format)
+    {
+        string mode = (format ?? "").Trim().ToLowerInvariant();
+        return mode switch
+        {
+            "clash" or "mihomo" => "rules:\n" + string.Join("\n",
+                ExitPolicy.EcosystemDomains.Select(d => $"  - DOMAIN-SUFFIX,{d},PROXY")),
+            "singbox" or "sing-box" => new JsonObject
+            {
+                ["domain_suffix"] = new JsonArray(ExitPolicy.EcosystemDomains.Select(d => (JsonNode)JsonValue.Create(d)!).ToArray()),
+                ["outbound"] = "proxy"
+            }.ToJsonString(JsonFormat),
+            "v2rayn" or "v2ray" => string.Join("\n", ExitPolicy.EcosystemDomains.Select(d => $"domain:{d}")),
+            _ => throw new ArgumentException("仅支持 clash、singbox 或 v2rayn 规则格式。", nameof(format))
+        };
+    }
+
+    public static EnvPollutionReport AuditClaudeEnvPollution(
+        string? cwd = null,
+        Func<string, string?>? envReader = null,
+        string? settingsPath = null)
+    {
+        var findings = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void AddFinding(string msg)
+        {
+            if (seen.Add(msg)) findings.Add(msg);
+        }
+
+        Func<string, string?> readEnv = envReader ?? Environment.GetEnvironmentVariable;
+        var processVars = new Dictionary<string, string>(StringComparer.Ordinal);
+        string[] keysToInspect =
+        [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "NO_PROXY",
+            "no_proxy",
+            .. CloudBackendEnvKeys
+        ];
+        foreach (var k in keysToInspect)
+        {
+            string? val = readEnv(k);
+            if (!string.IsNullOrEmpty(val))
+                processVars[k] = val;
+        }
+        InspectEnvMap(processVars, "环境变量", AddFinding);
+
+        string userSettings = string.IsNullOrWhiteSpace(settingsPath) ? ResolveClaudeSettingsPath() : settingsPath;
+        InspectSettingsFileEnv(userSettings, "用户 settings.json", AddFinding);
+
+        if (!string.IsNullOrWhiteSpace(cwd) && TryNormalizeFixedLocalPath(cwd, out string normalizedCwd))
+        {
+            string projectSettings = Path.Combine(normalizedCwd, ".claude", "settings.json");
+            if (!projectSettings.Equals(userSettings, StringComparison.OrdinalIgnoreCase))
+                InspectSettingsFileEnv(projectSettings, "项目 .claude/settings.json", AddFinding);
+
+            string projectLocal = Path.Combine(normalizedCwd, ".claude", "settings.local.json");
+            if (!projectLocal.Equals(userSettings, StringComparison.OrdinalIgnoreCase))
+                InspectSettingsFileEnv(projectLocal, "项目 .claude/settings.local.json", AddFinding);
+        }
+
+        string summary = findings.Count == 0
+            ? "未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。"
+            : $"检测到 {findings.Count} 项 Claude Code 环境变量污染或代理绕过风险，建议清理后重启终端。";
+        return new EnvPollutionReport(findings.Count > 0, [.. findings], summary);
+    }
 
     public static (bool Installed, bool ProxyWarning, string Detail) InspectWsl2(bool hostUsesTun)
     {
@@ -291,6 +398,15 @@ public static class CliIntegration
             root["hooks"] = hooksObj;
         }
 
+        if (hooksObj["SessionStart"] is not null && hooksObj["SessionStart"] is not JsonArray)
+            return (false, "现有 settings.json 中的 SessionStart Hook 结构异常，已中止修改。");
+        var sessionArr = hooksObj["SessionStart"] as JsonArray;
+        if (sessionArr is null)
+        {
+            sessionArr = new JsonArray();
+            hooksObj["SessionStart"] = sessionArr;
+        }
+
         if (hooksObj["UserPromptSubmit"] is not null && hooksObj["UserPromptSubmit"] is not JsonArray)
             return (false, "现有 settings.json 中的 UserPromptSubmit Hook 结构异常，已中止修改。");
         var submitArr = hooksObj["UserPromptSubmit"] as JsonArray;
@@ -300,10 +416,23 @@ public static class CliIntegration
             hooksObj["UserPromptSubmit"] = submitArr;
         }
 
+        RemoveOurHookEntries(sessionArr);
         RemoveOurHookEntries(submitArr);
 
         string command = $"\"{normalizedCcrp}\" --hook-gate";
-        var hookGroup = new JsonObject
+        sessionArr.Add(new JsonObject
+        {
+            ["matcher"] = SessionStartMatcher,
+            ["hooks"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "command",
+                    ["command"] = command
+                }
+            }
+        });
+        submitArr.Add(new JsonObject
         {
             ["hooks"] = new JsonArray
             {
@@ -313,8 +442,7 @@ public static class CliIntegration
                     ["command"] = command
                 }
             }
-        };
-        submitArr.Add(hookGroup);
+        });
 
         if (fixedPort is int port)
         {
@@ -339,8 +467,8 @@ public static class CliIntegration
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
             return (true, fixedPort.HasValue
-                ? $"已安装 Claude Code UserPromptSubmit 门禁 Hook，并写入固定通道环境变量（127.0.0.1:{fixedPort.Value}）。"
-                : "已安装 Claude Code UserPromptSubmit 门禁 Hook。");
+                ? $"已安装 Claude Code SessionStart 与 UserPromptSubmit 门禁 Hook，并写入固定通道环境变量（127.0.0.1:{fixedPort.Value}）。"
+                : "已安装 Claude Code SessionStart 与 UserPromptSubmit 门禁 Hook。");
         }
         catch
         {
@@ -378,11 +506,20 @@ public static class CliIntegration
         }
 
         bool changed = false;
-        if (root["hooks"] is JsonObject hooksObj && hooksObj["UserPromptSubmit"] is JsonArray submitArr)
+        if (root["hooks"] is JsonObject hooksObj)
         {
-            changed = RemoveOurHookEntries(submitArr);
-            if (submitArr.Count == 0)
-                hooksObj.Remove("UserPromptSubmit");
+            if (hooksObj["SessionStart"] is JsonArray sessionArr)
+            {
+                if (RemoveOurHookEntries(sessionArr)) changed = true;
+                if (sessionArr.Count == 0)
+                    hooksObj.Remove("SessionStart");
+            }
+            if (hooksObj["UserPromptSubmit"] is JsonArray submitArr)
+            {
+                if (RemoveOurHookEntries(submitArr)) changed = true;
+                if (submitArr.Count == 0)
+                    hooksObj.Remove("UserPromptSubmit");
+            }
             if (hooksObj.Count == 0)
                 root.Remove("hooks");
         }
@@ -425,6 +562,133 @@ public static class CliIntegration
         }
     }
 
+    internal static (bool Ok, string Message) InstallClaudeIdeEnvAt(string settingsPath, int fixedPort)
+    {
+        if (fixedPort is < 30000 or > 46000)
+            return (false, "固定代理端口必须位于 30000-46000 之间。");
+        if (!IsSafeWriteTarget(settingsPath, out string fullPath))
+            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+
+        if (!TryReadStrictSettingsObject(fullPath, out var root, out bool existed, out string readErr))
+            return (false, readErr);
+
+        if (root["env"] is not null && root["env"] is not JsonObject)
+            return (false, "现有 settings.json 中的 env 字段结构异常，已中止修改以避免覆盖用户配置。");
+        var envObj = root["env"] as JsonObject;
+        if (envObj is null)
+        {
+            envObj = new JsonObject();
+            root["env"] = envObj;
+        }
+
+        string proxyUrl = $"http://127.0.0.1:{fixedPort}";
+        envObj["HTTP_PROXY"] = proxyUrl;
+        envObj["HTTPS_PROXY"] = proxyUrl;
+        envObj["http_proxy"] = proxyUrl;
+        envObj["https_proxy"] = proxyUrl;
+        envObj["NO_PROXY"] = "";
+        envObj["no_proxy"] = "";
+        foreach (var (key, val) in AntiLeakEnvDefaults)
+            envObj[key] = val;
+
+        try
+        {
+            if (existed && !CreateBackup(fullPath))
+                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+            string json = root.ToJsonString(JsonFormat) + "\n";
+            WriteFileAtomic(fullPath, json, utf8Bom: false);
+            return (true, $"已向 ~/.claude/settings.json 同步 IDE 代理（127.0.0.1:{fixedPort}）与防泄露环境变量。");
+        }
+        catch
+        {
+            return (false, "写入 ~/.claude/settings.json 失败，请检查文件权限。");
+        }
+    }
+
+    internal static (bool Ok, string Message) UninstallClaudeIdeEnvAt(string settingsPath)
+    {
+        if (!TryNormalizeFixedLocalPath(settingsPath, out string fullPath))
+            return (false, "目标 settings.json 路径不受信任。");
+        if (!File.Exists(fullPath))
+            return (true, "未发现 ~/.claude/settings.json，无需清理 IDE 环境变量。");
+        if (!IsSafeWriteTarget(fullPath, out _))
+            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+
+        if (!TryReadStrictSettingsObject(fullPath, out var root, out _, out string readErr))
+            return (false, readErr);
+
+        if (root["env"] is not JsonObject envObj)
+            return (true, "未在 ~/.claude/settings.json 中发现 CC-RouteProtect 同步的 IDE 环境变量。");
+
+        bool changed = false;
+        foreach (var proxyKey in new[] { "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" })
+        {
+            if (IsLoopbackTunnelProxyUrl(envObj[proxyKey]?.ToString()))
+            {
+                envObj.Remove(proxyKey);
+                changed = true;
+            }
+        }
+        foreach (var noProxyKey in new[] { "NO_PROXY", "no_proxy" })
+        {
+            string? np = envObj[noProxyKey]?.ToString();
+            if (np is "" || string.Equals(np, "localhost,127.0.0.1,::1", StringComparison.OrdinalIgnoreCase))
+            {
+                envObj.Remove(noProxyKey);
+                changed = true;
+            }
+        }
+        foreach (var (key, _) in AntiLeakEnvDefaults)
+        {
+            if (envObj.Remove(key))
+                changed = true;
+        }
+        if (envObj.Count == 0)
+            root.Remove("env");
+
+        if (!changed)
+            return (true, "未在 ~/.claude/settings.json 中发现 CC-RouteProtect 同步的 IDE 环境变量。");
+
+        try
+        {
+            if (!CreateBackup(fullPath))
+                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+            string json = root.ToJsonString(JsonFormat) + "\n";
+            WriteFileAtomic(fullPath, json, utf8Bom: false);
+            return (true, "已从 ~/.claude/settings.json 移除 CC-RouteProtect IDE 防泄露环境变量，其他用户配置已保留。");
+        }
+        catch
+        {
+            return (false, "更新 ~/.claude/settings.json 失败，请检查文件权限。");
+        }
+    }
+
+    internal static bool HasClaudeIdeEnvAt(string settingsPath)
+    {
+        try
+        {
+            if (!ClaudeCode.IsSafeLocalFile(settingsPath)) return false;
+            string raw = File.ReadAllText(settingsPath, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            if (JsonNode.Parse(raw, null, StrictJson) is not JsonObject root) return false;
+            if (root["env"] is not JsonObject envObj) return false;
+
+            if (!IsLoopbackTunnelProxyUrl(envObj["HTTP_PROXY"]?.ToString()) ||
+                !IsLoopbackTunnelProxyUrl(envObj["HTTPS_PROXY"]?.ToString()) ||
+                !IsLoopbackTunnelProxyUrl(envObj["http_proxy"]?.ToString()) ||
+                !IsLoopbackTunnelProxyUrl(envObj["https_proxy"]?.ToString()))
+                return false;
+
+            foreach (var (key, expected) in AntiLeakEnvDefaults)
+            {
+                if (!string.Equals(envObj[key]?.ToString(), expected, StringComparison.Ordinal))
+                    return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
     internal static bool HasPowerShellWrapper(string profilePath)
     {
         try
@@ -444,19 +708,182 @@ public static class CliIntegration
             string raw = File.ReadAllText(settingsPath, Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(raw)) return false;
             if (JsonNode.Parse(raw, null, StrictJson) is not JsonObject root) return false;
-            if (root["hooks"] is not JsonObject hooksObj || hooksObj["UserPromptSubmit"] is not JsonArray submitArr)
-                return false;
-            foreach (var entry in submitArr)
-            {
-                if (entry is JsonObject group && group["hooks"] is JsonArray inner)
-                {
-                    foreach (var hook in inner)
-                        if (IsOurHookCommand(hook)) return true;
-                }
-            }
-            return false;
+            if (root["hooks"] is not JsonObject hooksObj) return false;
+            return HasOurHookInArray(hooksObj["SessionStart"] as JsonArray) &&
+                   HasOurHookInArray(hooksObj["UserPromptSubmit"] as JsonArray);
         }
         catch { return false; }
+    }
+
+    private static bool HasOurHookInArray(JsonArray? arr)
+    {
+        if (arr is null) return false;
+        foreach (var entry in arr)
+        {
+            if (entry is JsonObject group && group["hooks"] is JsonArray inner)
+            {
+                foreach (var hook in inner)
+                    if (IsOurHookCommand(hook)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryReadStrictSettingsObject(string fullPath, out JsonObject root, out bool existed, out string error)
+    {
+        root = new JsonObject();
+        existed = File.Exists(fullPath);
+        error = "";
+        if (!existed) return true;
+
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (info.Length > MaxConfigBytes)
+            {
+                error = "现有 settings.json 过大，已中止修改。";
+                return false;
+            }
+            string raw = File.ReadAllText(fullPath, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) return true;
+            var parsed = JsonNode.Parse(raw, null, StrictJson);
+            if (parsed is not JsonObject obj)
+            {
+                error = "现有 ~/.claude/settings.json 根节点不是有效的 JSON 对象，已中止修改以避免破坏配置。";
+                return false;
+            }
+            root = obj;
+            return true;
+        }
+        catch (JsonException)
+        {
+            error = "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。";
+            return false;
+        }
+        catch
+        {
+            error = "无法读取现有 ~/.claude/settings.json，已中止修改。";
+            return false;
+        }
+    }
+
+    private static void InspectSettingsFileEnv(string path, string sourceLabel, Action<string> addFinding)
+    {
+        try
+        {
+            if (!ClaudeCode.IsSafeLocalFile(path)) return;
+            var info = new FileInfo(path);
+            if (info.Length is <= 0 or > MaxConfigBytes) return;
+            string raw = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            if (JsonNode.Parse(raw, null, StrictJson) is not JsonObject root) return;
+            if (root["env"] is not JsonObject envObj) return;
+
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var kv in envObj)
+            {
+                string? val = kv.Value?.ToString();
+                if (!string.IsNullOrEmpty(val))
+                    map[kv.Key] = val;
+            }
+            InspectEnvMap(map, sourceLabel, addFinding);
+        }
+        catch { }
+    }
+
+    private static void InspectEnvMap(IReadOnlyDictionary<string, string> env, string sourceLabel, Action<string> addFinding)
+    {
+        foreach (var secretKey in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN" })
+        {
+            if (TryGetEnvCaseInsensitive(env, secretKey, out var val) && !string.IsNullOrWhiteSpace(val))
+                addFinding($"{sourceLabel} 中存在 {secretKey}，可能覆盖 Claude 订阅认证并触发组织/账号异常。");
+        }
+
+        if (TryGetEnvCaseInsensitive(env, "ANTHROPIC_BASE_URL", out var baseUrl) && !string.IsNullOrWhiteSpace(baseUrl))
+        {
+            if (!IsOfficialAnthropicBaseUrl(baseUrl))
+                addFinding($"{sourceLabel} 中 ANTHROPIC_BASE_URL 指向非官方地址，请求可能被转发至第三方中转。");
+        }
+
+        foreach (var cloudKey in CloudBackendEnvKeys)
+        {
+            if (TryGetEnvCaseInsensitive(env, cloudKey, out var flag) && IsTruthyEnvFlag(flag))
+                addFinding($"{sourceLabel} 启用了 {cloudKey}，Claude Code 将改用云平台后端而非官方通道。");
+        }
+
+        foreach (var noProxyKey in new[] { "NO_PROXY", "no_proxy" })
+        {
+            if (env.TryGetValue(noProxyKey, out var noProxyVal) && !string.IsNullOrWhiteSpace(noProxyVal))
+            {
+                var hits = FindBypassedEcosystemDomains(noProxyVal);
+                if (hits.Count > 0)
+                    addFinding($"{sourceLabel} 的 {noProxyKey} 包含受保护域名（{string.Join(", ", hits)}），可能导致直连绕过代理。");
+            }
+        }
+    }
+
+    private static bool TryGetEnvCaseInsensitive(IReadOnlyDictionary<string, string> map, string key, out string value)
+    {
+        if (map.TryGetValue(key, out value!)) return true;
+        foreach (var kv in map)
+        {
+            if (kv.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = kv.Value;
+                return true;
+            }
+        }
+        value = "";
+        return false;
+    }
+
+    private static bool IsOfficialAnthropicBaseUrl(string raw)
+    {
+        string trimmed = raw.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
+        return uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+               string.IsNullOrEmpty(uri.UserInfo) &&
+               uri.IsDefaultPort &&
+               uri.Host.Equals("api.anthropic.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTruthyEnvFlag(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string v = value.Trim();
+        return v.Equals("1", StringComparison.Ordinal) ||
+               v.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+               v.Equals("yes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static List<string> FindBypassedEcosystemDomains(string noProxyValue)
+    {
+        var hits = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawToken in noProxyValue.Split([',', ';', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string tok = rawToken.Trim();
+            if (tok == "*")
+            {
+                if (seen.Add("*")) hits.Add("*");
+                continue;
+            }
+            int colon = tok.IndexOf(':');
+            if (colon > 0) tok = tok[..colon];
+            tok = tok.TrimStart('.').TrimStart('*').TrimStart('.').ToLowerInvariant();
+            if (tok.Length == 0) continue;
+
+            foreach (var domain in ExitPolicy.EcosystemDomains)
+            {
+                if (domain.Equals(tok, StringComparison.OrdinalIgnoreCase) ||
+                    domain.EndsWith("." + tok, StringComparison.OrdinalIgnoreCase) ||
+                    tok.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (seen.Add(domain)) hits.Add(domain);
+                }
+            }
+        }
+        return hits;
     }
 
     internal static (bool Mirrored, bool AutoProxy) ParseWslConfig(string? text)

@@ -33,9 +33,12 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush MutedFill = CreateFrozenBrush(237, 242, 245);
     private static readonly SolidColorBrush MutedInk = CreateFrozenBrush(82, 100, 119);
     private static readonly SolidColorBrush SoftSurface = CreateFrozenBrush(244, 248, 249);
+    private static readonly SolidColorBrush WarnBorder = CreateFrozenBrush(240, 208, 154);
+    private static readonly SolidColorBrush ErrorBorder = CreateFrozenBrush(242, 184, 178);
     private enum BadgeTone { Ok, Error, Warn, Info, Muted }
     private sealed record ConnRowItem(string Subject, string Family, string Endpoint, string TcpState, string Verdict, string Fill, string Ink);
     private sealed record DropRowItem(string Time, string Subject, string Protocol, string Target, string Reason);
+    private sealed record ChildRowItem(string ProcessName, string PidText, string ParentRole, string Remote);
     private readonly DesktopController? _controller;
     private readonly RadioButton[] _tabs;
     private readonly FrameworkElement[] _pages;
@@ -54,6 +57,7 @@ public partial class MainWindow : Window
     private bool _discoveringCode;
     private bool _refreshingAdapters;
     private bool _cleaningOrphans;
+    private bool _cleaningDesktop;
     private bool _refreshingCli;
     private bool _togglingCli;
     private bool _updating;
@@ -62,6 +66,7 @@ public partial class MainWindow : Window
     private string? _notifiedUpdateVersion;
     private UpdateCheckResult? _pendingUpdate;
     private IntegrationStatus? _cliIntegration;
+    private DesktopCleanupReport? _lastCleanupInspect;
     private Forms.NotifyIcon? _tray;
     private Forms.ToolStripMenuItem? _trayLaunch;
     private Forms.ToolStripMenuItem? _trayLaunchCode;
@@ -273,6 +278,7 @@ public partial class MainWindow : Window
             FixedPortBox.Text = settings.FixedPort is >= 30000 and <= 46000 ? settings.FixedPort.ToString() : "";
             ExtraCodePaths.Text = settings.ClaudeCodePaths;
             BootGuardCheck.IsChecked = settings.BootGuard;
+            SyncDesktopProxyPolicyCheck.IsChecked = settings.SyncDesktopProxyPolicy;
             AutoBlockUnsafeExit.IsChecked = settings.AutoBlockUnsafeExit;
             AllowedCountriesBox.Text = settings.AllowedCountries;
             LockedExitIpBox.Text = settings.LockedExitIp;
@@ -447,6 +453,38 @@ public partial class MainWindow : Window
             BlockedDropsLabel.Text = "";
             BlockedDropsBadge.Visibility = Visibility.Collapsed;
         }
+        DesktopPolicyBadge.Visibility = next.DesktopPolicyActive ? Visibility.Visible : Visibility.Collapsed;
+        var riskMessages = new List<string>(4);
+        bool highRisk = false;
+        if (!string.IsNullOrWhiteSpace(next.MitmWarning))
+        {
+            riskMessages.Add(next.MitmWarning);
+            highRisk = true;
+        }
+        if (next.ChildLeakCount > 0)
+        {
+            riskMessages.Add($"发现 {next.ChildLeakCount} 个 Claude 派生子进程直连外网，请在「连接状态」查看。");
+            highRisk = true;
+        }
+        if (!string.IsNullOrWhiteSpace(next.IpStabilityAlert))
+            riskMessages.Add(next.IpStabilityAlert);
+        if (next.CoworkVmWarning)
+            riskMessages.Add("Cowork 虚拟机运行中：非全局 TUN 模式下其流量经 WinNAT 绕过宿主机 WFP，建议开启全局 TUN 或核查分流。");
+        if (riskMessages.Count > 0)
+        {
+            RiskAlertBar.Background = highRisk ? ErrorFill : WarnFill;
+            RiskAlertBar.BorderBrush = highRisk ? ErrorBorder : WarnBorder;
+            RiskAlertText.Foreground = highRisk ? ErrorInk : WarnInk;
+            RiskAlertText.Text = string.Join("\n", riskMessages);
+            RiskAlertAction.Visibility = next.ChildLeakCount > 0 || next.CoworkVmWarning ? Visibility.Visible : Visibility.Collapsed;
+            RiskAlertBar.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            RiskAlertText.Text = "";
+            RiskAlertAction.Visibility = Visibility.Collapsed;
+            RiskAlertBar.Visibility = Visibility.Collapsed;
+        }
         ExitAlert.Visibility = string.IsNullOrWhiteSpace(next.Alert) ? Visibility.Collapsed : Visibility.Visible;
         ExitNotice.Text = next.Alert;
         RenderIp();
@@ -584,13 +622,25 @@ public partial class MainWindow : Window
             : "安全结束残留的 Claude Desktop 孤儿辅助进程";
         RefreshCliIntegrationButton.IsEnabled = _controller is not null && !_busy && !_refreshingCli && !_togglingCli;
         bool cliToggleReady = _controller is not null && !_busy && !_refreshingCli && !_togglingCli && _cliIntegration is not null;
-        PsIntegrationButton.IsEnabled = HookIntegrationButton.IsEnabled = cliToggleReady;
+        PsIntegrationButton.IsEnabled = HookIntegrationButton.IsEnabled = IdeEnvButton.IsEnabled = cliToggleReady;
         PsIntegrationButton.ToolTip = _controller is null ? "连接保护服务后可管理 PowerShell 集成。"
             : _cliIntegration is null ? "正在读取 PowerShell 集成状态…"
             : _cliIntegration.PowerShellInstalled ? "从 PowerShell $PROFILE 移除 claude 包装函数" : "向 PowerShell $PROFILE 安装 claude 包装函数";
         HookIntegrationButton.ToolTip = _controller is null ? "连接保护服务后可管理 Claude Code Hook 集成。"
             : _cliIntegration is null ? "正在读取 Claude Code Hook 状态…"
-            : _cliIntegration.HookInstalled ? "从 ~/.claude/settings.json 移除 UserPromptSubmit 门禁 Hook" : "向 ~/.claude/settings.json 安装 UserPromptSubmit 门禁 Hook";
+            : _cliIntegration.HookInstalled ? "从 ~/.claude/settings.json 移除 SessionStart 与 UserPromptSubmit 门禁 Hook" : "向 ~/.claude/settings.json 安装 SessionStart 与 UserPromptSubmit 门禁 Hook";
+        IdeEnvButton.ToolTip = _controller is null ? "连接保护服务后可管理 IDE 防漏环境同步。"
+            : _cliIntegration is null ? "正在读取 IDE 环境变量同步状态…"
+            : _cliIntegration.IdeEnvInstalled ? "从 ~/.claude/settings.json 移除 CC-RouteProtect IDE 防漏环境变量" : "向 ~/.claude/settings.json 写入固定端口代理与 7 项官方防泄露环境变量";
+        CopyClashRulesButton.IsEnabled = CopySingBoxRulesButton.IsEnabled = CopyV2rayRulesButton.IsEnabled = _controller is not null;
+        InspectCleanupButton.IsEnabled = _controller is not null && !_busy && !_blocking && !_cleaningDesktop;
+        InspectCleanupButton.ToolTip = _controller is null ? "连接保护服务后可只读盘点本机 Claude Desktop 登录痕迹。" : "只读扫描本机 Claude Desktop 登录残留与缓存目录（不删除任何文件）";
+        bool canApplyCleanup = _controller is not null && !_busy && !_blocking && !_cleaningDesktop &&
+            _lastCleanupInspect is { Root.Length: > 0 } inspected && (inspected.TargetCount > 0 || inspected.StrippedConfigKeys.Length > 0);
+        ApplyCleanupButton.IsEnabled = canApplyCleanup;
+        ApplyCleanupButton.ToolTip = _controller is null ? "连接保护服务后可使用本地登录痕迹安全清理。"
+            : canApplyCleanup ? "退出 Claude Desktop 后清理已盘点的登录残留，完整保留 MCP 与工作文件"
+            : "请先点击「盘点本地登录痕迹」并确认存在可清理项。";
         RefreshClaudeCode.IsEnabled = _controller is not null && !_busy && !_discoveringCode;
         DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
         RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
@@ -655,6 +705,7 @@ public partial class MainWindow : Window
     }
 
     private void ProxyClicked(object sender, RoutedEventArgs e) => ProxyNav.IsChecked = true;
+    private void ConnectionsClicked(object sender, RoutedEventArgs e) => ConnectionNav.IsChecked = true;
     private void SettingsClicked(object sender, RoutedEventArgs e) => SettingsNav.IsChecked = true;
     private void OpenChecks(object sender, RoutedEventArgs e)
     {
@@ -785,8 +836,11 @@ public partial class MainWindow : Window
         PsIntegrationDetail.Text = "在 PowerShell $PROFILE 中注入 claude 保护包装函数，直接运行 claude 自动走专用通道。";
         PsIntegrationButton.Content = "安装";
         SetBadge(HookIntegrationBadge, HookIntegrationBadgeText, "未安装", BadgeTone.Muted);
-        HookIntegrationDetail.Text = "在 ~/.claude/settings.json 中写入 UserPromptSubmit 门禁 Hook，通道未就绪时自动拦截。";
+        HookIntegrationDetail.Text = "在 ~/.claude/settings.json 中写入 SessionStart 与 UserPromptSubmit 双重门禁 Hook，通道未就绪时自动拦截。";
         HookIntegrationButton.Content = "安装";
+        SetBadge(IdeEnvBadge, IdeEnvBadgeText, "未安装", BadgeTone.Muted);
+        IdeEnvDetail.Text = "向 ~/.claude/settings.json 同步固定端口代理与 7 项官方防泄露环境变量，覆盖 VS Code / Cursor / JetBrains 扩展。";
+        IdeEnvButton.Content = "安装";
         SetBadge(WslIntegrationBadge, WslIntegrationBadgeText, "离线预览", BadgeTone.Muted);
         WslIntegrationDetail.Text = "连接保护服务后将只读检测 WSL2 镜像网络与代理配置状态。";
         WslIntegrationDetail.Foreground = (Brush)FindResource("Secondary");
@@ -805,9 +859,15 @@ public partial class MainWindow : Window
         SetBadge(HookIntegrationBadge, HookIntegrationBadgeText, status.HookInstalled ? "已安装" : "未安装",
             status.HookInstalled ? BadgeTone.Ok : BadgeTone.Muted);
         HookIntegrationDetail.Text = string.IsNullOrWhiteSpace(status.ClaudeSettingsPath)
-            ? "在 ~/.claude/settings.json 中管理 UserPromptSubmit 门禁 Hook。"
+            ? "在 ~/.claude/settings.json 中管理 SessionStart + UserPromptSubmit 双重门禁 Hook。"
             : $"配置文件：{status.ClaudeSettingsPath}";
         HookIntegrationButton.Content = status.HookInstalled ? "卸载" : "安装";
+
+        SetBadge(IdeEnvBadge, IdeEnvBadgeText, status.IdeEnvInstalled ? "已同步" : "未安装",
+            status.IdeEnvInstalled ? BadgeTone.Ok : BadgeTone.Muted);
+        IdeEnvDetail.Text = Display(status.IdeEnvDetail,
+            "向 ~/.claude/settings.json 同步固定端口代理与 7 项官方防泄露环境变量。");
+        IdeEnvButton.Content = status.IdeEnvInstalled ? "卸载" : "安装";
 
         var (wslLabel, wslTone) = !status.WslInstalled ? ("未检测到", BadgeTone.Muted)
             : status.WslProxyWarning ? ("需注意", BadgeTone.Warn)
@@ -833,8 +893,9 @@ public partial class MainWindow : Window
         {
             SetBadge(PsIntegrationBadge, PsIntegrationBadgeText, "检测中", BadgeTone.Muted);
             SetBadge(HookIntegrationBadge, HookIntegrationBadgeText, "检测中", BadgeTone.Muted);
+            SetBadge(IdeEnvBadge, IdeEnvBadgeText, "检测中", BadgeTone.Muted);
             SetBadge(WslIntegrationBadge, WslIntegrationBadgeText, "检测中", BadgeTone.Muted);
-            WslIntegrationDetail.Text = "正在检测 PowerShell、Claude Hook 与 WSL2 集成状态…";
+            WslIntegrationDetail.Text = "正在检测 PowerShell、Claude Hook、IDE 环境与 WSL2 集成状态…";
             WslIntegrationDetail.Foreground = (Brush)FindResource("Secondary");
         }
         UpdateActions();
@@ -858,6 +919,163 @@ public partial class MainWindow : Window
             _refreshingCli = false;
             if (!_exiting) UpdateActions();
         }
+    }
+
+    private async void ToggleIdeEnvClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _cliIntegration is null || _togglingCli || _refreshingCli || _busy || _exiting) return;
+        var controller = _controller;
+        bool install = !_cliIntegration.IdeEnvInstalled;
+        _togglingCli = true;
+        UpdateActions();
+        try
+        {
+            var res = await Task.Run(() => controller.ToggleClaudeIdeEnv(install));
+            if (_exiting) return;
+            Notify(res.Message);
+        }
+        catch (Exception)
+        {
+            if (!_exiting) Notify(install ? "同步 IDE 防漏环境变量失败。" : "移除 IDE 防漏环境变量失败。");
+        }
+        finally
+        {
+            _togglingCli = false;
+            if (!_exiting)
+            {
+                UpdateActions();
+                RefreshCliIntegration();
+            }
+        }
+    }
+
+    private void CopyEcosystemRulesClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || sender is not Button { Tag: string format }) return;
+        string snippet = _controller.EcosystemRulesSnippet(format);
+        if (string.IsNullOrWhiteSpace(snippet))
+        {
+            Notify("无法生成代理规则片段。");
+            return;
+        }
+        string label = format switch
+        {
+            "clash" => "Clash",
+            "singbox" => "sing-box",
+            "v2rayn" => "v2rayN",
+            _ => format
+        };
+        try
+        {
+            Clipboard.SetText(snippet);
+            Notify($"已复制 {label} 规则（含 12 个 Claude 生态与风控验证域名）。");
+        }
+        catch (Exception) { Notify("无法写入剪贴板，请重试。"); }
+    }
+
+    private async void InspectCleanupClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _cleaningDesktop || _busy || _blocking || _exiting) return;
+        var controller = _controller;
+        _cleaningDesktop = true;
+        CleanupSummaryText.Text = "正在只读盘点本机 Claude Desktop 本地登录痕迹与缓存目录…";
+        UpdateActions();
+        try
+        {
+            var report = await Task.Run(controller.InspectDesktopCleanup);
+            if (_exiting) return;
+            _lastCleanupInspect = report;
+            CleanupSummaryText.Text = FormatCleanupReport(report);
+            Notify(report.Summary);
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+            {
+                _lastCleanupInspect = null;
+                CleanupSummaryText.Text = "盘点本地登录痕迹失败，请检查文件权限后重试。";
+                Notify("盘点本地登录痕迹失败。");
+            }
+        }
+        finally
+        {
+            _cleaningDesktop = false;
+            if (!_exiting) UpdateActions();
+        }
+    }
+
+    private async void ApplyCleanupClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _cleaningDesktop || _busy || _blocking || _exiting) return;
+        if (_lastCleanupInspect is not { Root.Length: > 0 } report || (report.TargetCount == 0 && report.StrippedConfigKeys.Length == 0))
+            return;
+        string keysLine = report.StrippedConfigKeys.Length > 0
+            ? $"\n将移除 config.json 登录键：{string.Join("、", report.StrippedConfigKeys)}"
+            : "";
+        string preservedLine = report.PreservedFiles.Length > 0
+            ? string.Join("、", report.PreservedFiles)
+            : "claude_desktop_config.json、git-worktrees.json、Local State、Preferences 与 Claude Code 会话";
+        var decision = MessageBox.Show(this,
+            $"目标目录：{report.Root}\n将清理 {report.TargetCount} 项缓存/登录残留（约 {FormatBytes(report.BytesReclaimed)}）{keysLine}\n\n完整保留并校验 SHA-256：{preservedLine}。\n清理前请先完全退出 Claude Desktop。\n\n确认执行安全清理？",
+            "确认清理本地登录痕迹", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+        if (decision != MessageBoxResult.Yes) return;
+
+        var controller = _controller;
+        string root = report.Root;
+        _cleaningDesktop = true;
+        CleanupSummaryText.Text = "正在安全清理本地登录痕迹并校验保留文件完整性…";
+        UpdateActions();
+        try
+        {
+            var applied = await Task.Run(() => controller.RunDesktopCleanup(root));
+            if (_exiting) return;
+            _lastCleanupInspect = applied.Applied ? null : report;
+            CleanupSummaryText.Text = FormatCleanupReport(applied);
+            Notify(applied.Summary);
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+            {
+                CleanupSummaryText.Text = "清理本地登录痕迹失败，请确认 Claude Desktop 已完全退出后重试。";
+                Notify("清理本地登录痕迹失败。");
+            }
+        }
+        finally
+        {
+            _cleaningDesktop = false;
+            if (!_exiting) UpdateActions();
+        }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024):F2} MB";
+        return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
+    }
+
+    private static string FormatCleanupReport(DesktopCleanupReport report)
+    {
+        var lines = new List<string> { report.Summary };
+        if (!string.IsNullOrWhiteSpace(report.Root))
+            lines.Add($"目标目录：{report.Root}");
+        if (report.DiscoveredRoots.Length > 1)
+            lines.Add($"已发现候选目录（{report.DiscoveredRoots.Length} 个）：{string.Join("；", report.DiscoveredRoots)}");
+        string verb = report.Applied ? "已清理" : "预计清理";
+        if (report.TargetCount > 0 || report.BytesReclaimed > 0)
+        {
+            string sample = report.Targets.Length > 0
+                ? $"（含 {string.Join("、", report.Targets.Take(6))}{(report.Targets.Length > 6 ? " 等" : "")}）"
+                : "";
+            lines.Add($"{verb}：{report.TargetCount} 项，约 {FormatBytes(report.BytesReclaimed)}{sample}");
+        }
+        if (report.StrippedConfigKeys.Length > 0)
+            lines.Add($"{(report.Applied ? "已移除" : "将移除")} config.json 登录键：{string.Join("、", report.StrippedConfigKeys)}");
+        if (report.PreservedFiles.Length > 0)
+            lines.Add($"已确认保留：{string.Join("、", report.PreservedFiles)}");
+        return string.Join("\n", lines);
     }
 
     private async void TogglePowerShellClicked(object sender, RoutedEventArgs e)
@@ -1296,6 +1514,7 @@ public partial class MainWindow : Window
             FixedPort = fixedPort,
             ClaudeCodePaths = normalizedPaths,
             BootGuard = BootGuardCheck.IsChecked == true,
+            SyncDesktopProxyPolicy = SyncDesktopProxyPolicyCheck.IsChecked == true,
             AutoBlockUnsafeExit = AutoBlockUnsafeExit.IsChecked == true,
             AllowedCountries = normalizedCountries,
             LockedExitIp = rawLockedIp
@@ -1569,7 +1788,12 @@ public partial class MainWindow : Window
                 "离线预览模式：连接保护服务后可实时查看受保护进程的双栈 TCP 连接。",
                 "IPv6 连接表将在运行态自动核实。", 0, 0, "", Array.Empty<ConnectionRow>(),
                 0, Array.Empty<WfpDropEvent>(), false, false, 0,
-                "离线预览模式：连接保护服务后将实时检查 Claude 进程树与孤儿残留进程。");
+                "离线预览模式：连接保护服务后将实时检查 Claude 进程树与孤儿残留进程。",
+                Array.Empty<ChildConnectionAlert>(), false,
+                "离线预览模式：连接保护服务后将检测 Cowork 虚拟机与 WinNAT 状态。",
+                false, "离线预览模式：未启用官方 Claude Desktop 代理策略同步。",
+                "离线预览模式：连接保护服务后将审计 Claude Code 环境变量污染状态。",
+                "离线预览模式：连接保护服务后将统计 48 小时与 30 天出口 IP 稳定度。");
         }
         else
         {
@@ -1581,7 +1805,10 @@ public partial class MainWindow : Window
                     "IPv6 连接表未核实。", 0, 0, "", Array.Empty<ConnectionRow>(),
                     _state.BlockedDropsTotal, Array.Empty<WfpDropEvent>(),
                     _state.EventsSubscribed, _state.BootGuardActive, _state.OrphanCount,
-                    "读取进程树状态失败，请稍后刷新重试。");
+                    "读取进程树状态失败，请稍后刷新重试。",
+                    Array.Empty<ChildConnectionAlert>(), false, "读取 Cowork VM 状态失败。",
+                    _state.DesktopPolicyActive, "读取官方桌面代理策略状态失败。",
+                    "读取环境变量污染状态失败。", "读取出口 IP 稳定度失败。");
             }
         }
         UpdateConnectionOverview(_state, snapshot);
@@ -1615,6 +1842,19 @@ public partial class MainWindow : Window
         if (DropEventList.ItemsSource is not DropRowItem[] prevDrops || !prevDrops.SequenceEqual(drops))
             DropEventList.ItemsSource = drops;
         NoDrops.Visibility = drops.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var childItems = (snapshot.ChildAlerts ?? Array.Empty<ChildConnectionAlert>()).Select(c =>
+            new ChildRowItem(Display(c.ProcessName, "未知进程"), $"PID {c.Pid}", Display(c.ParentRole, "派生进程"),
+                c.RemotePort > 0 ? $"{Display(c.RemoteAddress, "-")}:{c.RemotePort}" : Display(c.RemoteAddress, "-"))
+        ).ToArray();
+        if (ChildLeakList.ItemsSource is not ChildRowItem[] prevChildren || !prevChildren.SequenceEqual(childItems))
+            ChildLeakList.ItemsSource = childItems;
+        bool hasChildLeaks = childItems.Length > 0;
+        ChildLeakOkBanner.Visibility = hasChildLeaks ? Visibility.Collapsed : Visibility.Visible;
+        ChildLeakList.Visibility = hasChildLeaks ? Visibility.Visible : Visibility.Collapsed;
+        SetBadge(ChildLeakBadge, ChildLeakBadgeText,
+            hasChildLeaks ? $"发现 {childItems.Length} 个派生外网" : "未发现派生外网",
+            hasChildLeaks ? BadgeTone.Error : BadgeTone.Ok);
     }
 
     private void UpdateConnectionOverview(Dashboard next, LiveStatusSnapshot? liveSnapshot)
@@ -1790,6 +2030,60 @@ public partial class MainWindow : Window
             ConnCleanOrphansButton.ClearValue(Control.ForegroundProperty);
             ConnCleanOrphansButton.Content = "清理残留进程";
         }
+
+        if (liveSnapshot is null)
+        {
+            bool childLeak = next.ChildLeakCount > 0;
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText,
+                childLeak ? $"发现 {next.ChildLeakCount} 个派生外网" : "未发现派生外网",
+                childLeak ? BadgeTone.Error : BadgeTone.Ok);
+        }
+
+        bool coworkRunning = liveSnapshot?.CoworkVmRunning ?? next.CoworkVmWarning;
+        bool coworkWarn = next.CoworkVmWarning || (coworkRunning && !Saved.Tun);
+        string coworkDetail = Display(liveSnapshot?.CoworkVmDetail,
+            coworkRunning ? "检测到 Cowork 虚拟机运行中。" : "未检测到运行中的 Cowork 虚拟机。");
+        SetBadge(EnvCoworkBadge, EnvCoworkBadgeText,
+            coworkWarn ? "需关注" : coworkRunning ? "运行中" : "未运行",
+            coworkWarn ? BadgeTone.Warn : coworkRunning ? BadgeTone.Info : BadgeTone.Muted);
+        EnvCoworkDetail.Text = coworkDetail;
+        EnvCoworkDetail.Foreground = coworkWarn ? WarnInk : (Brush)FindResource("Secondary");
+
+        bool policyActive = liveSnapshot?.DesktopPolicyActive ?? next.DesktopPolicyActive;
+        string policyDetail = Display(liveSnapshot?.DesktopPolicyDetail,
+            policyActive ? "已同步官方 Claude Desktop 代理策略。" : "未启用官方 Claude Desktop 代理策略同步。");
+        bool policyConflict = !policyActive && (policyDetail.Contains("冲突", StringComparison.Ordinal) ||
+            policyDetail.Contains("管理员", StringComparison.Ordinal) || policyDetail.Contains("PAC", StringComparison.OrdinalIgnoreCase) ||
+            policyDetail.Contains("外部", StringComparison.Ordinal));
+        SetBadge(EnvPolicyBadge, EnvPolicyBadgeText,
+            policyActive ? "已同步" : policyConflict ? "冲突提示" : "未启用",
+            policyActive ? BadgeTone.Ok : policyConflict ? BadgeTone.Warn : BadgeTone.Muted);
+        EnvPolicyDetail.Text = policyDetail;
+        EnvPolicyDetail.Foreground = policyConflict ? WarnInk : (Brush)FindResource("Secondary");
+
+        string stabilitySummary = Display(liveSnapshot?.IpStabilitySummary,
+            !string.IsNullOrWhiteSpace(next.IpStabilityAlert) ? next.IpStabilityAlert : "尚无足够出口 IP 历史记录。");
+        var (stabLabel, stabTone) = _controller is null || stabilitySummary.Contains("离线预览", StringComparison.Ordinal) || stabilitySummary.Contains("失败", StringComparison.Ordinal)
+            ? ("待观测", BadgeTone.Muted)
+            : stabilitySummary.Contains("（严重）", StringComparison.Ordinal) ? ("严重", BadgeTone.Error)
+            : !string.IsNullOrWhiteSpace(next.IpStabilityAlert) || stabilitySummary.Contains("（警告）", StringComparison.Ordinal) ? ("警告", BadgeTone.Warn)
+            : stabilitySummary.Contains("（注意）", StringComparison.Ordinal) ? ("注意", BadgeTone.Info)
+            : stabilitySummary.Contains("（稳定）", StringComparison.Ordinal) ? ("稳定", BadgeTone.Ok)
+            : ("待观测", BadgeTone.Muted);
+        SetBadge(EnvStabilityBadge, EnvStabilityBadgeText, stabLabel, stabTone);
+        EnvStabilityDetail.Text = stabilitySummary;
+        EnvStabilityDetail.Foreground = stabTone == BadgeTone.Error ? ErrorInk
+            : stabTone == BadgeTone.Warn ? WarnInk : (Brush)FindResource("Secondary");
+
+        string envSummary = Display(liveSnapshot?.EnvPollutionSummary, "等待检测 Claude Code 环境变量污染状态。");
+        var (envLabel, envTone) = _controller is null || envSummary.Contains("离线预览", StringComparison.Ordinal) || envSummary.Contains("等待检测", StringComparison.Ordinal)
+            ? ("待检测", BadgeTone.Muted)
+            : envSummary.Contains("未检测到", StringComparison.Ordinal) || envSummary.Contains("未发现", StringComparison.Ordinal) || envSummary.Contains("正常", StringComparison.Ordinal)
+                ? ("正常", BadgeTone.Ok)
+                : ("需关注", BadgeTone.Warn);
+        SetBadge(EnvPollutionBadge, EnvPollutionBadgeText, envLabel, envTone);
+        EnvPollutionDetail.Text = envSummary;
+        EnvPollutionDetail.Foreground = envTone == BadgeTone.Warn ? WarnInk : (Brush)FindResource("Secondary");
     }
 
     private void RefreshHistory()

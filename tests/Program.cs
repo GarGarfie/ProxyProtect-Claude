@@ -371,6 +371,101 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
     var queried = await bootSession.QueryEventsAsync(default);
     Check(queried.Total == 5 && queried.Recent.Length == 1 && queried.Subscribed && queried.BootGuard,
         "Session.QueryEventsAsync failed");
+
+    // Network-change instant pause on AutoBlockUnsafeExit (zero 30s blind spot, re-verifies before Enable)
+    {
+        var netGuard = new SimulatedGuard();
+        var netEnv = new SimulatedEnvironment { NextLookup = () => ("203.0.113.10", "US") };
+        using var netSession = new Session(netGuard, netEnv);
+        var strictUs = new Settings { AutoBlockUnsafeExit = true, AllowedCountries = "US" };
+        Check((await netSession.Step(strictUs, false, true, false, _ => { }, default)).State == GuardState.Switching, "net-change startup");
+        Check((await netSession.Step(strictUs, false, true, false, _ => { }, default)).State == GuardState.Protected && netGuard.EnableCalls == 1,
+            "net-change initial protected");
+        // Same proxy revision, Wi-Fi switched and exit shifted to CN
+        netEnv.NextLookup = () => ("203.0.113.99", "CN");
+        netSession.NotifyNetworkChanged("无线网络状态变化");
+        var paused = await netSession.Step(strictUs, false, true, false, _ => { }, default);
+        Check(paused.State == GuardState.Switching && !netGuard.Enabled && paused.Reason.Contains("无线网络状态变化"),
+            "network change with AutoBlockUnsafeExit did not immediately Deny and re-verify");
+        var recut = await netSession.Step(strictUs, false, true, false, _ => { }, default);
+        Check(recut.State == GuardState.Blocked && !netGuard.Enabled && netGuard.EnableCalls == 1 &&
+            recut.Reason.Contains("出口风控已自动熔断"),
+            "network change re-verification did not block disallowed exit before Enable");
+    }
+
+    // Network-change in direct mode without AutoBlockUnsafeExit keeps tunnel and immediately forces fresh Probe + Lookup
+    {
+        var dirGuard = new SimulatedGuard();
+        int lookupCount = 0;
+        var dirEnv = new SimulatedEnvironment { NextLookup = () => { lookupCount++; return ("203.0.113.20", "US"); } };
+        using var dirSession = new Session(dirGuard, dirEnv);
+        var queryOnly = new Settings { QueryIp = true, AutoBlockUnsafeExit = false };
+        Check((await dirSession.Step(queryOnly, false, true, false, _ => { }, default)).State == GuardState.Switching, "direct net startup");
+        Check((await dirSession.Step(queryOnly, false, true, false, _ => { }, default)).State == GuardState.Protected, "direct net protected");
+        int probesBefore = dirEnv.Worker!.ProbeCalls;
+        int lookupsBefore = lookupCount;
+        dirSession.NotifyNetworkChanged("网络地址变化");
+        var stillProtected = await dirSession.Step(queryOnly, false, true, false, _ => { }, default);
+        Check(stillProtected.State == GuardState.Protected && dirGuard.Enabled &&
+            dirEnv.Worker!.ProbeCalls == probesBefore + 1 && lookupCount == lookupsBefore + 1,
+            "direct mode network change did not force immediate Probe + Lookup without tearing down tunnel");
+    }
+
+    // HTTP 403 exit ban: auto-cut when AutoBlockUnsafeExit=true, clear Alert warning when false
+    {
+        var g403Cut = new SimulatedGuard();
+        var e403Cut = new SimulatedEnvironment { NextStatusCode = 403, NextLookup = () => ("203.0.113.50", "US") };
+        using var s403Cut = new Session(g403Cut, e403Cut);
+        var autoCutSettings = new Settings { AutoBlockUnsafeExit = true };
+        Check((await s403Cut.Step(autoCutSettings, false, true, false, _ => { }, default)).State == GuardState.Switching, "403 cut startup");
+        var blocked403 = await s403Cut.Step(autoCutSettings, false, true, false, _ => { }, default);
+        Check(blocked403.State == GuardState.Blocked && g403Cut.EnableCalls == 0 &&
+            blocked403.Reason.Contains("出口风控已自动熔断") && blocked403.Reason.Contains("HTTP 403"),
+            "HTTP 403 did not auto-cut before Enable");
+
+        var g403Warn = new SimulatedGuard();
+        var e403Warn = new SimulatedEnvironment
+        {
+            NextStatusCode = 403,
+            NextMitmWarning = "检测到可疑 TLS 证书签发者（Charles）。"
+        };
+        using var s403Warn = new Session(g403Warn, e403Warn);
+        var warnSettings = new Settings { AutoBlockUnsafeExit = false };
+        Check((await s403Warn.Step(warnSettings, false, true, false, _ => { }, default)).State == GuardState.Switching, "403 warn startup");
+        var warned403 = await s403Warn.Step(warnSettings, false, true, false, _ => { }, default);
+        Check(warned403.State == GuardState.Protected && warned403.Alert.Contains("HTTP 403") &&
+            warned403.MitmWarning.Contains("Charles"),
+            "HTTP 403 warning or MitmWarning not exposed on Dashboard");
+    }
+
+    // Official DesktopProxyPolicy sync via injectable callbacks (never touches real HKCU)
+    {
+        int applyCount = 0, restoreCount = 0, lastAppliedPort = 0;
+        var polGuard = new SimulatedGuard();
+        var polEnv = new SimulatedEnvironment();
+        using var polSession = new Session(polGuard, polEnv,
+            p => { applyCount++; lastAppliedPort = p; return (true, false, "ok"); },
+            () => restoreCount++);
+        var syncOn = new Settings { SyncDesktopProxyPolicy = true };
+        Check((await polSession.Step(syncOn, false, true, false, _ => { }, default)).State == GuardState.Switching, "policy sync startup");
+        var polReady = await polSession.Step(syncOn, false, true, false, _ => { }, default);
+        Check(polReady.State == GuardState.Protected && polReady.DesktopPolicyActive &&
+            applyCount == 1 && lastAppliedPort == polReady.TunnelPort && restoreCount == 0,
+            "DesktopProxyPolicy not applied on Enable");
+        // Renew tick must not re-apply for same port
+        var polRenew = await polSession.Step(syncOn, false, true, false, _ => { }, default);
+        Check(polRenew.State == GuardState.Protected && polRenew.DesktopPolicyActive && applyCount == 1 && restoreCount == 0,
+            "DesktopProxyPolicy re-applied unnecessarily on Renew");
+        // Turning SyncDesktopProxyPolicy off restores immediately
+        var polOff = await polSession.Step(syncOn with { SyncDesktopProxyPolicy = false }, false, true, false, _ => { }, default);
+        Check(polOff.State == GuardState.Protected && !polOff.DesktopPolicyActive && restoreCount == 1,
+            "DesktopProxyPolicy not restored when disabled");
+        // Re-enable and halt must restore on Deny
+        var polReOn = await polSession.Step(syncOn, false, true, false, _ => { }, default);
+        Check(polReOn.DesktopPolicyActive && applyCount == 2, "DesktopProxyPolicy not re-applied");
+        await polSession.Halt("test halt");
+        Check(restoreCount == 2, "DesktopProxyPolicy not restored on Halt/Deny");
+    }
 }
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
@@ -505,6 +600,8 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public Func<string, ProxySnapshot>? SnapshotFactory;
     public IReadOnlyList<ClaudeCodeBinary> DiscoveredCode = [];
     public Func<(string Ip, string Country)>? NextLookup;
+    public int NextStatusCode = 200;
+    public string NextMitmWarning = "";
     public SimulatedTunnel? Worker;
     public override string CurrentPackage() => Package;
     public override bool ClaudeRunning() => Running;
@@ -530,21 +627,25 @@ sealed class SimulatedEnvironment : SessionEnvironment
         LastPort = port;
         bool fail = FailStartOnce;
         FailStartOnce = false;
-        return Worker = new SimulatedTunnel(Node, fail, NextLookup);
+        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning);
     }
 }
-sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string Ip, string Country)>? lookup = null) : ITunnel
+sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string Ip, string Country)>? lookup = null,
+    int statusCode = 200, string mitmWarning = "") : ITunnel
 {
     public string Node => node;
     public int Pid => 123;
     public bool Healthy { get; private set; }
+    public int ProbeCalls { get; private set; }
+    public string MitmWarning => mitmWarning;
+    public int LastClaudeStatusCode => statusCode;
     public Task Start(JsonObject config, CancellationToken token)
     {
         if (failStart) throw new AdapterError("worker start failed");
         Healthy = true;
         return Task.CompletedTask;
     }
-    public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
+    public Task<bool> Probe(CancellationToken token) { ProbeCalls++; return Task.FromResult(Healthy); }
     public Task<(string Ip, string Country)> Lookup() =>
         lookup is not null ? Task.FromResult(lookup()) : throw new InvalidOperationException("IP query without consent");
     public void Dispose() => Healthy = false;

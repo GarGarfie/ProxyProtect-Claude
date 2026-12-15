@@ -183,10 +183,10 @@ internal static class ClaudePackage
         info.Environment["HTTPS_PROXY"] = proxy;
         info.Environment["http_proxy"] = proxy;
         info.Environment["https_proxy"] = proxy;
-        info.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
-        info.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
-        info.Environment["DISABLE_TELEMETRY"] = "1";
-        info.Environment["DISABLE_ERROR_REPORTING"] = "1";
+        info.Environment["NO_PROXY"] = "";
+        info.Environment["no_proxy"] = "";
+        foreach (var (key, val) in CliIntegration.AntiLeakEnvDefaults)
+            info.Environment[key] = val;
         info.Environment.Remove("ALL_PROXY");
         info.Environment.Remove("all_proxy");
         using var proc = Process.Start(info) ?? throw new InvalidOperationException();

@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using System.Net.NetworkInformation;
-using Microsoft.Win32;
 
 namespace RouteProtect.Core;
 
@@ -14,16 +12,23 @@ public sealed partial class DesktopController : IDisposable
     private readonly object sync = new();
     private readonly object liveCodeSync = new();
     private readonly object hygieneSync = new();
+    private readonly object auditCacheSync = new();
     private string? liveCodeKey;
     private long liveCodeExpires, hygieneExpires, nextEventsFetch;
+    private long childAlertsExpires, coworkExpires, envPollutionExpires, desktopPolicyExpires;
+    private bool coworkCachedTun;
     private int hygienePort = -1;
     private HygieneReport hygieneCache = new(false, true, 0, 0, "未检测到运行中的 Claude Desktop 进程。");
+    private ChildConnectionAlert[] childAlertsCache = [];
+    private CoworkVmStatus coworkCache = new(false, false, false, false, "未检测到 Cowork 虚拟机服务或虚拟机镜像目录。");
+    private EnvPollutionReport envPollutionCache = new(false, [], "未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。");
+    private DesktopPolicyStatus desktopPolicyCache = new(false, "", false, false, "未启用 Claude Desktop 注册表出口策略。");
     private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
+    private NetworkEvents? networkEvents;
     private CancellationTokenSource? checking;
     private Task? loop;
     private volatile bool manual;
     private bool configured;
-    private int reset;
 
     public Settings Settings { get; private set; }
     public Dashboard Current { get; private set; } = Session.Unknown("等待检查保护服务。");
@@ -42,22 +47,27 @@ public sealed partial class DesktopController : IDisposable
     public void Start()
     {
         if (loop != null) return;
-        NetworkChange.NetworkAddressChanged += Invalidate;
-        SystemEvents.PowerModeChanged += PowerChanged;
+        networkEvents = new NetworkEvents();
+        networkEvents.Changed += OnNetworkChanged;
         loop = Task.Run(Watch);
         _ = Task.Run(() => DiagnosticPipe.Serve(this, stop.Token));
     }
 
-    private void PowerChanged(object sender, PowerModeChangedEventArgs e)
-    {
-        if (e.Mode is PowerModes.Suspend or PowerModes.Resume) Invalidate(sender, e);
-    }
-    private void Invalidate(object? sender, EventArgs args)
+    private void OnNetworkChanged(string reason)
     {
         InvalidateResults();
-        Interlocked.Exchange(ref reset, 1);
-        Interrupt();
+        session.NotifyNetworkChanged(reason);
+        if (!session.Live || Settings.AutoBlockUnsafeExit || Settings.Client is "LocalProxy" or "VpnInterface")
+            Interrupt();
         try { wake.Release(); } catch (SemaphoreFullException) { }
+    }
+
+    private void StopNetworkEvents()
+    {
+        var ev = Interlocked.Exchange(ref networkEvents, null);
+        if (ev is null) return;
+        ev.Changed -= OnNetworkChanged;
+        ev.Dispose();
     }
 
     private void Interrupt()
@@ -108,8 +118,6 @@ public sealed partial class DesktopController : IDisposable
         lock (sync) checking = active;
         try
         {
-            if (Interlocked.Exchange(ref reset, 0) == 1)
-                Publish(await session.Halt("网络或电源状态变化，正在重新验证。", manual));
             var state = await session.Step(Settings, manual, configured, explicitCheck, Publish, active.Token);
             if (session.Connected && (explicitCheck || session.HasNewDrops || Environment.TickCount64 >= nextEventsFetch))
             {
@@ -175,7 +183,8 @@ public sealed partial class DesktopController : IDisposable
         a.ProxyEndpoint != b.ProxyEndpoint || a.ProxyProtocol != b.ProxyProtocol ||
         a.VpnAdapter != b.VpnAdapter ||
         a.BootGuard != b.BootGuard || a.AutoBlockUnsafeExit != b.AutoBlockUnsafeExit ||
-        a.AllowedCountries != b.AllowedCountries || a.LockedExitIp != b.LockedExitIp;
+        a.AllowedCountries != b.AllowedCountries || a.LockedExitIp != b.LockedExitIp ||
+        a.SyncDesktopProxyPolicy != b.SyncDesktopProxyPolicy;
 
     private static bool PreferenceChanged(Settings a, Settings b) =>
         a.AutoStart != b.AutoStart || a.Notifications != b.Notifications ||
@@ -221,6 +230,7 @@ public sealed partial class DesktopController : IDisposable
             if (proxyChanged)
             {
                 InvalidateResults();
+                lock (auditCacheSync) { coworkExpires = 0; desktopPolicyExpires = 0; }
                 Publish(await session.Halt("正在应用设置。", manual));
             }
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
@@ -230,8 +240,8 @@ public sealed partial class DesktopController : IDisposable
             {
                 session.ClearExit();
                 lock (historySync) exits = new ExitTracker();
-                if (!proxyChanged && (Current.Ip.Length > 0 || Current.Country.Length > 0 || Current.Location.Length > 0 || Current.Alert.Length > 0))
-                    Publish(Current with { Ip = "", Country = "", Location = "", Alert = "", AsnTier = "" });
+                if (!proxyChanged && (Current.Ip.Length > 0 || Current.Country.Length > 0 || Current.Location.Length > 0 || Current.Alert.Length > 0 || Current.IpStabilityAlert.Length > 0))
+                    Publish(Current with { Ip = "", Country = "", Location = "", Alert = "", AsnTier = "", IpStabilityAlert = "" });
             }
             if (proxyChanged || (!configured && !prefChanged))
             {
@@ -306,6 +316,13 @@ public sealed partial class DesktopController : IDisposable
             view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
         var ev = session.EventsSnapshot();
         var hygiene = CachedHygiene(view.Port);
+        var childAlerts = CachedChildAlerts(path, discovered.Select(b => b.Path));
+        var cowork = CachedCoworkVm(options.Tun);
+        var envPollution = CachedEnvPollution();
+        var desktopPolicy = CachedDesktopPolicy();
+        string ipStabilitySummary = "";
+        try { ipStabilitySummary = ExitPolicy.EvaluateIpStability(Current.Ip, store.RecentExitIps(30)).Summary; }
+        catch { }
         return baseSnap with
         {
             TotalDrops = ev.Total,
@@ -313,8 +330,84 @@ public sealed partial class DesktopController : IDisposable
             EventsSubscribed = ev.Subscribed,
             BootGuardActive = ev.BootGuard,
             OrphanCount = hygiene.OrphanCount,
-            HygieneSummary = hygiene.Summary
+            HygieneSummary = hygiene.Summary,
+            ChildAlerts = childAlerts,
+            CoworkVmRunning = cowork.ServiceRunning,
+            CoworkVmDetail = cowork.Summary,
+            DesktopPolicyActive = desktopPolicy.Active,
+            DesktopPolicyDetail = desktopPolicy.Detail,
+            EnvPollutionSummary = envPollution.Summary,
+            IpStabilitySummary = ipStabilitySummary
         };
+    }
+
+    private ChildConnectionAlert[] CachedChildAlerts(string? desktopPath, IEnumerable<string>? codePaths)
+    {
+        long now = Environment.TickCount64;
+        lock (auditCacheSync)
+            if (now < childAlertsExpires)
+                return childAlertsCache;
+        ChildConnectionAlert[] fresh;
+        try { fresh = ProcessHygiene.AuditChildNetwork(desktopPath, codePaths); }
+        catch { fresh = []; }
+        lock (auditCacheSync)
+        {
+            childAlertsCache = fresh;
+            childAlertsExpires = Environment.TickCount64 + 5000;
+        }
+        return fresh;
+    }
+
+    private CoworkVmStatus CachedCoworkVm(bool hostUsesTun)
+    {
+        long now = Environment.TickCount64;
+        lock (auditCacheSync)
+            if (coworkCachedTun == hostUsesTun && now < coworkExpires)
+                return coworkCache;
+        CoworkVmStatus fresh;
+        try { fresh = ProcessHygiene.InspectCoworkVm(hostUsesTun); }
+        catch { fresh = new(false, false, false, false, "无法检测 Cowork 虚拟机状态。"); }
+        lock (auditCacheSync)
+        {
+            coworkCache = fresh;
+            coworkCachedTun = hostUsesTun;
+            coworkExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
+    }
+
+    private EnvPollutionReport CachedEnvPollution()
+    {
+        long now = Environment.TickCount64;
+        lock (auditCacheSync)
+            if (now < envPollutionExpires)
+                return envPollutionCache;
+        EnvPollutionReport fresh;
+        try { fresh = CliIntegration.AuditClaudeEnvPollution(); }
+        catch { fresh = new(false, [], "无法检测 Claude Code 环境变量污染状态。"); }
+        lock (auditCacheSync)
+        {
+            envPollutionCache = fresh;
+            envPollutionExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
+    }
+
+    private DesktopPolicyStatus CachedDesktopPolicy()
+    {
+        long now = Environment.TickCount64;
+        lock (auditCacheSync)
+            if (now < desktopPolicyExpires)
+                return desktopPolicyCache;
+        DesktopPolicyStatus fresh;
+        try { fresh = DesktopProxyPolicy.Inspect(); }
+        catch { fresh = new(false, "", false, false, "无法读取 Claude Desktop 注册表策略状态。"); }
+        lock (auditCacheSync)
+        {
+            desktopPolicyCache = fresh;
+            desktopPolicyExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
     }
 
     private HygieneReport CachedHygiene(int expectedPort)
@@ -390,6 +483,50 @@ public sealed partial class DesktopController : IDisposable
         int p = Current.TunnelOk && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort
             : Settings.FixedPort is >= 30000 and <= 46000 ? Settings.FixedPort : 0;
         return p == 0 ? "" : CliIntegration.Wsl2ProxySnippet(p);
+    }
+
+    public DesktopCleanupReport InspectDesktopCleanup() => DesktopCleanup.Inspect();
+
+    public DesktopCleanupReport RunDesktopCleanup(string rootPath) => DesktopCleanup.Apply(rootPath);
+
+    public (bool Ok, string Message) ToggleClaudeIdeEnv(bool enable)
+    {
+        if (!enable)
+        {
+            var removed = CliIntegration.UninstallClaudeIdeEnv();
+            lock (auditCacheSync) envPollutionExpires = 0;
+            return removed;
+        }
+        int fixedPort = Settings.FixedPort;
+        if (fixedPort is < 30000 or > 46000)
+            return (false, "同步 IDE 环境变量前请先在设置中配置固定专用代理端口（30000-46000）并保存。");
+        var installed = CliIntegration.InstallClaudeIdeEnv(fixedPort);
+        lock (auditCacheSync) envPollutionExpires = 0;
+        return installed;
+    }
+
+    public string EcosystemRulesSnippet(string format) => CliIntegration.EcosystemProxyRulesSnippet(format);
+
+    public EnvPollutionReport AuditClaudeEnv()
+    {
+        var fresh = CliIntegration.AuditClaudeEnvPollution();
+        lock (auditCacheSync)
+        {
+            envPollutionCache = fresh;
+            envPollutionExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
+    }
+
+    public DesktopPolicyStatus InspectDesktopPolicy()
+    {
+        var fresh = DesktopProxyPolicy.Inspect();
+        lock (auditCacheSync)
+        {
+            desktopPolicyCache = fresh;
+            desktopPolicyExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
     }
 
     public Task<string> LaunchClaudeCodeAsync()
@@ -544,11 +681,7 @@ public sealed partial class DesktopController : IDisposable
             var result = await session.ReleaseAsync(timeout.Token);
             if (result.Ok)
             {
-                if (loop != null)
-                {
-                    NetworkChange.NetworkAddressChanged -= Invalidate;
-                    SystemEvents.PowerModeChanged -= PowerChanged;
-                }
+                StopNetworkEvents();
                 stop.Cancel();
                 session.Dispose();
             }
@@ -567,11 +700,7 @@ public sealed partial class DesktopController : IDisposable
     public void Dispose()
     {
         if (stop.IsCancellationRequested) return;
-        if (loop != null)
-        {
-            NetworkChange.NetworkAddressChanged -= Invalidate;
-            SystemEvents.PowerModeChanged -= PowerChanged;
-        }
+        StopNetworkEvents();
         stop.Cancel();
         Interrupt();
         if (gate.Wait(TimeSpan.FromSeconds(2)))

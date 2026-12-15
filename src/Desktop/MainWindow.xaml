@@ -123,6 +123,12 @@
                                 <TextBlock x:Name="HygieneAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
+                        <Border x:Name="RiskAlertBar" Visibility="Collapsed" Background="#FFF3DA" BorderBrush="#F0D09A" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,12">
+                            <DockPanel>
+                                <Button x:Name="RiskAlertAction" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="查看连接状态" Click="ConnectionsClicked" Visibility="Collapsed" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="RiskAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                            </DockPanel>
+                        </Border>
                         <Border Style="{StaticResource Card}" Padding="22,14" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
@@ -180,6 +186,9 @@
                                         <TextBlock Style="{StaticResource Title}" Text="保护检查" VerticalAlignment="Center"/>
                                         <Border x:Name="BlockedDropsBadge" Visibility="Collapsed" Background="#FFF1D7" CornerRadius="6" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
                                             <TextBlock x:Name="BlockedDropsLabel" FontSize="12" FontWeight="SemiBold" Foreground="#80460B"/>
+                                        </Border>
+                                        <Border x:Name="DesktopPolicyBadge" Visibility="Collapsed" Background="#DCF6EE" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="官方策略已同步" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
                                         </Border>
                                     </StackPanel>
                                 </DockPanel>
@@ -512,7 +521,7 @@
                                 </ItemsControl>
                             </StackPanel>
                         </Border>
-                        <Border Style="{StaticResource Card}" Padding="22,16">
+                        <Border Style="{StaticResource Card}" Padding="22,16" Margin="0,0,0,14">
                             <StackPanel>
                                 <DockPanel>
                                     <Button x:Name="ConnCleanOrphansButton" DockPanel.Dock="Right" Content="清理残留进程" Click="CleanOrphansClicked" Padding="12,5" MinHeight="30" FontSize="12.5" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
@@ -555,6 +564,80 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}" Padding="22,16">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,10">
+                                    <Border x:Name="ChildLeakBadge" DockPanel.Dock="Right" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ChildLeakBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                    </Border>
+                                    <TextBlock Style="{StaticResource Title}" Text="进程树外网与防封环境监测" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock Text="派生子进程外网连接" FontWeight="SemiBold" FontSize="13.5" Margin="0,2,0,6"/>
+                                <Border x:Name="ChildLeakOkBanner" Background="#DCF6EE" CornerRadius="8" Padding="11,8" Margin="0,0,0,10">
+                                    <TextBlock Text="未发现 Claude 派生子进程直连外网。" FontSize="12.5" FontWeight="SemiBold" Foreground="#066A55"/>
+                                </Border>
+                                <ItemsControl x:Name="ChildLeakList" Visibility="Collapsed" Margin="0,0,0,10">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#FEEAE7" CornerRadius="7" Padding="10,7" Margin="0,0,0,6">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="136"/>
+                                                        <ColumnDefinition Width="82"/>
+                                                        <ColumnDefinition Width="132"/>
+                                                        <ColumnDefinition/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{Binding ProcessName}" FontWeight="SemiBold" FontSize="12.5" Foreground="#9D3026" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ProcessName}" Margin="0,0,6,0"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding PidText}" FontFamily="Consolas" FontSize="12" Foreground="#9D3026" VerticalAlignment="Center"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding ParentRole}" FontSize="12" Foreground="#78410A" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ParentRole}" Margin="0,0,8,0"/>
+                                                    <TextBlock Grid.Column="3" Text="{Binding Remote}" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="#9D3026" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Remote}"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Cowork VM 状态" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <Border x:Name="EnvCoworkBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock x:Name="EnvCoworkBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                        </Border>
+                                        <TextBlock x:Name="EnvCoworkDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    </Grid>
+                                </Border>
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="官方桌面代理策略" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <Border x:Name="EnvPolicyBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock x:Name="EnvPolicyBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                        </Border>
+                                        <TextBlock x:Name="EnvPolicyDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    </Grid>
+                                </Border>
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="出口 IP 稳定度" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <Border x:Name="EnvStabilityBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock x:Name="EnvStabilityBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                        </Border>
+                                        <TextBlock x:Name="EnvStabilityDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    </Grid>
+                                </Border>
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9,0,2">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="环境变量污染检测" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <Border x:Name="EnvPollutionBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                            <TextBlock x:Name="EnvPollutionBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                        </Border>
+                                        <TextBlock x:Name="EnvPollutionDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                    </Grid>
+                                </Border>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -606,6 +689,8 @@
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,16,0,14"/>
                                 <CheckBox x:Name="BootGuardCheck" Content="启用开机早期防漏（WFP Boot-Time）"/>
                                 <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="在系统启动 BFE 初始化阶段即阻断 Claude 联网，直到保护服务与代理就绪。修改后点击下方「保存设置」生效。"/>
+                                <CheckBox x:Name="SyncDesktopProxyPolicyCheck" Content="同步官方 Claude Desktop 代理策略（允许从开始菜单 / 任务栏直接安全启动）" Margin="0,12,0,0"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="写入 HKCU\SOFTWARE\Policies\Claude\egressProxyUrl 并在退出/关闭时自动还原；若已有管理员策略则自动保留不覆盖。修改后点击下方「保存设置」生效。"/>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource Card}">
@@ -674,7 +759,7 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="Claude Code Hook 门禁（UserPromptSubmit）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                                <TextBlock Text="Claude Code 双重 Hook 门禁（SessionStart + UserPromptSubmit）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                                 <Border x:Name="HookIntegrationBadge" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                                     <TextBlock x:Name="HookIntegrationBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                                 </Border>
@@ -684,7 +769,25 @@
                                         <Button x:Name="HookIntegrationButton" Grid.Column="1" Content="安装" Click="ToggleClaudeHookClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     </Grid>
                                 </Border>
-                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10,0,2">
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="IDE 插件（VS Code / Cursor / JetBrains）防漏环境同步" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                                <Border x:Name="IdeEnvBadge" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock x:Name="IdeEnvBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </StackPanel>
+                                            <TextBlock x:Name="IdeEnvDetail" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button x:Name="IdeEnvButton" Grid.Column="1" Content="安装" Click="ToggleIdeEnvClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                    </Grid>
+                                </Border>
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition/>
@@ -701,6 +804,17 @@
                                         </StackPanel>
                                         <Button x:Name="CopyWslSnippetButton" Grid.Column="1" Content="复制 WSL2 代理片段" Click="CopyWslSnippetClicked" Padding="12,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     </Grid>
+                                </Border>
+                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10,0,2">
+                                    <StackPanel>
+                                        <TextBlock Text="Claude 生态全域名代理规则" FontWeight="SemiBold" FontSize="13.5"/>
+                                        <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,8" Text="覆盖 claude.ai、api.anthropic.com、Cloudflare、Stripe、Persona 等 12 个核心与风控验证域名，确保浏览器与代理规则一致。"/>
+                                        <WrapPanel>
+                                            <Button x:Name="CopyClashRulesButton" Content="复制 Clash 规则" Tag="clash" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32" Margin="0,0,8,0"/>
+                                            <Button x:Name="CopySingBoxRulesButton" Content="复制 sing-box 规则" Tag="singbox" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32" Margin="0,0,8,0"/>
+                                            <Button x:Name="CopyV2rayRulesButton" Content="复制 v2rayN 域名" Tag="v2rayn" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32"/>
+                                        </WrapPanel>
+                                    </StackPanel>
                                 </Border>
                             </StackPanel>
                         </Border>
@@ -749,6 +863,19 @@
                         </Border>
                         <Button x:Name="SavePreferences" Style="{StaticResource Primary}" Content="保存设置" Click="SaveSettings" HorizontalAlignment="Left"/>
                         <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+                            <StackPanel>
+                                <TextBlock Text="本地登录痕迹安全清理" Style="{StaticResource Title}"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,8,0,0" Text="先只读盘点 Claude Desktop 本地登录会话、设备指纹与缓存目录，不删除任何文件。清理需先退出 Claude Desktop，始终完整保留 MCP 配置（claude_desktop_config.json）、git-worktrees.json、Local State、Preferences 与 Claude Code 会话。"/>
+                                <WrapPanel Margin="0,12,0,0">
+                                    <Button x:Name="InspectCleanupButton" Content="盘点本地登录痕迹" Click="InspectCleanupClicked" Margin="0,0,10,0" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="ApplyCleanupButton" Content="清理登录痕迹（保留 MCP 与工作文件）" Click="ApplyCleanupClicked" Foreground="#963C2E" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+                                </WrapPanel>
+                                <Border Background="#F4F8F9" CornerRadius="8" Padding="12,10" Margin="0,12,0,0">
+                                    <TextBlock x:Name="CleanupSummaryText" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap" Text="点击「盘点本地登录痕迹」只读扫描本机 Claude Desktop 数据目录；确认存在可清理项后才可启用清理按钮。"/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}" Margin="0,16,0,0">
                             <StackPanel>
                                 <TextBlock Text="版本与更新" Style="{StaticResource Title}"/>
                                 <StackPanel Orientation="Horizontal" Margin="0,12,0,0">

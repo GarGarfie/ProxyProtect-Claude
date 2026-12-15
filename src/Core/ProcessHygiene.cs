@@ -1,4 +1,8 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -6,6 +10,8 @@ namespace RouteProtect.Core;
 
 public sealed record HygieneReport(bool AnyRunning, bool AllProtected, int RootCount, int OrphanCount, string Summary);
 public sealed record OrphanProcess(int Pid, string Name, string Path, DateTime StartTimeUtc);
+public sealed record ChildConnectionAlert(int Pid, string ProcessName, int ParentPid, string ParentRole, string RemoteAddress, int RemotePort);
+public sealed record CoworkVmStatus(bool ServiceInstalled, bool ServiceRunning, bool VmBundlesPresent, bool RiskWarning, string Summary);
 
 public static class ProcessHygiene
 {
@@ -80,6 +86,59 @@ public static class ProcessHygiene
     private static extern int NtQueryInformationProcess(SafeProcessHandle processHandle,
         int processInformationClass, IntPtr processInformation, uint processInformationLength, out uint returnLength);
 
+    private const uint Th32csSnapProcess = 0x00000002;
+    private const uint ScManagerConnect = 1;
+    private const uint ServiceQueryStatus = 4;
+    private const uint ServiceRunningState = 4;
+    private const uint ServiceStartPendingState = 2;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry32W
+    {
+        public uint DwSize;
+        public uint CntUsage;
+        public uint Th32ProcessID;
+        public IntPtr Th32DefaultHeapID;
+        public uint Th32ModuleID;
+        public uint CntThreads;
+        public uint Th32ParentProcessID;
+        public int PcPriClassBase;
+        public uint DwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string SzExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedTcpTable([Out] byte[] table, ref int size, bool sorted,
+        int family, int tableClass, int reserved);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManagerW(string? machine, string? database, uint access);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatusEx(IntPtr handle, int infoLevel,
+        [Out] uint[] status, int size, out int needed);
+
+    [DllImport("advapi32.dll")]
+    private static extern bool CloseServiceHandle(IntPtr handle);
+
+    internal sealed record ProcessNode(int Pid, int ParentPid, string ExeName, string? ImagePath, DateTime? StartTimeUtc);
+    internal sealed record TcpEndpointRow(int Pid, int State, IPAddress Remote, int RemotePort);
     internal sealed record ProcessSnapshot(int Pid, int? ParentPid, string Path, string? CommandLine, DateTime StartTimeUtc);
 
     public static string? QueryCommandLine(int pid)
@@ -610,5 +669,303 @@ public static class ProcessHygiene
         if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
             return trimmed[1..^1].Trim();
         return trimmed;
+    }
+
+    public static ChildConnectionAlert[] AuditChildNetwork(string? claudeDesktopPath, IEnumerable<string>? claudeCodePaths = null)
+    {
+        var tree = SnapshotProcessTree();
+        if (tree.Count == 0) return [];
+
+        var connections = new List<TcpEndpointRow>();
+        ReadActiveTcpConnections(ipv6: false, connections);
+        ReadActiveTcpConnections(ipv6: true, connections);
+        if (connections.Count == 0) return [];
+
+        return EvaluateChildConnections(tree, connections, claudeDesktopPath, claudeCodePaths, GuardProtocol.Worker);
+    }
+
+    internal static ChildConnectionAlert[] EvaluateChildConnections(
+        IReadOnlyList<ProcessNode> processTree,
+        IReadOnlyList<TcpEndpointRow> connections,
+        string? claudeDesktopPath,
+        IEnumerable<string>? claudeCodePaths,
+        string? workerExePath = null)
+    {
+        if (processTree.Count == 0 || connections.Count == 0) return [];
+
+        var codePathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (claudeCodePaths is not null)
+        {
+            foreach (var p in claudeCodePaths)
+            {
+                if (string.IsNullOrWhiteSpace(p)) continue;
+                try { codePathSet.Add(Path.GetFullPath(p)); } catch { }
+            }
+        }
+
+        string? normalizedWorker = null;
+        if (!string.IsNullOrWhiteSpace(workerExePath))
+        {
+            try { normalizedWorker = Path.GetFullPath(workerExePath); } catch { }
+        }
+
+        var byPid = new Dictionary<int, ProcessNode>(processTree.Count);
+        var childrenByParent = new Dictionary<int, List<ProcessNode>>();
+        foreach (var node in processTree)
+        {
+            if (node.Pid <= 4) continue;
+            byPid[node.Pid] = node;
+            if (node.ParentPid > 4)
+            {
+                if (!childrenByParent.TryGetValue(node.ParentPid, out var list))
+                {
+                    list = [];
+                    childrenByParent[node.ParentPid] = list;
+                }
+                list.Add(node);
+            }
+        }
+
+        bool IsDesktopImage(ProcessNode n) =>
+            !string.IsNullOrWhiteSpace(n.ImagePath) && IsDesktopRootExe(n.ImagePath, claudeDesktopPath);
+
+        bool IsCodeImage(ProcessNode n)
+        {
+            if (string.IsNullOrWhiteSpace(n.ImagePath) || IsDesktopImage(n)) return false;
+            try
+            {
+                string full = Path.GetFullPath(n.ImagePath);
+                if (codePathSet.Count > 0 && codePathSet.Contains(full)) return true;
+                return Path.GetFileName(full).Equals("claude.exe", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        bool IsWorkerOrSelfClaude(ProcessNode n)
+        {
+            if (IsDesktopImage(n) || IsCodeImage(n)) return true;
+            if (!string.IsNullOrWhiteSpace(n.ImagePath) && !string.IsNullOrWhiteSpace(normalizedWorker))
+            {
+                try
+                {
+                    if (Path.GetFullPath(n.ImagePath).Equals(normalizedWorker, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        // Seed BFS with live Claude Desktop & Claude Code processes.
+        var queue = new Queue<(ProcessNode Node, string Role)>();
+        var visited = new HashSet<int>();
+        foreach (var node in byPid.Values)
+        {
+            if (IsDesktopImage(node) && visited.Add(node.Pid))
+                queue.Enqueue((node, "Claude Desktop"));
+            else if (IsCodeImage(node) && visited.Add(node.Pid))
+                queue.Enqueue((node, "Claude Code"));
+        }
+
+        var descendants = new Dictionary<int, (ProcessNode Node, string ParentRole)>();
+        while (queue.Count > 0)
+        {
+            var (parent, role) = queue.Dequeue();
+            if (!childrenByParent.TryGetValue(parent.Pid, out var kids)) continue;
+            foreach (var child in kids)
+            {
+                if (!visited.Add(child.Pid)) continue;
+                // Guard against PID reuse: child must not predate parent by more than 2 seconds.
+                if (parent.StartTimeUtc.HasValue && child.StartTimeUtc.HasValue &&
+                    child.StartTimeUtc.Value < parent.StartTimeUtc.Value.AddSeconds(-2))
+                    continue;
+
+                if (!IsWorkerOrSelfClaude(child))
+                    descendants[child.Pid] = (child, role);
+                queue.Enqueue((child, role));
+            }
+        }
+
+        if (descendants.Count == 0) return [];
+
+        var alerts = new List<ChildConnectionAlert>();
+        var dedup = new HashSet<(int Pid, string Remote, int Port)>();
+        foreach (var row in connections)
+        {
+            if (row.State is not (3 or 5)) continue; // SYN_SENT (3) or ESTABLISHED (5)
+            if (!descendants.TryGetValue(row.Pid, out var info)) continue;
+
+            IPAddress remote = row.Remote.IsIPv4MappedToIPv6 ? row.Remote.MapToIPv4() : row.Remote;
+            if (IsLoopbackOrUnspecified(remote)) continue;
+
+            string remoteText = remote.ToString();
+            if (!dedup.Add((row.Pid, remoteText, row.RemotePort))) continue;
+            string procName = !string.IsNullOrWhiteSpace(info.Node.ImagePath)
+                ? Path.GetFileName(info.Node.ImagePath)
+                : info.Node.ExeName;
+            alerts.Add(new ChildConnectionAlert(row.Pid, procName, info.Node.ParentPid, info.ParentRole, remoteText, row.RemotePort));
+        }
+
+        return alerts
+            .OrderBy(a => a.ParentRole, StringComparer.Ordinal)
+            .ThenBy(a => a.ProcessName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(a => a.Pid)
+            .ThenBy(a => a.RemotePort)
+            .ToArray();
+    }
+
+    public static CoworkVmStatus InspectCoworkVm(bool hostUsesTun)
+    {
+        bool installed = false;
+        bool running = false;
+        IntPtr manager = OpenSCManagerW(null, null, ScManagerConnect);
+        if (manager != IntPtr.Zero)
+        {
+            try
+            {
+                IntPtr service = OpenServiceW(manager, "CoworkVMService", ServiceQueryStatus);
+                if (service != IntPtr.Zero)
+                {
+                    installed = true;
+                    try
+                    {
+                        var status = new uint[9];
+                        if (QueryServiceStatusEx(service, 0, status, 36, out _))
+                            running = status[1] is ServiceRunningState or ServiceStartPendingState;
+                    }
+                    finally { CloseServiceHandle(service); }
+                }
+            }
+            catch { }
+            finally { CloseServiceHandle(manager); }
+        }
+
+        bool bundlesPresent = false;
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            string claudeData = Path.Combine(localAppData, "Claude-Data", "claude_pzs8sxrjxfjjc");
+            bundlesPresent = IsSafeExistingDirectory(Path.Combine(claudeData, "vm_bundles")) ||
+                             IsSafeExistingDirectory(Path.Combine(claudeData, "claude-code-vm"));
+        }
+
+        return BuildCoworkVmStatus(installed, running, bundlesPresent, hostUsesTun);
+    }
+
+    internal static CoworkVmStatus BuildCoworkVmStatus(
+        bool serviceInstalled, bool serviceRunning, bool vmBundlesPresent, bool hostUsesTun)
+    {
+        bool riskWarning = serviceRunning && !hostUsesTun;
+        string summary;
+        if (riskWarning)
+        {
+            summary = "检测到 CoworkVMService 正在运行且宿主机未开启 TUN 模式；虚拟机内流量不经宿主机应用代理，可能绕过代理直连公网。";
+        }
+        else if (serviceRunning && hostUsesTun)
+        {
+            summary = "检测到 CoworkVMService 正在运行，宿主机已启用 TUN 模式，请确认代理客户端已接管虚拟网卡流量。";
+        }
+        else if (serviceInstalled || vmBundlesPresent)
+        {
+            summary = "检测到 Cowork 虚拟机组件已存在，但 CoworkVMService 当前未运行。";
+        }
+        else
+        {
+            summary = "未检测到 Cowork 虚拟机服务或虚拟机镜像目录。";
+        }
+
+        return new CoworkVmStatus(serviceInstalled, serviceRunning, vmBundlesPresent, riskWarning, summary);
+    }
+
+    private static List<ProcessNode> SnapshotProcessTree()
+    {
+        var nodes = new List<ProcessNode>();
+        IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+            return nodes;
+        try
+        {
+            var entry = new ProcessEntry32W { DwSize = (uint)Marshal.SizeOf<ProcessEntry32W>() };
+            if (!Process32FirstW(snap, ref entry)) return nodes;
+            do
+            {
+                int pid = unchecked((int)entry.Th32ProcessID);
+                int ppid = unchecked((int)entry.Th32ParentProcessID);
+                if (pid <= 4) continue;
+                string? imagePath = LocalPorts.ProcessImagePath(pid);
+                DateTime? startUtc = ProxyAdapter.ProcessStartTimeUtc(pid);
+                nodes.Add(new ProcessNode(pid, ppid, entry.SzExeFile ?? "", imagePath, startUtc));
+            }
+            while (Process32NextW(snap, ref entry));
+        }
+        catch { }
+        finally { CloseHandle(snap); }
+        return nodes;
+    }
+
+    private static void ReadActiveTcpConnections(bool ipv6, List<TcpEndpointRow> output)
+    {
+        int size = 32768;
+        for (int attempt = 0; attempt < 4 && size is >= 4 and <= 16777216; ++attempt)
+        {
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(size);
+            try
+            {
+                size = buffer.Length;
+                uint err = GetExtendedTcpTable(buffer, ref size, false, ipv6 ? 23 : 2, 4, 0);
+                if (err == 122) continue;
+                if (err != 0 || size < 4 || size > buffer.Length) return;
+
+                ReadOnlySpan<byte> table = buffer.AsSpan(0, size);
+                int count = BinaryPrimitives.ReadInt32LittleEndian(table);
+                int stride = ipv6 ? 56 : 24;
+                if (count < 0 || count > (table.Length - 4) / stride) return;
+
+                for (int i = 0; i < count; ++i)
+                {
+                    var row = table.Slice(4 + i * stride, stride);
+                    int state = BinaryPrimitives.ReadInt32LittleEndian(row[(ipv6 ? 48 : 0)..]);
+                    if (state is not (3 or 5)) continue;
+                    int pid = BinaryPrimitives.ReadInt32LittleEndian(row[^4..]);
+                    if (pid <= 4) continue;
+
+                    IPAddress remote = ipv6
+                        ? new IPAddress(row[24..40], BinaryPrimitives.ReadUInt32LittleEndian(row[40..]))
+                        : new IPAddress(row[12..16]);
+                    int remotePort = BinaryPrimitives.ReadUInt16BigEndian(row[(ipv6 ? 44 : 16)..]);
+                    output.Add(new TcpEndpointRow(pid, state, remote, remotePort));
+                }
+                return;
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+        }
+    }
+
+    private static bool IsLoopbackOrUnspecified(IPAddress ip) =>
+        IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any);
+
+    private static bool IsSafeExistingDirectory(string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (full.Length < 4 || !char.IsAsciiLetter(full[0]) || full[1] != ':' || full[2] != '\\')
+                return false;
+            if (new DriveInfo(full[..3]).DriveType != DriveType.Fixed) return false;
+            if (!Directory.Exists(full)) return false;
+
+            string? cur = full;
+            while (!string.IsNullOrEmpty(cur))
+            {
+                if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                string? parent = Path.GetDirectoryName(cur);
+                if (string.IsNullOrEmpty(parent) || parent.Equals(cur, StringComparison.OrdinalIgnoreCase))
+                    break;
+                cur = parent;
+            }
+            return true;
+        }
+        catch { return false; }
     }
 }

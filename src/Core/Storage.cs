@@ -182,6 +182,28 @@ internal sealed class Storage
         return list;
     }
 
+    internal IReadOnlyList<(DateTime Time, string Ip)> RecentExitIps(int days = 30)
+    {
+        long since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 90)).Ticks;
+        using var db = Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化') ORDER BY id ASC LIMIT 2000";
+        cmd.Parameters.AddWithValue("$time", since);
+        using var rows = cmd.ExecuteReader();
+        var list = new List<(DateTime Time, string Ip)>();
+        while (rows.Read())
+        {
+            string reason = rows.GetString(1);
+            var parts = reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && parts[0] == "出口" &&
+                System.Net.IPAddress.TryParse(parts[1], out var ip) && GuardProtocol.PublicIp(ip))
+            {
+                list.Add((new DateTime(rows.GetInt64(0), DateTimeKind.Utc), ip.ToString()));
+            }
+        }
+        return list;
+    }
+
     public void Export(string path)
     {
         static string Csv(string s) => "\"" + (s.TrimStart().FirstOrDefault() is '=' or '+' or '-' or '@' ? "'" : "") +

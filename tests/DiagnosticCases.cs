@@ -14,16 +14,28 @@ internal static class DiagnosticCases
     internal static async Task Run()
     {
         var all = CheckCatalog.Select("deep");
-        Expect(all.Length == 20 && all.Distinct().Count() == 20 && CheckCatalog.Select("local").All(id => !CheckCatalog.Remote(id)),
+        Expect(all.Length == 21 && all.Distinct().Count() == 21 && CheckCatalog.Select("local").All(id => !CheckCatalog.Remote(id)),
             "catalog classification");
         Expect(CheckCatalog.Remote("25") && CheckCatalog.Select("tunnel").Contains("25") &&
-            !CheckCatalog.Remote("26") && CheckCatalog.Select("local").Contains("26"),
-            "check 25/26 catalog classification");
+            !CheckCatalog.Remote("26") && CheckCatalog.Select("local").Contains("26") &&
+            CheckCatalog.Remote("27") && CheckCatalog.Select("tunnel").Contains("27") && CheckCatalog.Select("deep").Contains("27"),
+            "check 25/26/27 catalog classification");
         Expect(CheckCatalog.Notice("local") == "" && CheckCatalog.Notice("deep").Contains("proxycheck.io") &&
-            CheckCatalog.Notice("tunnel").Contains("claude.ai") && CheckCatalog.Notice("tunnel").Contains("stun.cloudflare.com"), "consent scope");
+            CheckCatalog.Notice("tunnel").Contains("claude.ai") && CheckCatalog.Notice("tunnel").Contains("stun.cloudflare.com") &&
+            CheckCatalog.Notice("tunnel").Contains("api6.ipify.org"), "consent scope");
         Expect(LocalChecks.TimezoneCheck("JP", TimeSpan.FromHours(9)).Level == "通过", "timezone match JP +9");
         Expect(LocalChecks.TimezoneCheck("US", TimeSpan.FromHours(8)).Level == "提醒", "timezone mismatch US +8");
         Expect(LocalChecks.TimezoneCheck("", TimeSpan.FromHours(8)).Level == "信息", "timezone unknown country");
+        var v6DirectLeak = RemoteChecks.ClassifyIpv6DirectProbe([System.Net.IPAddress.Parse("2606:4700::1")], System.Net.IPAddress.Parse("2606:4700::1"));
+        Expect(v6DirectLeak.Id == "27" && v6DirectLeak.Level == "提醒" && v6DirectLeak.Detail.Contains("2606:4700::1"),
+            "Check 27 direct IPv6 egress must warn");
+        var v6Blocked = RemoteChecks.ClassifyIpv6DirectProbe([System.Net.IPAddress.Parse("2606:4700::1")], null);
+        Expect(v6Blocked.Id == "27" && v6Blocked.Level == "通过", "Check 27 blocked local global IPv6 should pass");
+        var v6None = RemoteChecks.ClassifyIpv6DirectProbe([], null);
+        Expect(v6None.Id == "27" && v6None.Level == "通过", "Check 27 no IPv6 should pass");
+        Expect(RemoteChecks.GetPublicLocalIpv6Addresses().All(ip =>
+            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && GuardProtocol.PublicIp(ip)),
+            "GetPublicLocalIpv6Addresses returned non-public IPv6");
         foreach (var id in all.Where(CheckCatalog.Remote))
         {
             try { await DiagnosticPipe.Query(id, false); throw new InvalidOperationException("CLI allowed outbound request"); }
@@ -50,6 +62,20 @@ internal static class DiagnosticCases
             null, "", "claude.ai", _ => null, false, "", "");
         Expect(vpnBypass.Level == "提醒" && vpnBypass.Detail.Contains("NO_PROXY"),
             "VpnInterface missed NO_PROXY bypass");
+        foreach (var ecoDomain in new[] { "sentry.io", "stripe.com", "challenges.cloudflare.com", "withpersona.com", "intercom.io", "statsig.anthropic.com" })
+        {
+            var ecoProxy = LocalChecks.Conflicts(new Settings { Client = "VpnInterface" },
+                null, $"*.{ecoDomain}", "", _ => null, false, "", "");
+            var ecoNoProxy = LocalChecks.Conflicts(new Settings { Client = "VpnInterface" },
+                null, "", ecoDomain, _ => null, false, "", "");
+            Expect(ecoProxy.Level == "提醒" && ecoNoProxy.Level == "提醒",
+                $"Check 09 missed ecosystem domain bypass: {ecoDomain}");
+        }
+        var envPolluted = LocalChecks.Conflicts(new Settings { Client = "VpnInterface" },
+            null, "<local>", "localhost", _ => null, false, "", "",
+            envPollution: new EnvPollutionReport(true, ["环境变量 中存在 ANTHROPIC_API_KEY。"], "检测到污染"));
+        Expect(envPolluted.Level == "提醒" && envPolluted.Detail.Contains("ANTHROPIC_API_KEY"),
+            "Check 09 did not surface env pollution warning");
         var loopRoute = LocalChecks.Routes(new Settings { Client = "LocalProxy", ProxyEndpoint = "127.0.0.1:7890" },
             new ProxySnapshot
             {
@@ -152,6 +178,7 @@ internal static class DiagnosticCases
             Expect(results.Single(r => r.Id == "01").Level == "通过","fault scenarios");
             Expect(results.Single(r => r.Id == "25") is { Level: "未知" } r25 && r25.Detail.Contains("跳过"), "check 25 attempted network without tunnel");
             Expect(results.Single(r => r.Id == "26").Level is "通过" or "提醒" or "异常", "check 26 missing or unexpected level");
+            Expect(results.Single(r => r.Id == "27") is { Level: "未知" } r27 && r27.Detail.Contains("跳过"), "check 27 attempted network without tunnel");
             string report = controller.Report();
             using var json = JsonDocument.Parse(report);
             var exits = json.RootElement.GetProperty("Recent").EnumerateArray()
@@ -160,7 +187,7 @@ internal static class DiagnosticCases
                 !report.Contains("secret label"), "JSON must preserve new IPs without reconstructing old ones");
             string cli = controller.Report("local",summary);
             Expect(cli.Contains("2606:4700:4700::1111") && !cli.Contains(marker), "CLI report exit history");
-            Expect(json.RootElement.GetProperty("Checks").GetArrayLength()==20 && !report.Contains(marker)
+            Expect(json.RootElement.GetProperty("Checks").GetArrayLength()==21 && !report.Contains(marker)
                 && !report.Contains(temp.Name) && store.Load().Manual, "report or manual state");
             controller.InvalidateResults();
             Expect(controller.Findings.All(r => r.Stale),"data not invalidated");
@@ -288,6 +315,21 @@ internal static class DiagnosticCases
             Expect(controller.Settings.AllowedCountries == "US, JP", "invalid AllowedCountries saved");
             await controller.SaveAsync(controller.Settings with { LockedExitIp = "203.0.113.1/33" });
             Expect(controller.Settings.LockedExitIp == "203.0.113.0/24", "invalid LockedExitIp saved");
+            await controller.DiagnoseAsync("24");
+            Expect(controller.Findings.Count(r => !r.Stale) == 1, "refresh before SyncDesktopProxyPolicy change");
+            await controller.SaveAsync(controller.Settings with { SyncDesktopProxyPolicy = true });
+            Expect(controller.Findings.All(r => r.Stale) && controller.Settings.SyncDesktopProxyPolicy &&
+                store.Load().Settings.SyncDesktopProxyPolicy,
+                "SyncDesktopProxyPolicy did not save or invalidate results");
+            await controller.SaveAsync(controller.Settings with { SyncDesktopProxyPolicy = false });
+            var ideNoPort = controller.ToggleClaudeIdeEnv(true);
+            Expect(!ideNoPort.Ok && ideNoPort.Message.Contains("固定专用代理端口"),
+                "ToggleClaudeIdeEnv(true) without fixed port must return clear Chinese hint");
+            Expect(controller.EcosystemRulesSnippet("clash").Contains("DOMAIN-SUFFIX,claude.ai,PROXY"),
+                "DesktopController.EcosystemRulesSnippet failed");
+            var recentIps = store.RecentExitIps(30);
+            Expect(recentIps.Count == 2 && recentIps.Any(x => x.Ip == "1.1.1.1") && recentIps.Any(x => x.Ip == "2606:4700:4700::1111"),
+                "Storage.RecentExitIps parsing failed");
             controller.ClearHistory();
             Expect(controller.Logs.Count == 0 && controller.Findings.All(r => r.CheckedAt == null)
                 && store.Recall() == null && store.Load().Manual,"clear touched settings or left history");

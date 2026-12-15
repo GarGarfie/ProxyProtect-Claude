@@ -64,17 +64,17 @@
 
 ## 网络检测
 
-「网络检测」提供 20 个可单独运行的检查项。每项附有来源、检测时间和有效期，可筛选需关注、需重测和待检测项。切换节点、修改配置或网络状态变化时，旧结果会失效。侧栏「网络检测」下方提供**「连接状态」**实时页面，可查看保护通道总览、受保护组件状态、实时活跃 TCP 连接表、**实时 WFP 内核拦截日志**（通过 `FwpmNetEventSubscribe4` 直接订阅内核丢包，无需开启 `auditpol`）、Boot-Time 开机防漏状态以及孤儿残留进程清理；请从「保护记录」查看节点切换、出口变化和阻断事件。
+「网络检测」提供 21 个可单独运行的检查项。每项附有来源、检测时间和有效期，可筛选需关注、需重测和待检测项。切换节点、修改配置或网络状态变化时，旧结果会失效。侧栏「网络检测」下方提供**「连接状态」**实时页面，可查看保护通道总览、受保护组件状态、实时活跃 TCP 连接表、**实时 WFP 内核拦截日志**（通过 `FwpmNetEventSubscribe4` 直接订阅内核丢包，无需开启 `auditpol`）、**进程树外网与防封环境监测**（派生子进程外网连接审计、Cowork VM WinNAT 提醒、官方桌面代理策略状态、48h/30d 出口稳定度与环境变量污染检查）、Boot-Time 开机防漏状态以及孤儿残留进程清理；请从「保护记录」查看节点切换、出口变化和阻断事件。
 
 | 操作 | 检查范围 |
 | --- | --- |
-| 本机快检 | 13 项本机检查，包含回环故障模拟、进程连接、内核拦截与系统事件、代理冲突、TUN、安装条件、环境变化、语言与时区-出口国家匹配（24）、Desktop 启动参数/孤儿进程残留与 WSL2 代理核对（26）。只使用本机资源和本机代理控制器 |
-| 通道检测 | 进程、旧连接、保护状态、IPv6、零依赖 UDP/WebRTC STUN 直连泄漏探测（25），以及通过专用代理测量连接、TLS、首字节耗时和站点响应 |
+| 本机快检 | 13 项本机检查，包含回环故障模拟、进程连接、内核拦截与系统事件、12 项 Claude 生态全域名代理冲突与环境变量污染审计（09）、TUN、安装条件、环境变化、语言与时区-出口国家匹配（24）、Desktop 启动参数/派生子进程外网连接/Cowork VM/桌面代理策略/WSL2 代理综合核对（26）。只使用本机资源和本机代理控制器 |
+| 通道检测 | 进程、旧连接、保护状态、IPv6、**国内外交叉校验 RFC 5389 UDP/WebRTC STUN 直连泄漏探测（25）**、**公网 IPv6 直连与双栈防漏探测（27）**，以及通过专用代理测量连接、TLS 证书签发者 MITM 检测与 HTTP 403 限流识别（17）、首字节耗时和站点响应 |
 | 联网深检 | 以上各项及出口对比、网络属性（含离线 81 项 ASN 机房/住宅分层）、服务故障和 IP 信誉。运行前列出访问范围，未建立受控通道时跳过联网项 |
 | 预览报告 | 保存前查看 JSON。报告包含检测结果、服务状态和近期事件，可能包含完整节点地址和出口 IP。分享前请检查内容 |
-| 安全登录浏览器、官方支持地区与 WebRTC 自检 | 仪表盘与托盘提供**「安全登录浏览器」**，使用独立隔离配置目录经专用代理启动 Edge/Chrome 并禁用 QUIC 与非代理 UDP WebRTC；另保留两个独立的外部浏览器检测入口（外部浏览器使用自身网络，WebRTC 页面点击开始后才请求 Cloudflare STUN） |
+| 安全登录浏览器、官方支持地区与 WebRTC 自检 | 仪表盘与托盘提供**「安全登录浏览器」**，使用独立隔离配置目录经专用代理启动 Edge/Chrome（禁用 QUIC、非代理 UDP WebRTC、扩展与后台常驻，并自动清理过期隔离浏览器进程）；另保留两个独立的外部浏览器检测入口（外部浏览器使用自身网络，WebRTC 页面点击开始后才请求 Cloudflare STUN） |
 
-01 通过本机回环连接模拟代理退出、端口仍开但变为直连、旧连接残留。它不会更改正在使用的代理或防火墙，也不会自动批准任何 Claude 版本。02、07 在保护服务连接时优先结合 WFP 内核实时拦截事件流（无需开启系统审计），其余历史事件仍受权限与日志保留范围限制。25 使用标准 RFC 5389 STUN 探测是否存在未走代理的 UDP/WebRTC 直连出口。UDP 443 只提示可能使用 QUIC。
+01 通过本机回环连接模拟代理退出、端口仍开但变为直连、旧连接残留。它不会更改正在使用的代理或防火墙，也不会自动批准任何 Claude 版本。02、07 在保护服务连接时优先结合 WFP 内核实时拦截事件流（无需开启系统审计），其余历史事件仍受权限与日志保留范围限制。25 通过国内（`stun.miwifi.com` / `stun.chat.bilibili.com`）与国际（`stun.cloudflare.com` / `stun.l.google.com`）双路 STUN 交叉探测分流直连泄漏；27 探测本机是否存在可直连公网的 IPv6 出口。UDP 443 只提示可能使用 QUIC。
 
 ## 命令行
 
@@ -94,7 +94,12 @@
 .\ccrp.exe --clean-orphans
 .\ccrp.exe --install-shell / --uninstall-shell
 .\ccrp.exe --install-hook / --uninstall-hook
+.\ccrp.exe --install-ide-env [--port 30000-46000] / --uninstall-ide-env
 .\ccrp.exe --wsl-check
+.\ccrp.exe --env-audit
+.\ccrp.exe --rules clash|singbox|v2rayn
+.\ccrp.exe --cleanup-inspect
+.\ccrp.exe --cleanup-apply --root <目录>
 ~~~
 
 ## Claude Code / CLI 保护
@@ -103,19 +108,19 @@ CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠�
 
 将 Claude Code 接入专用通道并集成开发工作流的方式：
 
-1. **受管 CLI 启动器（推荐）**：运行 `.\ccrp.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时自动注入 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 及 `DISABLE_TELEMETRY=1` / `DISABLE_ERROR_REPORTING=1` 并交互式运行已签名的 `claude.exe`）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）让 `claude` 命令自动经 `ccrp.exe` 启动，并可安装 **`~/.claude/settings.json` `UserPromptSubmit` Hook 门禁**（`--install-hook` / `--hook-gate`，通道异常时在提交提示词前毫秒级拦阻）。
-2. **可选固定回环端口（`30000–46000`）、`settings.json` 片段与 WSL2 检查**：可在「设置」指定固定监听端口、一键复制 `~/.claude/settings.json` 代理 `env` 片段（供 Claude Desktop 内置 Code 与编辑器扩展使用），并可通过「设置」或 `--wsl-check` 检查 WSL2 代理脱节风险与复制 WSL2 代理片段。
+1. **受管 CLI 启动器与双重 Hook 门禁（推荐）**：运行 `.\ccrp.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时清空 `NO_PROXY` 并自动注入 `HTTP_PROXY` / `HTTPS_PROXY` 及 7 项官方防漏/禁遥测环境变量）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）与 **`~/.claude/settings.json` 双重 Hook 门禁**（`SessionStart` + `UserPromptSubmit`，`--install-hook` / `--hook-gate`，通道异常时在启动会话或提交提示词前毫秒级拦阻）。
+2. **可选固定回环端口（`30000–46000`）、IDE 防漏环境同步与生态规则导出**：可在「设置」指定固定监听端口、一键同步 **VS Code / Cursor / JetBrains IDE 插件防漏环境变量**（`--install-ide-env` / `--uninstall-ide-env`）、复制 `~/.claude/settings.json` 代理 `env` 片段、导出 12 项 **Claude 生态全域名代理规则**（Clash / sing-box / v2rayN，`--rules`），并通过「设置」或 `--wsl-check` / `--env-audit` 检查 WSL2 与环境变量污染风险。
 
-**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 代理/阻断范围内。
+**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内，但「连接状态」与检查项 `26` 会持续审计 Claude 派生子进程的外网 TCP 连接并提示 Cowork VM WinNAT 风险。
 
 ## 运行逻辑
 
-- 服务将 Claude Desktop 主程序与包/安装目录内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe`、`github-mcp-server.exe` 或独立版 `Update.exe`）、包 SID（MSIX）、全渠道已发现的 Claude Code（`claude.exe`）与专用引擎纳入 WFP 规则；可选开启**开机早期防漏（WFP Boot-Time）**在系统 BFE 启动阶段即施加阻断，同时订阅 `FwpmNetEventSubscribe4` 内核实时丢包流以便即时观测违规直连。日常代理客户端继续独立运行。
+- 服务将 Claude Desktop 主程序与包/安装目录内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe`、`github-mcp-server.exe` 或独立版 `Update.exe`）、包 SID（MSIX）、全渠道已发现的 Claude Code（`claude.exe`）与专用引擎纳入 WFP 规则；可选开启**开机早期防漏（WFP Boot-Time）**在系统 BFE 启动阶段即施加阻断，同时订阅 `FwpmNetEventSubscribe4` 内核实时丢包流以便即时观测违规直连。另可在「设置 → 后台保护服务」按需开启**「同步官方 Claude Desktop 代理策略」**（写入 `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl`，支持直接从开始菜单/任务栏安全启动 Claude Desktop；检测管理员 HKLM/PAC 或外部修改冲突时自动避让不覆盖，并在退出或关闭时自动还原）。日常代理客户端继续独立运行。
 - 通过检测后，Claude 主程序（启动时附带 `--proxy-server`、`--disable-quic`、`--dns-prefetch-disable`、`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`）及通过离线 `Anthropic, PBC` 签名校验的 `claude.exe` 只能访问受限的专用回环端口（未签名或损坏的 `claude.exe` 始终保持阻断）。独立 `sing-box` 的外联权限按接入模式严格收敛：精细协议模式仅放行单个选定节点的精确远端公网 IP 与端口（TCP，或 Hysteria2 / TUIC 的 UDP）；通用本地代理模式仅放行目标本地代理回环端口（`127.0.0.1:<端口>`）并持续核验监听 PID，无外网直连权限；通用 VPN 虚拟网卡模式通过 WFP `NET_LUID` 将引擎锁定在指定 VPN 虚拟网卡，物理网卡直连与 UDP 绕行全部禁止。
-- 支持**出口风控与自动熔断（ExitPolicy）**：可在「设置」配置允许出口国家/地区白名单（ISO 代码）、锁定出口 IP 或 CIDR，以及可选开启「出口进入禁区或偏离策略时自动熔断阻断」（命中不支持地区、白名单外国家或锁定 IP 变更时立即撤销放行并切断连接）；结合离线 81 项常见机房/云 ASN 分层与 7 天出口跨区高频变动提醒（Geo-Velocity），在仪表盘提示风险。
-- 原节点、模式、上级代理或虚拟网卡状态改变时先撤销放行并关闭专用进程。两次一致的状态读取、专用 HTTPS 探测和最终复检成功后才放行。外部控制状态约每 500 毫秒读取一次，活动连接的服务租约读超时为 2 秒。实际断流时间有调度与网络延迟，不保证零间隔。
+- 支持**出口风控、多源核验与自动熔断（ExitPolicy）**：通过 `claude.ai/cdn-cgi/trace`、`api.country.is`、`1.1.1.1/cdn-cgi/trace` 多源交叉核验出口 IP 与国家，并检测 HTTPS 证书签发者是否存在 TLS MITM 劫持及 `claude.ai` 是否返回 HTTP `403`。可在「设置」配置允许出口国家/地区白名单（ISO 代码）、锁定出口 IP 或 CIDR 及「出口进入禁区或偏离策略时自动熔断阻断」（开启时在 WFP 放行前先完成出口核验，命中不支持地区、白名单外国家、锁定 IP 变更或 HTTP `403` 时零放行直接熔断并锁定提示）；结合离线 81 项机房/云 ASN 分层、**48 小时/30 天出口 IP 稳定度分层**（48h 变动 `>= 3` 次预警，30d 分为稳定/注意/警告/严重）与 7 天跨区高频变动提醒（Geo-Velocity），在仪表盘与连接状态页提示风险。
+- 监听 Windows 网络地址/可用性变更、`wlanapi` Wi-Fi 漫游/重连与系统休眠唤醒（含时钟跳变检测），网络或睡眠唤醒后立即触发复检（启用自动熔断、本地代理或 VPN 网卡模式时先即时暂停放行再重新核验，消除切换盲区）。原节点、模式、上级代理或虚拟网卡状态改变时先撤销放行并关闭专用进程。两次一致的状态读取、专用 HTTPS 探测和最终复检成功后才放行。外部控制状态约每 500 毫秒读取一次，活动连接的服务租约读超时为 2 秒。实际断流时间有调度与网络延迟，不保证零间隔。
 - 代理故障恢复后会自动重试。点击「阻断 Claude 联网」会保存手动状态，必须点击「恢复联网」并通过检查才能继续。不会自动重发消息。关闭窗口仅隐藏到托盘，完全退出会中止专用通道；「退出后保持持久阻断规则」默认开启，若在「设置」中关闭该项，从托盘退出程序时将自动解除本机持久 WFP 阻断并在下次启动程序时自动恢复。
-- 放行前检查旧 TCP 连接，运行中核对受保护进程的双栈连接、启动参数审计与孤儿残留进程（可一键「清理残留进程」或运行 `--clean-orphans`，自动排除 `cowork-svc.exe`、CLI 与交互式 Shell）。发现通道外连接或无法读取连接表时暂停放行。首页与「连接状态」分别显示版本验收、规则确认、实时观测与内核拦截统计。没有观察到 Claude 连接时，不能据此判断实际通信路径。
+- 放行前检查旧 TCP 连接，运行中核对受保护进程的双栈连接、启动参数审计、派生子进程外网连接与孤儿残留进程（可一键「清理残留进程」或运行 `--clean-orphans`，自动排除 `cowork-svc.exe`、CLI 与交互式 Shell）。设置页与 CLI（`--cleanup-inspect` / `--cleanup-apply`）还提供**先盘点后确认的本地登录痕迹安全清理**，仅清理目标认证缓存与 `config.json` 内 5 项登录键，退出检查与重解析点校验通过后执行，并对 `claude_desktop_config.json`（MCP）、`git-worktrees.json`、`Local State`、`Preferences` 等保留文件做前后 SHA-256 校验。
 - Claude 版本更新时撤销已有放行并尝试追加新路径限制。Windows 全信任应用的包 SID 匹配和路径变更存在覆盖风险。请勿在更新期间使用 Claude，升级后必须重新检查安装及抓包结果。WFP 规则涵盖包/安装目录内全部 `.exe`（含宿主机 `cowork-svc.exe`）与 `claude.exe` 自身；由 Claude Code 派生的子开发工具（`git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器、系统代发的 DNS 以及 Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内。
 - 该设计假设本机系统、管理员、代理客户端/VPN 网卡及节点可信。同一用户下的恶意进程、篡改控制接口、内核驱动或其他强制转发软件可能超出保护边界。
 
@@ -143,7 +148,7 @@ CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠�
 
 本机事件最多保存 500 条，保留期限可选 1 天、7 天、30 天或永不（不按时间清理，仍受 500 条上限约束），默认 7 天。启用定时保留时，首次启动此版本会按保留期限清理旧记录。已经验收并连接的环境会保留一份对比记录，节点、软件包和网卡标识经摘要处理。「清空记录」同时清除历史、对比记录和本次检测结果，保留代理设置和手动阻断偏好。
 
-系统可能需要解析代理服务器自身的域名。受控通道启用时，通过该通道向 https://claude.ai/ 发出无 Cookie 的 HEAD 请求验证 HTTPS 可达性。可选的自动出口查询会经专用通道访问 [Country.is](https://country.is/) 获取出口 IP 与国家代码，并对每个不同的出口 IP 通过 [Proxycheck](https://proxycheck.io/api/) 查询一次地区/城市位置（在仪表盘当前节点下方显示，如「台湾 · 新竹市」）。同一节点出口变化时提醒，切换节点单独记录。
+系统可能需要解析代理服务器自身的域名。受控通道启用时，通过该通道向 https://claude.ai/ 发出无 Cookie 的 HEAD 请求验证 HTTPS 可达性并校验证书签发者与 HTTP 状态码。可选的自动出口查询会经专用通道依次通过 `https://claude.ai/cdn-cgi/trace`、[Country.is](https://country.is/) 与 `https://1.1.1.1/cdn-cgi/trace` 多源交叉核验出口 IP 与国家代码，并对每个不同的出口 IP 通过 [Proxycheck](https://proxycheck.io/api/) 查询一次地区/城市位置（在仪表盘当前节点下方显示，如「台湾 · 新竹市」）。同一节点出口变化与 48h/30d 高频变动时会提醒，切换节点单独记录。
 
 单次联网检测与持续查询独立。12 对照 claude.ai 的追踪结果和 Country.is，仅比较同一地址族。13 和 22 会将 Country.is 返回的代理出口 IP 提交给 [Proxycheck](https://proxycheck.io/api/) 查询。12、13、16、17、22 严格仅经专用通道执行。18 使用 [Claude Status](https://status.claude.com/api)，专用通道就绪时优先经专用通道查询，专用通道不可用时可回退至经核验的本机代理客户端端口查询（来源标为 `status.claude.com（经本机代理）`），绝不降级为直连。服务方能看到代理出口 IP，服务不可用或没有返回字段时显示未知。HTTP 403、IP 标签和地理差异不会单独改变放行决定。
 

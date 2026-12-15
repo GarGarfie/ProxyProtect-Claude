@@ -5,6 +5,7 @@ using System.Net.Sockets;
 namespace RouteProtect.Core;
 
 public sealed record ExitPolicyVerdict(bool Allowed, bool Violation, string Reason, string AsnTier, string GeoVelocityAlert);
+public sealed record IpStabilityReport(int Distinct48h, int Distinct30d, string Level, string Summary, bool Warning);
 
 public static class ExitPolicy
 {
@@ -12,6 +13,40 @@ public static class ExitPolicy
     public const string TierCommercialDatacenter = "商业机房";
     public const string TierResidentialIsp = "住宅/ISP";
     public const string TierUnknown = "未知";
+
+    public static readonly string[] EcosystemDomains =
+    [
+        "claude.ai",
+        "api.anthropic.com",
+        "anthropic.com",
+        "claude.com",
+        "claudeusercontent.com",
+        "statsig.anthropic.com",
+        "sentry.io",
+        "challenges.cloudflare.com",
+        "stripe.com",
+        "withpersona.com",
+        "intercom.io",
+        "intercomcdn.com"
+    ];
+
+    private static readonly string[] SuspiciousTlsIssuers =
+    [
+        "Charles",
+        "mitmproxy",
+        "Fiddler",
+        "ZScaler",
+        "Clash",
+        "Proxyman",
+        "Burp",
+        "PortSwigger",
+        "Netskope",
+        "Fortinet",
+        "Palo Alto",
+        "Kaspersky",
+        "Avast",
+        "ESET SSL"
+    ];
 
     private static readonly HashSet<string> UnsupportedCountries = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -378,6 +413,72 @@ public static class ExitPolicy
             ? FormatOffset(range.Min)
             : $"{FormatOffset(range.Min)} 至 {FormatOffset(range.Max)}";
         return (true, false, $"本机时区（{localLabel}）与出口地区 {code} 常见时区（{expected}）不一致，建议核查浏览器时区指纹。");
+    }
+
+    public static IpStabilityReport EvaluateIpStability(string? currentIp,
+        IReadOnlyList<(DateTime Time, string Ip)>? recentHistory, DateTime? nowUtc = null)
+    {
+        DateTime now = nowUtc.HasValue ? ToUtc(nowUtc.Value) : DateTime.UtcNow;
+        DateTime cutoff48h = now.AddHours(-48);
+        DateTime cutoff30d = now.AddDays(-30);
+
+        var set48h = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var set30d = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (TryParsePlainIp(currentIp, out var current) && GuardProtocol.PublicIp(current))
+        {
+            string norm = current.ToString();
+            set48h.Add(norm);
+            set30d.Add(norm);
+        }
+
+        if (recentHistory is not null)
+        {
+            foreach (var (time, rawIp) in recentHistory)
+            {
+                DateTime utc = ToUtc(time);
+                if (utc < cutoff30d || utc > now.AddMinutes(5)) continue;
+                if (!TryParsePlainIp(rawIp, out var parsed) || !GuardProtocol.PublicIp(parsed)) continue;
+                string norm = parsed.ToString();
+                set30d.Add(norm);
+                if (utc >= cutoff48h) set48h.Add(norm);
+            }
+        }
+
+        int d48 = set48h.Count;
+        int d30 = set30d.Count;
+        if (d30 == 0)
+            return new IpStabilityReport(0, 0, "未知", "暂无可用出口 IP 记录。", false);
+
+        string tier = d30 switch
+        {
+            1 => "稳定",
+            <= 3 => "注意",
+            <= 6 => "警告",
+            _ => "严重"
+        };
+
+        if (d48 >= 3)
+        {
+            string level = d30 >= 7 ? "严重" : "警告";
+            return new IpStabilityReport(d48, d30, level,
+                $"48 小时内出口 IP 变动 {d48} 次，请检查节点是否自动轮换。近 30 天累计 {d30} 个不同出口 IP（{tier}）。", true);
+        }
+
+        bool warning = d30 >= 4;
+        return new IpStabilityReport(d48, d30, tier,
+            $"近 30 天使用 {d30} 个出口 IP（{tier}），近 48 小时 {d48} 个。", warning);
+    }
+
+    public static (bool Suspicious, string MatchedKeyword) DetectSuspiciousTlsIssuer(string? issuer)
+    {
+        if (string.IsNullOrWhiteSpace(issuer)) return (false, "");
+        foreach (string keyword in SuspiciousTlsIssuers)
+        {
+            if (issuer.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return (true, keyword);
+        }
+        return (false, "");
     }
 
     private static int MaxDistinctInWindow(List<(DateTime Time, string Country)> sorted, TimeSpan window, out List<string> sample)

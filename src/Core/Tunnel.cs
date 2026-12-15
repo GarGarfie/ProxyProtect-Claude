@@ -14,11 +14,16 @@ internal sealed class Tunnel(int port) : ITunnel
     private Process? core;
     private Microsoft.Win32.SafeHandles.SafeFileHandle? job;
     private readonly CancellationTokenSource lifetime = new();
+    private volatile string lastTlsIssuer = "", mitmWarning = "";
+    private volatile int lastClaudeStatusCode;
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
     public string Location => Details.LastLocation;
     public string LastAsn => Details.LastAsn;
     public string LastOrg => Details.LastOrg;
+    public string LastTlsIssuer => lastTlsIssuer;
+    public string MitmWarning => mitmWarning;
+    public int LastClaudeStatusCode => lastClaudeStatusCode;
     public int Pid => core?.Id ?? 0;
     public bool Healthy
     {
@@ -160,24 +165,50 @@ internal sealed class Tunnel(int port) : ITunnel
     }
 
     // Keep normal TLS hostname, server EKU and trust checks. Avoid side requests for missing issuers.
-    internal static SslClientAuthenticationOptions TlsOptions() => new()
+    internal static SslClientAuthenticationOptions TlsOptions(Action<string>? onIssuer = null)
     {
-        CertificateChainPolicy = new()
+        var options = new SslClientAuthenticationOptions
         {
-            DisableCertificateDownloads = true,
-            RevocationMode = X509RevocationMode.NoCheck,
-            ApplicationPolicy = { new Oid("1.3.6.1.5.5.7.3.1") }
+            CertificateChainPolicy = new()
+            {
+                DisableCertificateDownloads = true,
+                RevocationMode = X509RevocationMode.NoCheck,
+                ApplicationPolicy = { new Oid("1.3.6.1.5.5.7.3.1") }
+            }
+        };
+        if (onIssuer is not null)
+        {
+            options.RemoteCertificateValidationCallback = (_, cert, _, errors) =>
+            {
+                if (cert is not null)
+                {
+                    try { onIssuer(cert.Issuer ?? ""); }
+                    catch { }
+                }
+                return errors == SslPolicyErrors.None;
+            };
         }
-    };
+        return options;
+    }
 
-    internal HttpClient ViaTunnel()
+    private void CaptureTlsIssuer(string issuer)
+    {
+        if (string.IsNullOrWhiteSpace(issuer)) return;
+        lastTlsIssuer = issuer;
+        var (suspicious, keyword) = ExitPolicy.DetectSuspiciousTlsIssuer(issuer);
+        mitmWarning = suspicious
+            ? $"检测到可疑 TLS 证书签发者（{keyword}），疑似被本机抓包工具或企业 SSL 解密代理拦截。"
+            : "";
+    }
+
+    internal HttpClient ViaTunnel(Action<string>? onIssuer = null)
     {
         var handler = new SocketsHttpHandler
         {
             Proxy = new WebProxy(IPAddress.Loopback.ToString(), port),
             UseProxy = true, AllowAutoRedirect = false, UseCookies = false,
             ActivityHeadersPropagator = null,
-            SslOptions = TlsOptions(),
+            SslOptions = TlsOptions(onIssuer),
             MaxResponseHeadersLength = 32,
             ConnectCallback = async (ctx, token) =>
             {
@@ -194,29 +225,115 @@ internal sealed class Tunnel(int port) : ITunnel
         try
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, token);
-            using var client = ViaTunnel();
+            using var client = ViaTunnel(CaptureTlsIssuer);
             using var request = new HttpRequestMessage(HttpMethod.Head, "https://claude.ai/");
             using var result = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, both.Token);
+            lastClaudeStatusCode = (int)result.StatusCode;
             // A TLS-authenticated HTTP error still establishes the tunnel. It is not an account check.
             return Healthy && result.StatusCode != HttpStatusCode.ProxyAuthenticationRequired;
         }
         catch { return false; }
     }
 
+    internal static bool TryParseCloudflareTrace(string? body, out IPAddress? ip, out string country)
+    {
+        ip = null;
+        country = "";
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        foreach (var raw in body.Split('\n'))
+        {
+            string line = raw.Trim();
+            if (line.StartsWith("ip=", StringComparison.Ordinal))
+            {
+                string val = line[3..].Trim();
+                if (!val.Contains('%') && IPAddress.TryParse(val, out var parsed) && GuardProtocol.PublicIp(parsed))
+                    ip = parsed;
+            }
+            else if (line.StartsWith("loc=", StringComparison.Ordinal))
+            {
+                string loc = line[4..].Trim().ToUpperInvariant();
+                if (loc.Length == 2 && char.IsAsciiLetterUpper(loc[0]) && char.IsAsciiLetterUpper(loc[1]) &&
+                    loc is not ("XX" or "T1"))
+                    country = loc;
+            }
+        }
+        return ip is not null;
+    }
+
     public async Task<(string Ip, string Country)> Lookup()
     {
         try
         {
-            using var client = ViaTunnel();
-            var json = JsonNode.Parse(await client.GetStringAsync("https://api.country.is/", lifetime.Token));
-            if (!IPAddress.TryParse(json?["ip"]?.ToString(), out var ip) ||
-                !GuardProtocol.PublicIp(ip) || !Healthy) return ("", "");
-            var code = json?["country"]?.ToString() ?? "";
-            if (code.Length != 2 || !code.All(char.IsAsciiLetterUpper)) return ("", "");
-            try { await Details.ResolveLocation(ip, code, client, lifetime.Token); }
+            using var client = ViaTunnel(CaptureTlsIssuer);
+            IPAddress? resolvedIp = null;
+            string resolvedCountry = "";
+
+            // 1. Primary: claude.ai/cdn-cgi/trace (reflects the exact exit IP & country seen by Anthropic/Cloudflare).
+            try
+            {
+                using var traceResp = await client.GetAsync("https://claude.ai/cdn-cgi/trace", lifetime.Token);
+                lastClaudeStatusCode = (int)traceResp.StatusCode;
+                if (traceResp.IsSuccessStatusCode)
+                {
+                    string body = await traceResp.Content.ReadAsStringAsync(lifetime.Token);
+                    if (TryParseCloudflareTrace(body, out var traceIp, out var traceCountry))
+                    {
+                        resolvedIp = traceIp;
+                        resolvedCountry = traceCountry;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return ("", ""); }
+            catch { }
+
+            // 2. Cross-check / Fallback 1: api.country.is (if trace failed or loc was missing/XX/T1).
+            if (resolvedIp is null || resolvedCountry.Length != 2)
+            {
+                try
+                {
+                    var json = JsonNode.Parse(await client.GetStringAsync("https://api.country.is/", lifetime.Token));
+                    if (IPAddress.TryParse(json?["ip"]?.ToString(), out var apiIp) && GuardProtocol.PublicIp(apiIp))
+                    {
+                        var code = (json?["country"]?.ToString() ?? "").Trim().ToUpperInvariant();
+                        if (code.Length == 2 && code.All(char.IsAsciiLetterUpper))
+                        {
+                            resolvedIp ??= apiIp;
+                            resolvedCountry = code;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return ("", ""); }
+                catch { }
+            }
+
+            // 3. Fallback 2: 1.1.1.1/cdn-cgi/trace (resilience against single-endpoint rate limits).
+            if (resolvedIp is null || resolvedCountry.Length != 2)
+            {
+                try
+                {
+                    using var cfResp = await client.GetAsync("https://1.1.1.1/cdn-cgi/trace", lifetime.Token);
+                    if (cfResp.IsSuccessStatusCode)
+                    {
+                        string body = await cfResp.Content.ReadAsStringAsync(lifetime.Token);
+                        if (TryParseCloudflareTrace(body, out var cfIp, out var cfCountry))
+                        {
+                            resolvedIp ??= cfIp;
+                            if (resolvedCountry.Length != 2 && cfCountry.Length == 2)
+                                resolvedCountry = cfCountry;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return ("", ""); }
+                catch { }
+            }
+
+            if (resolvedIp is null || resolvedCountry.Length != 2 || !Healthy)
+                return ("", "");
+
+            try { await Details.ResolveLocation(resolvedIp, resolvedCountry, client, lifetime.Token); }
             catch { }
             if (!Healthy) return ("", "");
-            return (ip.ToString(), code);
+            return (resolvedIp.ToString(), resolvedCountry);
         }
         catch { return ("", ""); }
     }

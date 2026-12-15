@@ -5,9 +5,18 @@ using System.Security.Cryptography;
 
 namespace RouteProtect.Core;
 
-public sealed record StunProbeResult(bool Ran, IPAddress? IPv4, IPAddress? IPv6, string Summary, bool LeaksDirect);
+public sealed record StunProbeResult(
+    bool Ran,
+    IPAddress? IPv4,
+    IPAddress? IPv6,
+    string Summary,
+    bool LeaksDirect,
+    IPAddress? DomesticIPv4 = null,
+    IPAddress? GlobalIPv4 = null,
+    bool CrossValidated = false);
 
-// On-demand RFC 5389 UDP STUN reflection probe. Never invoked automatically outside explicit diagnostics.
+// On-demand RFC 5389 UDP STUN reflection probe with domestic + global cross-validation.
+// Never invoked automatically outside explicit diagnostics.
 public static class StunProbe
 {
     internal const ushort BindingRequestType = 0x0001;
@@ -16,7 +25,13 @@ public static class StunProbe
     internal const ushort AttrMappedAddress = 0x0001;
     internal const ushort AttrXorMappedAddress = 0x0020;
 
-    private static readonly (string Host, int Port)[] Servers =
+    private static readonly (string Host, int Port)[] DomesticServers =
+    [
+        ("stun.miwifi.com", 3478),
+        ("stun.chat.bilibili.com", 3478)
+    ];
+
+    private static readonly (string Host, int Port)[] GlobalServers =
     [
         ("stun.cloudflare.com", 3478),
         ("stun.l.google.com", 19302)
@@ -26,24 +41,23 @@ public static class StunProbe
     {
         token.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromMilliseconds(1800));
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(2200));
         var ct = deadline.Token;
 
-        var v4Task = ProbeFamilyAsync(AddressFamily.InterNetwork, ct, token);
-        var v6Task = Socket.OSSupportsIPv6
-            ? ProbeFamilyAsync(AddressFamily.InterNetworkV6, ct, token)
+        var domesticV4Task = ProbeServersAsync(DomesticServers, AddressFamily.InterNetwork, ct, token);
+        var globalV4Task = ProbeServersAsync(GlobalServers, AddressFamily.InterNetwork, ct, token);
+        var globalV6Task = Socket.OSSupportsIPv6
+            ? ProbeServersAsync(GlobalServers, AddressFamily.InterNetworkV6, ct, token)
             : Task.FromResult<IPAddress?>(null);
 
-        await Task.WhenAll(v4Task, v6Task);
+        await Task.WhenAll(domesticV4Task, globalV4Task, globalV6Task);
         token.ThrowIfCancellationRequested();
-        return Classify(await v4Task, await v6Task, expectedTunnelExit);
+        return ClassifyCrossValidated(await domesticV4Task, await globalV4Task, await globalV6Task, expectedTunnelExit);
     }
 
     internal static StunProbeResult Classify(IPAddress? ipv4, IPAddress? ipv6, IPAddress? expectedTunnelExit)
     {
-        IPAddress? expected = expectedTunnelExit is { IsIPv4MappedToIPv6: true }
-            ? expectedTunnelExit.MapToIPv4()
-            : expectedTunnelExit;
+        IPAddress? expected = NormalizeExpected(expectedTunnelExit);
 
         if (ipv4 is null && ipv6 is null)
             return new StunProbeResult(true, null, null,
@@ -61,6 +75,53 @@ public static class StunProbe
         string diff = expected is not null ? $"，与专用通道出口（{expected}）不一致" : "";
         return new StunProbeResult(true, ipv4, ipv6,
             $"检测到直连 UDP STUN 反射公网地址（{reflected}）{diff}，可能存在 WebRTC/UDP 直连泄露风险。", true);
+    }
+
+    internal static StunProbeResult ClassifyCrossValidated(
+        IPAddress? domesticV4, IPAddress? globalV4, IPAddress? globalV6, IPAddress? expectedTunnelExit)
+    {
+        IPAddress? expected = NormalizeExpected(expectedTunnelExit);
+        bool crossValidated = domesticV4 is not null && globalV4 is not null;
+
+        if (domesticV4 is null && globalV4 is null && globalV6 is null)
+        {
+            return new StunProbeResult(true, null, null,
+                "国内与海外 UDP STUN 探测均无响应（UDP 已阻断或无直连反射），未发现直接 UDP/WebRTC 泄露。",
+                false, null, null, false);
+        }
+
+        bool domesticLeak = domesticV4 is not null && (expected is null || !domesticV4.Equals(expected));
+        bool globalV4Leak = globalV4 is not null && (expected is null || !globalV4.Equals(expected));
+        bool globalV6Leak = globalV6 is not null && (expected is null || !globalV6.Equals(expected));
+
+        IPAddress? primaryV4 = domesticLeak ? domesticV4 : (globalV4 ?? domesticV4);
+
+        if (domesticLeak)
+        {
+            string extra = globalV4 is not null && !globalV4.Equals(domesticV4)
+                ? $"；海外 STUN 反射 {globalV4}"
+                : "";
+            string v6Note = globalV6 is not null ? $"；IPv6 反射 {globalV6}" : "";
+            string expectedNote = expected is not null ? $"，与专用通道出口（{expected}）不一致" : "";
+            return new StunProbeResult(true, primaryV4, globalV6,
+                $"国内 STUN 节点反射出非代理公网地址（分流直连泄漏：IPv4 {domesticV4}{expectedNote}{extra}{v6Note}），存在明确 UDP/WebRTC 真实 IP 暴露风险。",
+                true, domesticV4, globalV4, crossValidated);
+        }
+
+        if (globalV4Leak || globalV6Leak)
+        {
+            string reflected = FormatIps(globalV4 ?? domesticV4, globalV6);
+            string diff = expected is not null ? $"，与专用通道出口（{expected}）不一致" : "";
+            return new StunProbeResult(true, primaryV4, globalV6,
+                $"检测到海外 UDP STUN 反射直连公网地址（{reflected}）{diff}，可能存在 WebRTC/UDP 直连泄露风险。",
+                true, domesticV4, globalV4, crossValidated);
+        }
+
+        string matched = FormatIps(primaryV4, globalV6);
+        string topology = crossValidated ? "国内与海外 STUN 交叉验证均" : "UDP STUN 探测";
+        return new StunProbeResult(true, primaryV4, globalV6,
+            $"{topology}反射地址（{matched}）与专用通道出口一致，UDP 经通道转发。",
+            false, domesticV4, globalV4, crossValidated);
     }
 
     internal static byte[] BuildBindingRequest(ReadOnlySpan<byte> transactionId)
@@ -121,6 +182,11 @@ public static class StunProbe
         return false;
     }
 
+    private static IPAddress? NormalizeExpected(IPAddress? expectedTunnelExit) =>
+        expectedTunnelExit is { IsIPv4MappedToIPv6: true }
+            ? expectedTunnelExit.MapToIPv4()
+            : expectedTunnelExit;
+
     private static bool TryDecodeAddress(ReadOnlySpan<byte> value, bool xor, ReadOnlySpan<byte> txId, out IPAddress? ip)
     {
         ip = null;
@@ -165,14 +231,15 @@ public static class StunProbe
         return false;
     }
 
-    private static async Task<IPAddress?> ProbeFamilyAsync(AddressFamily family, CancellationToken deadlineToken, CancellationToken callerToken)
+    private static async Task<IPAddress?> ProbeServersAsync(
+        (string Host, int Port)[] servers, AddressFamily family, CancellationToken deadlineToken, CancellationToken callerToken)
     {
-        for (int i = 0; i < Servers.Length; ++i)
+        for (int i = 0; i < servers.Length; ++i)
         {
             if (deadlineToken.IsCancellationRequested) break;
-            var (host, port) = Servers[i];
+            var (host, port) = servers[i];
             using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(deadlineToken);
-            attemptCts.CancelAfter(i == 0 ? TimeSpan.FromMilliseconds(900) : TimeSpan.FromMilliseconds(850));
+            attemptCts.CancelAfter(i == 0 ? TimeSpan.FromMilliseconds(1050) : TimeSpan.FromMilliseconds(1050));
             try
             {
                 var ip = await QueryServerAsync(host, port, family, attemptCts.Token);
