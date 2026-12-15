@@ -4,7 +4,7 @@
         WindowStartupLocation="CenterOwner" Background="{StaticResource Pane}"
         Width="710" Height="546" MinWidth="440" MinHeight="320"
         ShowInTaskbar="False" FontFamily="Segoe UI, Microsoft YaHei UI"
-        Foreground="{StaticResource Ink}" Icon="{StaticResource Brand}" UseLayoutRounding="True">
+        Foreground="{StaticResource Ink}" UseLayoutRounding="True">
     <Grid Margin="22,18">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <TextBlock x:Name="Description" Style="{StaticResource Note}" Margin="0,0,0,12"/>

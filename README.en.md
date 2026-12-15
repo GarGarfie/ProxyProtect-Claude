@@ -8,9 +8,9 @@
   <img src="docs/readme/banner.png" alt="CC-RouteProtect" width="100%">
 </p>
 
-<h1 align="center">Network guard for Claude Desktop</h1>
+<h1 align="center">Network guard for Claude Desktop and Claude Code / CLI</h1>
 
-<p align="center">The guard service follows the active v2rayN or Mihomo node and pauses Claude traffic if the proxy goes offline, switches to DIRECT or changes nodes.</p>
+<p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
   <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v0.4.0-preview.5"></a>
@@ -37,7 +37,7 @@
 ## Quick start
 
 1. **Extract and run.** Unzip the complete package and open `app/CC-RouteProtect.exe`. No separate .NET installation is required.
-2. **Select your proxy.** In **代理管理** (Proxy management), choose v2rayN or Mihomo (such as Clash Verge Rev). Check the configuration and save it.
+2. **Select your proxy or VPN.** In **代理管理** (Proxy management), choose from five modes (v2rayN, Clash / Mihomo family, generic sing-box, generic local proxy, or VPN virtual adapter), review the configuration, and save.
 3. **Run a self-check.** Select **立即自检** (Check now) to review proxy conflicts and the current node. The check reads the local configuration and queries the loopback controller.
 
 The portable app has a Chinese interface. Launching it does not install the service or change your system proxy settings. Claude can still connect directly.
@@ -48,17 +48,21 @@ The dashboard switches between six bundled illustrations for unknown, validating
 
 ### Proxy settings and service installation
 
-Use the active sing-box `binConfigs\config.json` for v2rayN or the active Mihomo YAML file for Clash Verge Rev. Rule mode requires a policy group. Keep subscription links and passwords out of these fields.
+**代理管理** supports five client modes across three enforcement tiers:
 
-By default the Windows system proxy must point to the selected client's local listener. Select TUN explicitly if you use it. After saving, the app periodically checks the node without changing the client or system proxy settings.
+- **Direct node-level parsing** (`v2rayN` sing-box / Xray, `Clash / Mihomo` family such as Clash Verge Rev / Mihomo Party / Clash Party / Clash Nyanpasu / FlClash / Sparkle, and generic `sing-box` such as Hiddify / NekoBox / Karing): reads the local config and loopback controller (auto-detecting Xray configs for v2rayN) and permits the dedicated `sing-box` worker to reach only the exact remote IP and port of the active node. By default the Windows system proxy must point to the local listener; select TUN explicitly if used. Keep subscription links and passwords out of config fields.
+- **Generic local proxy** (`LocalProxy`, HTTP / SOCKS5): follows the Windows system proxy automatically or connects to a manually specified loopback `127.0.0.1:<port>` (with auto-detection). WFP restricts the dedicated `sing-box` worker exclusively to that loopback port while continuously verifying listener PID ownership; upstream routing stays under the parent proxy client.
+- **Generic VPN virtual adapter** (`VpnInterface`, WireGuard / OpenVPN / Tailscale / commercial VPNs): auto-detects the default-route virtual adapter or lets you choose one by name. WFP binds the dedicated `sing-box` worker strictly to the VPN adapter's `NET_LUID` (blocking physical NIC direct traffic and UDP bypass) and resolves DNS over HTTPS through the VPN interface for an interface-level kill switch.
 
-**Read the [verification guide](docs/Verification.md) before installing the service.** In the ZIP, open `app/Verification.md`. Use a disposable Windows VM. Installation adds persistent, machine-wide WFP restrictions on Claude and its bundled helpers. They survive application exit and service stops. Initial access is blocked pending verification. The administrator scripts use 64-bit Windows PowerShell 5.1 under the same account. To roll back, exit Claude and the tray app, then run the included `Uninstall.ps1` as administrator. Local preferences and event history are retained.
+After saving, the app periodically verifies the active node, local proxy listener, or VPN adapter without changing client or system proxy settings.
+
+**Read the [verification guide](docs/Verification.md) before installing the service.** In the ZIP, open `app/Verification.md`. Use a disposable Windows VM. Installation adds persistent, machine-wide WFP restrictions on packaged Claude Desktop, every `.exe` helper in the entire MSIX package (including host `cowork-svc.exe` and `github-mcp-server.exe`), and all discovered Claude Code (`claude.exe`) binaries (including built-in `Claude-Data` copies). Initial access is blocked pending verification. By default, **Keep persistent block rules on exit** (`退出后保持持久阻断规则`) is enabled in Settings so restrictions survive window close, tray exit, and service stops; if you disable it in Settings, exiting from the tray automatically releases the WFP block rules and re-arms them automatically the next time CC-RouteProtect starts. The administrator scripts use 64-bit Windows PowerShell 5.1 under the same account. To roll back completely, exit Claude and the tray app, then run the included `Uninstall.ps1` as administrator. Local preferences and event history are retained.
 
 This independent project has no affiliation with Anthropic. The tool cannot guarantee an account’s status. Follow applicable local rules and service terms.
 
 ## Network checks
 
-The **网络检测** page offers 18 checks that can run individually. Each result shows its source, time and validity period. Filter by status to find missing or stale results. Changing the node, configuration or network invalidates past results. The **保护记录** page records node changes, changes in exit IP and blocks.
+The **网络检测** page offers 18 checks that can run individually. Each result shows its source, time and validity period. Filter by status to find missing or stale results. Changing the node, configuration or network invalidates past results. Directly below Network Checks in the sidebar, the live **连接状态** (Connection Status) page displays the real-time tunnel overview, protected component statuses (Claude Desktop, Claude Code, dedicated engine), and active TCP connections with safe vs. out-of-channel badges. The **保护记录** page records node changes, changes in exit IP and blocks.
 
 | Action | Scope |
 | --- | --- |
@@ -80,29 +84,41 @@ Run these commands in the extracted `app` directory. To run a single check, supp
 .\ccrp.exe --check 08
 .\ccrp.exe --check tunnel --allow-network
 .\ccrp.exe --check deep --allow-network
+.\ccrp.exe --claude-code
+.\ccrp.exe --proxy-env
+.\ccrp.exe claude [args...]
 ~~~
 
 Exit code `0` means the report was generated. Check the `Level` and `Stale` fields for each result. Code `1` indicates a failed invocation and `2` indicates incomplete arguments or authorization.
 
+## Claude Code / CLI
+
+CC-RouteProtect also protects **Claude Code / CLI (`claude.exe`)**. It automatically discovers `claude.exe` binaries across npm, WinGet, native installer, VS Code / editor extensions, and Claude Desktop built-in locations — including `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` (2-level `<version>\<hash>\claude.exe` and `claude-code-spare`) plus optional custom paths in Settings — and verifies each binary's offline `Anthropic, PBC` Authenticode signature. Unsigned, non-Anthropic, or corrupted copies remain blocked by WFP and are never permitted to use the tunnel.
+
+There are two ways to route Claude Code through the dedicated tunnel:
+
+1. **Managed CLI launcher (recommended)**: run `.\ccrp.exe claude [args...]`. It queries the live desktop app over the authenticated named pipe, fails closed if the tunnel is not ready, injects `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`, and launches the verified `claude.exe` interactively. Use `.\ccrp.exe --proxy-env` to print the active tunnel proxy environment variables and `.\ccrp.exe --claude-code` to inspect discovered `claude.exe` paths and signature status.
+2. **Optional fixed loopback port (`30000–46000`) & `settings.json` snippet**: configure a fixed port in Settings and copy the one-click `~/.claude/settings.json` proxy `env` snippet (`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`) for Claude Desktop's built-in Code tab, terminals, or IDE plugins (such as the VS Code Claude Code extension).
+
+**Security boundary**: WFP rules cover every `.exe` inside the Claude Desktop MSIX package (including persistent host blocking of `cowork-svc.exe` and `github-mcp-server.exe`) as well as discovered `claude.exe` processes. Child dev tools spawned by Claude Code (`git`, `npm`, `python`, shells, third-party local MCP), external browsers, delegated DNS, and traffic inside the Cowork Hyper-V/HNS Linux VM remain outside per-process WFP proxy/blocking scope.
+
 ## How the guard works
 
-- The service applies Windows Filtering Platform (WFP) rules to the packaged app, detected helpers, package SID and dedicated network engine. The regular proxy client keeps running independently.
-- After validation, Claude is restricted to a local loopback listener. A dedicated sing-box process uses one TCP outbound to the selected node. The rules allow only its specified remote IP and port.
-- A change in node, mode or configuration revokes temporary access and closes the dedicated process. Reopening requires two matching state readings, an HTTPS probe and a final check. The service polls the controller roughly every 500 ms. The read timeout for an active connection lease is one second. Network and scheduling delays can affect the time to block.
-- After a proxy failure, the service retries automatically. A manual block persists until you click **恢复联网** (Resume) and validation succeeds. The app does not resend messages. Closing the window minimizes it to the tray. Exiting stops the tunnel.
-- Old TCP connections are checked before granting access. During operation, the guard compares IPv4 and IPv6 connections with the dedicated endpoints. It pauses access if it finds an unexpected connection or cannot read the connection table. Version approval, rule confirmation and live traffic observations appear separately. A lack of observed connections cannot establish the route.
-- When Claude updates, the service revokes access and attempts to restrict new paths. Avoid using Claude during updates and repeat installation and packet-capture checks after each upgrade. Package SID matching and path changes may affect coverage. External browsers, delegated DNS, external tools, Claude Code, Cowork and MCP are outside the verified scope. Some bundled helpers may be blocked.
-- The design assumes a trusted operating system, administrator, proxy client and node. Malicious local processes, controller tampering, kernel drivers and other traffic redirection tools may bypass those assumptions.
+The desktop app launches a dedicated `sing-box` worker restricted by WFP according to the selected mode: direct node-level modes (`v2rayN`, `Mihomo`, generic `sing-box`) permit only the active node's exact public IP and port (TCP, or UDP for Hysteria2/TUIC); `LocalProxy` permits only the verified loopback upstream proxy port (`127.0.0.1:<port>`) with continuous listener PID checks; `VpnInterface` locks the engine to the VPN virtual adapter's `NET_LUID` (blocking physical NIC direct access and UDP bypass). It withdraws temporary access on proxy/VPN loss, DIRECT, manual block, node changes, or validation failure. Only the manual block requires an explicit resume. The core does not change the original routing configuration. **Keep persistent block rules on exit** (`BlockOnExit`) defaults to on; turning it off in Settings releases WFP block rules cleanly when exiting from the tray and re-arms them automatically on next launch. Recheck after every app upgrade. External controller state is polled roughly every 500 ms and the service lease read timeout for active connections is 2 seconds, so there is a detection interval and no zero-delay guarantee.
 
 ## Compatibility
 
 | Component | Requirements and limitations |
 | --- | --- |
-| Claude Desktop | Windows 11 x64 package `Claude_pzs8sxrjxfjjc`. Live traffic and blocking during upgrades still need packet-capture verification. |
-| v2rayN | A running sing-box client with a local HTTP or mixed listener and a loopback Clash API. When the only tag is `proxy`, the app displays the protocol and server address. |
-| Mihomo | A local controller and inline nodes. Rule mode follows the selected group. Global mode follows GLOBAL. Nested Selector, URLTest and Fallback groups are supported. Ambiguous routing pauses access. |
-| Nodes | Shadowsocks AEAD, some obfs-local configurations, and VLESS or Trojan over TCP with standard TLS. Reality, proxy chains, external providers and additional transports are unsupported. |
-| Network | Fixed system proxy or explicit TUN with a verifiable virtual route and a single physical uplink. PAC, fake IP and unverifiable ports or interfaces are rejected. |
+| Claude Desktop | Windows 11 x64 package `Claude_pzs8sxrjxfjjc` (scans the full MSIX package root to block every bundled `.exe` helper, including host `cowork-svc.exe` and `github-mcp-server.exe`). Live traffic and blocking during upgrades still need packet-capture verification; traffic inside the Cowork Linux VM over Hyper-V/HNS is outside per-process WFP scope. |
+| Claude Code | Auto-discovers `claude.exe` across npm, WinGet, native installer, VS Code / editor extensions, Desktop built-in paths (including 2-level `Claude-Data` and `claude-code-spare`), and optional custom paths with offline `Anthropic, PBC` signature checks. Supports `ccrp.exe claude`, fixed port (`30000–46000`), and `~/.claude/settings.json` env snippet copy. |
+| v2rayN (direct tier) | Supports both `sing-box` (local HTTP/mixed listener + loopback Clash API) and auto-detected `Xray` configs with exact remote IP+port WFP enforcement. |
+| Clash / Mihomo family (direct tier) | Covers Clash Verge Rev, Mihomo Party, Clash Party, Clash Nyanpasu, FlClash, Sparkle, and standalone Mihomo. Rule mode follows the selected group, Global follows GLOBAL, with nested Selector/URLTest/Fallback support. Ambiguous routing pauses access. |
+| Generic sing-box (direct tier) | Covers Hiddify, NekoBox / NekoRay, Karing, and standalone `sing-box` (local config + loopback Clash API) with exact remote IP+port enforcement. |
+| Generic local proxy (loopback tier) | Any local HTTP / SOCKS5 proxy client (follows Windows system proxy automatically or uses a manual `127.0.0.1:<port>`). WFP confines the engine to that loopback port and verifies listener PID; **boundary**: upstream routing and node selection depend on the parent proxy client rather than independent single-node IP pinning. |
+| Generic VPN adapter (`NET_LUID` Kill-Switch) | Any virtual-NIC VPN (WireGuard, OpenVPN, Tailscale, commercial VPNs; auto-detects default-route virtual adapter or selects by name). WFP locks the engine to the VPN `NET_LUID` with DoH over the VPN interface, blocking physical NICs and UDP bypass; **boundary**: trusts the target VPN adapter's own tunnel routing. |
+| Protocols (direct tier) | Shadowsocks (AEAD / 2022 and supported obfs-local), VLESS (TCP / Reality / WebSocket / gRPC / HTTPUpgrade + xtls-rprx-vision), Trojan (TCP / WebSocket / gRPC), VMess (`alter_id=0`, TCP / WS / gRPC / HTTPUpgrade), Hysteria2 (UDP), and TUIC (UDP). Rejects `insecure`/`skip-cert-verify`, proxy chains, external providers, and multiplex/smux. |
+| Network mode | Direct tier supports fixed system proxy or explicit TUN (verifiable virtual route + single physical uplink); `LocalProxy` and `VpnInterface` verify the loopback listener or virtual adapter directly. PAC, fake IP, and unverifiable ports or interfaces are rejected. |
 
 **Test coverage.** Offline tests cover WFP policy structures, adapters, simulated state changes and a real sing-box exchange over loopback. No Claude version has passed administrator-level packet-capture verification for the launch path, live enforcement and DNS coverage.
 
@@ -110,15 +126,17 @@ Exit code `0` means the report was generated. Check the `Level` and `Stale` fiel
 
 The dashboard, diagnostic results, CLI, JSON reports and new exit history entries show full addresses when available. Review screenshots and exported JSON or CSV files before sharing. Older masked addresses cannot be reconstructed. The WebRTC page displays the candidate address supplied by the browser, which can be an mDNS hostname.
 
-Connection credentials go to the worker through standard input. The app does not store copies of subscriptions or chat content. A HEAD request to claude.ai tests the dedicated path. Optional IP lookup through api.country.is exposes the proxy exit to that provider. Local history is capped at 500 records.
+Connection credentials go to the worker through standard input. The app does not store copies of subscriptions or chat content. A HEAD request to claude.ai tests the dedicated path. When optional automatic exit lookup is enabled, the app queries api.country.is through the dedicated tunnel for the exit IP and country code, and queries proxycheck.io once per distinct exit IP to display the node's region/city location (e.g. "台湾 · 新竹市") underneath the current node on the dashboard — both providers see the proxy exit IP. Local history is capped at 500 records.
 
-Retention is 1, 7 or 30 days, with 7 days by default. Older events are purged on startup. Clearing history removes previous environment comparisons and diagnostic results while preserving preferences. A change of exit on the same node triggers a notice.
+Retention is 1, 7, 30 days or never (no age-based expiry, still capped at 500 records), with 7 days by default. Older events are purged on startup when a timed retention period is set. Clearing history removes previous environment comparisons and diagnostic results while preserving preferences. A change of exit on the same node triggers a notice.
 
-On-demand checks can contact claude.ai, api.country.is and status.claude.com. Network attributes and reputation checks also submit the proxy exit IP to proxycheck.io. Each service can see the exit IP. Optional browser links open outside the protected path. Starting the separate WebRTC test may expose the real public IP to stun.cloudflare.com.
+On-demand checks can contact claude.ai, api.country.is and status.claude.com. Network attributes and reputation checks also submit the proxy exit IP to proxycheck.io. Checks 12, 13, 16, 17, and 22 strictly require the dedicated tunnel. Check 18 (`status.claude.com`) uses the dedicated tunnel when ready, and when the dedicated tunnel is unavailable may fall back to the verified local proxy client port (`status.claude.com（经本机代理）`), never falling back to direct. Each service can see the exit IP. Optional browser links open outside the protected path. Starting the separate WebRTC test may expose the real public IP to stun.cloudflare.com.
+
+A **Version & Updates** card at the bottom of Settings displays the current version. Automatic update checking on startup (every 6 hours) is enabled by default and can be disabled anytime in Settings; you can also click **Check for updates**（「检查更新」) manually to query the GitHub Releases API for `GarGarfie/CC-RouteProtect`. Both update checks and auto-update downloads automatically try the dedicated tunnel first, fall back to the configured local proxy client port (such as v2rayN / Mihomo / sing-box / LocalProxy) when the dedicated tunnel is unavailable, and finally fall back to system proxy or direct. When a newer release is available, a compact update notice ("有新版本，点击更新" + **Update** button) appears below the version number in the bottom-left sidebar alongside the update button in Settings, downloading the `.zip` archive and verifying it against its `.sha256` digest before automatically updating either a portable copy or an installed service copy.
 
 ## Build from source
 
-Use Windows x64, PowerShell 7 and the .NET 10 SDK. The first build downloads NuGet dependencies and an engine with a pinned hash. Building does not require administrator privileges.
+Use Windows x64, Windows PowerShell 5.1 / PowerShell 7 and the .NET 10 SDK. The first build downloads NuGet dependencies and an engine with a pinned hash. Building does not require administrator privileges.
 
 ~~~powershell
 .\Build.ps1 -TestOnly
@@ -126,6 +144,10 @@ Use Windows x64, PowerShell 7 and the .NET 10 SDK. The first build downloads NuG
 ~~~
 
 The full build runs the tests and writes a self-contained Windows package and SHA-256 checksum to `artifacts`. Use `-TestOnly` for tests alone or `dotnet run --project tests/Tests.csproj` for standalone offline tests. The optional `--live-read` flag is for read-only checks with v2rayN and Claude already configured. Review [third-party notices](docs/ThirdParty.md) before redistribution.
+
+## License
+
+CC-RouteProtect's own source code is licensed under the [MIT License](LICENSE). Bundled third-party components (including `sing-box` under GPL-3.0, the .NET runtime, and others) remain under their respective licenses; see [docs/ThirdParty.md](docs/ThirdParty.md) and the [licenses/](licenses/) directory.
 
 ## Star History
 

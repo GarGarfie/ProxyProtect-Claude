@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build (Release, warnings as errors)
+        shell: pwsh
+        run: dotnet build CC-RouteProtect.slnx -c Release --no-incremental -warnaserror -p:TreatWarningsAsErrors=true
+
+      - name: Run offline tests
+        shell: pwsh
+        run: dotnet run --project tests/Tests.csproj -c Release --no-build
+
+      - name: Validate PowerShell scripts (PowerShell 7)
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $scripts = @((Get-Item -LiteralPath 'Build.ps1')) + @(Get-ChildItem -LiteralPath 'tools' -Filter '*.ps1' | Sort-Object Name)
+          if ($scripts.Count -eq 0) {
+            throw 'No PowerShell scripts found.'
+          }
+          $hasErrors = $false
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($null -ne $errors -and $errors.Count -gt 0) {
+              $hasErrors = $true
+              foreach ($err in $errors) {
+                Write-Error "$($script.FullName)($($err.Extent.StartLineNumber),$($err.Extent.StartColumnNumber)): $($err.Message)" -ErrorAction Continue
+              }
+            } else {
+              Write-Host "OK: $($script.Name)"
+            }
+          }
+          if ($hasErrors) {
+            exit 1
+          }
+
+      - name: Validate tool scripts (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $scripts = @(Get-ChildItem -LiteralPath 'tools' -Filter '*.ps1' | Sort-Object Name)
+          if ($scripts.Count -eq 0) {
+            throw 'No tool scripts found.'
+          }
+          $hasErrors = $false
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+            if ($null -ne $errors -and $errors.Count -gt 0) {
+              $hasErrors = $true
+              foreach ($err in $errors) {
+                Write-Error "$($script.FullName)($($err.Extent.StartLineNumber),$($err.Extent.StartColumnNumber)): $($err.Message)" -ErrorAction Continue
+              }
+            } else {
+              Write-Host "OK (PS 5.1): $($script.Name)"
+            }
+          }
+          if ($hasErrors) {
+            exit 1
+          }

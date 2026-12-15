@@ -12,6 +12,10 @@ public sealed partial class DesktopController : IDisposable
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly CancellationTokenSource stop = new();
     private readonly object sync = new();
+    private readonly object liveCodeSync = new();
+    private string? liveCodeKey;
+    private long liveCodeExpires;
+    private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
     private CancellationTokenSource? checking;
     private Task? loop;
     private volatile bool manual;
@@ -41,7 +45,10 @@ public sealed partial class DesktopController : IDisposable
         _ = Task.Run(() => DiagnosticPipe.Serve(this, stop.Token));
     }
 
-    private void PowerChanged(object sender, PowerModeChangedEventArgs e) => Invalidate(sender, e);
+    private void PowerChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode is PowerModes.Suspend or PowerModes.Resume) Invalidate(sender, e);
+    }
     private void Invalidate(object? sender, EventArgs args)
     {
         InvalidateResults();
@@ -146,41 +153,187 @@ public sealed partial class DesktopController : IDisposable
         return await Check(true);
     });
 
+    private static bool ProxyChanged(Settings a, Settings b) =>
+        a.Client != b.Client || a.Tun != b.Tun || a.ConfigPath != b.ConfigPath ||
+        a.Controller != b.Controller || a.Group != b.Group ||
+        a.ProtectClaudeCode != b.ProtectClaudeCode || a.FixedPort != b.FixedPort ||
+        a.ClaudeCodePaths != b.ClaudeCodePaths ||
+        a.ProxyEndpoint != b.ProxyEndpoint || a.ProxyProtocol != b.ProxyProtocol ||
+        a.VpnAdapter != b.VpnAdapter;
+
+    private static bool PreferenceChanged(Settings a, Settings b) =>
+        a.AutoStart != b.AutoStart || a.Notifications != b.Notifications ||
+        a.AutoCheckUpdates != b.AutoCheckUpdates ||
+        a.RetentionDays != b.RetentionDays || a.QueryIp != b.QueryIp ||
+        a.BlockOnExit != b.BlockOnExit;
+
     public Task<string> SaveAsync(Settings options)
     {
-        if (options.RetentionDays is not (1 or 7 or 30) || options.Client is not ("v2rayN" or "Mihomo") || options.Controller.Length > 80 ||
-            options.Group.Length > 256 || (options.Controller.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(
+        bool configClient = options.Client is "v2rayN" or "Mihomo" or "SingBox";
+        if (options.RetentionDays is not (0 or 1 or 7 or 30) ||
+            options.Client is not ("v2rayN" or "Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface") ||
+            options.ProxyProtocol is not ("http" or "socks") ||
+            options.Controller.Length > 80 || options.Group.Length > 256 ||
+            (options.Controller.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(
                 options.Controller, @"\A(?:http://)?(?:127\.0\.0\.1|localhost):[0-9]{1,5}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) ||
-            (options.ConfigPath.Length != 0 && (!Path.IsPathFullyQualified(options.ConfigPath) ||
+            (configClient && options.ConfigPath.Length != 0 && (!Path.IsPathFullyQualified(options.ConfigPath) ||
                 !char.IsAsciiLetter(options.ConfigPath[0]) || options.ConfigPath[1] != ':' || options.ConfigPath[2..].Contains(':') ||
                 Path.GetExtension(options.ConfigPath).ToLowerInvariant() is not (".json" or ".yaml" or ".yml"))))
             return Task.FromResult("请检查代理类型、控制接口和策略组。不要输入凭据。");
-        Interrupt();
+        if (options.Client == "LocalProxy" && !string.IsNullOrWhiteSpace(options.ProxyEndpoint))
+        {
+            if (options.ProxyEndpoint.Length > 128)
+                return Task.FromResult("本机代理地址过长，请检查输入。");
+            try { _ = NetworkChecks.ParseLoopbackProxyEndpoint(options.ProxyEndpoint, options.ProxyProtocol); }
+            catch (AdapterError e) { return Task.FromResult(e.Message); }
+        }
+        if (options.Client == "VpnInterface" && (options.VpnAdapter.Length > 128 || options.VpnAdapter.Any(char.IsControl)))
+            return Task.FromResult("请检查 VPN 虚拟网卡名称。");
+        if (options.FixedPort is not (0 or (>= 30000 and <= 46000)))
+            return Task.FromResult("固定专用代理端口需留空或填写 30000 到 46000 之间的数字。");
+        if (!ClaudeCode.ValidExtraPathsText(options.ClaudeCodePaths))
+            return Task.FromResult("请检查自定义 claude.exe 路径（仅支持本机固定磁盘上以 claude.exe 结尾的路径）。");
+        if (ProxyChanged(options, Settings)) Interrupt();
         return Serialized(async () =>
         {
-            if (options != Settings)
+            bool proxyChanged = ProxyChanged(options, Settings);
+            bool prefChanged = PreferenceChanged(options, Settings);
+            if (proxyChanged)
             {
                 InvalidateResults();
                 Publish(await session.Halt("正在应用设置。", manual));
-                if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
             }
+            if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
             store.Save(options, manual);
             Settings = options;
-            if (!options.QueryIp) lock (historySync) exits = new ExitTracker();
-            configured = true;
-            await Check(true);
-            return "设置已保存。" + Current.Reason;
+            if (!options.QueryIp)
+            {
+                session.ClearExit();
+                lock (historySync) exits = new ExitTracker();
+                if (!proxyChanged && (Current.Ip.Length > 0 || Current.Country.Length > 0 || Current.Location.Length > 0 || Current.Alert.Length > 0))
+                    Publish(Current with { Ip = "", Country = "", Location = "", Alert = "" });
+            }
+            if (proxyChanged || (!configured && !prefChanged))
+            {
+                configured = true;
+                await Check(true);
+                return "设置已保存。" + Current.Reason;
+            }
+            return "设置已保存。";
         });
     }
 
-    public async Task<string> LaunchAsync()
+    public Task<string> LaunchAsync()
     {
         var expected = Current.State;
-        if (expected is not (GuardState.Protected or GuardState.Audit)) return "网络保护尚未就绪。";
-        await CheckAsync();
-        if (Current.State != expected || manual || !session.Live) return "状态已变化，请重新检查。";
-        try { return await Task.Run(session.Launch); }
-        catch { return "Windows 无法启动 Claude，请检查应用安装和版本。"; }
+        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult("网络保护尚未就绪。");
+        return Serialized(async () =>
+        {
+            await Check(true);
+            if (Current.State != expected || manual || !session.Live) return "状态已变化，请重新检查。";
+            try { return session.Launch(); }
+            catch { return "Windows 无法启动 Claude，请检查应用安装和版本。"; }
+        });
+    }
+
+    public IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode()
+    {
+        string paths = Settings.ClaudeCodePaths;
+        var fresh = ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(paths));
+        lock (liveCodeSync)
+        {
+            liveCodeCache = fresh;
+            liveCodeKey = paths;
+            liveCodeExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
+    }
+
+    private IReadOnlyList<ClaudeCodeBinary> CachedClaudeCode(string extraPaths)
+    {
+        lock (liveCodeSync)
+            if (liveCodeKey == extraPaths && Environment.TickCount64 < liveCodeExpires)
+                return liveCodeCache;
+        var fresh = ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(extraPaths));
+        lock (liveCodeSync)
+        {
+            liveCodeCache = fresh;
+            liveCodeKey = extraPaths;
+            liveCodeExpires = Environment.TickCount64 + 15000;
+        }
+        return fresh;
+    }
+
+    public LiveStatusSnapshot LiveStatus()
+    {
+        ChannelView view;
+        try { view = session.View(); }
+        catch { view = new(0, 0, null, 0, null); }
+        var options = Settings;
+        string path = "";
+        try { path = ClaudePackage.Current() ?? ""; }
+        catch { }
+        IReadOnlyList<ClaudeCodeBinary> discovered = [];
+        try { discovered = CachedClaudeCode(options.ClaudeCodePaths); }
+        catch { }
+        IEnumerable<string> allowed = options.ProtectClaudeCode
+            ? discovered.Where(b => b.SignatureValid).Select(b => b.Path)
+            : [];
+        IEnumerable<string> blocked = options.ProtectClaudeCode
+            ? discovered.Where(b => !b.SignatureValid).Select(b => b.Path)
+            : discovered.Select(b => b.Path);
+        return TrafficMonitor.Snapshot(path, view.Pid, view.Port, view.Address, view.RemotePort, allowed, blocked,
+            view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
+    }
+
+    public Task<string> LaunchClaudeCodeAsync()
+    {
+        var expected = Current.State;
+        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult("网络保护尚未就绪。");
+        if (!Settings.ProtectClaudeCode) return Task.FromResult("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。");
+        return Serialized(async () =>
+        {
+            await Check(true);
+            if (Current.State != expected || manual || !session.Live) return "状态已变化，请重新检查。";
+            if (!Settings.ProtectClaudeCode) return "尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。";
+            try { return session.LaunchCodeTerminal(Settings); }
+            catch { return "Windows 无法启动 Claude Code 终端，请检查安装和权限。"; }
+        });
+    }
+
+    public string ProxyEnvSnippet()
+    {
+        int p = Current.TunnelOk && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort
+            : Settings.FixedPort is >= 30000 and <= 46000 ? Settings.FixedPort : 0;
+        return p == 0 ? ""
+            : $"$env:HTTP_PROXY=\"http://127.0.0.1:{p}\"; $env:HTTPS_PROXY=\"http://127.0.0.1:{p}\"; $env:NO_PROXY=\"localhost,127.0.0.1,::1\"; Remove-Item Env:ALL_PROXY -ErrorAction SilentlyContinue";
+    }
+
+    public string ClaudeSettingsEnvSnippet()
+    {
+        int p = Current.TunnelOk && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort
+            : Settings.FixedPort is >= 30000 and <= 46000 ? Settings.FixedPort : 0;
+        if (p == 0) return "";
+        string proxy = $"http://127.0.0.1:{p}";
+        return $$"""
+            {
+              "env": {
+                "HTTP_PROXY": "{{proxy}}",
+                "HTTPS_PROXY": "{{proxy}}",
+                "NO_PROXY": "localhost,127.0.0.1,::1"
+              }
+            }
+            """;
+    }
+
+    internal ChannelInfo ChannelStatus()
+    {
+        var state = Current;
+        var view = session.View();
+        bool live = session.Live;
+        bool ready = live && state.RulesOk && state.State is GuardState.Protected or GuardState.Audit;
+        return new ChannelInfo(ready, state.State.ToString(), live ? view.Port : 0, state.Reason,
+            Settings.ProtectClaudeCode, Settings.ClaudeCodePaths);
     }
 
     public async Task<string> InstallAsync()
@@ -192,7 +345,7 @@ public sealed partial class DesktopController : IDisposable
         {
             UseShellExecute = true, Verb = "runas", WorkingDirectory = Path.GetDirectoryName(file)!
         };
-        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-File", file }) info.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file }) info.ArgumentList.Add(arg);
         try
         {
             using var task = Process.Start(info)!;
@@ -205,7 +358,105 @@ public sealed partial class DesktopController : IDisposable
     }
 
     public string DetectConfig(string client) => ProxyAdapter.FindConfig(client);
+    public IReadOnlyList<VirtualAdapterInfo> ListVirtualAdapters() => NetworkChecks.ListVirtualAdapters();
+    public (string Protocol, string Endpoint, int Port, string ProcessName)? DetectLocalProxy() =>
+        NetworkChecks.DetectLocalProxy() is { } found
+            ? (found.Protocol, found.Endpoint, found.Port, found.ProcessName)
+            : null;
     public void Export(string path) => store.Export(path);
+
+    private static async Task<(int Port, int Owner)?> TryClientProxyAsync(Settings options, CancellationToken token)
+    {
+        if (options.Client == "VpnInterface") return null;
+        try
+        {
+            using var probe = CancellationTokenSource.CreateLinkedTokenSource(token);
+            probe.CancelAfter(1200);
+            var snap = await ProxyAdapter.ReadAsync(options, probe.Token);
+            if (snap.Port is < 1 or > 65535) return null;
+            int owner = LocalPorts.Owner(snap.Port);
+            if (owner <= 0) return null;
+            if (options.Client == "LocalProxy")
+            {
+                if (!string.Equals(snap.Outbound["type"]?.ToString(), "http", StringComparison.OrdinalIgnoreCase) ||
+                    snap.UpstreamOwnerPid <= 0 || owner != snap.UpstreamOwnerPid)
+                    return null;
+                return (snap.Port, owner);
+            }
+            if (options.Client == "v2rayN" && snap.ApiPort == 0)
+            {
+                if (!LocalPorts.IsCore(snap.Port, options.Client) ||
+                    (snap.UpstreamOwnerPid > 0 && owner != snap.UpstreamOwnerPid))
+                    return null;
+                return (snap.Port, owner);
+            }
+            if (owner != LocalPorts.Owner(snap.ApiPort) || !LocalPorts.IsCore(snap.Port, options.Client))
+                return null;
+            return (snap.Port, owner);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    public async Task<UpdateCheckResult> CheckUpdateAsync(CancellationToken token = default)
+    {
+        int? tunnelPort = session.Live && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort : null;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
+        var localProxy = await TryClientProxyAsync(Settings, linked.Token);
+        return await AppUpdater.CheckAsync(tunnelPort, localProxy?.Port, linked.Token);
+    }
+
+    public async Task<PreparedUpdate> PrepareUpdateAsync(UpdateCheckResult update, Action<string>? progress = null,
+        CancellationToken token = default)
+    {
+        if (ClaudePackage.Running() || ClaudePackage.CodeRunning(ClaudeCode.ParseExtraPaths(Settings.ClaudeCodePaths)))
+            throw new InvalidOperationException("更新前请先完全退出 Claude Desktop 与 Claude Code。");
+        int? tunnelPort = session.Live && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort : null;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
+        var localProxy = await TryClientProxyAsync(Settings, linked.Token);
+        return await AppUpdater.DownloadAndPrepareAsync(update, tunnelPort, localProxy?.Port, progress, linked.Token);
+    }
+
+    public void LaunchUpdate(PreparedUpdate prepared) => AppUpdater.LaunchPrepared(prepared);
+
+    public void OpenReleasePage(string url)
+    {
+        if (!AppUpdater.IsTrustedReleasePageUrl(url)) throw new ArgumentException("不受信任的发行页地址。", nameof(url));
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+    }
+
+    public async Task<ExitReleaseResult> ReleaseOnExitAsync(CancellationToken token = default)
+    {
+        Interrupt();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        bool acquired = false;
+        try
+        {
+            await gate.WaitAsync(timeout.Token);
+            acquired = true;
+            var result = await session.ReleaseAsync(timeout.Token);
+            if (result.Ok)
+            {
+                if (loop != null)
+                {
+                    NetworkChange.NetworkAddressChanged -= Invalidate;
+                    SystemEvents.PowerModeChanged -= PowerChanged;
+                }
+                stop.Cancel();
+                session.Dispose();
+            }
+            return result;
+        }
+        catch
+        {
+            return new(false, false, "未能自动解除系统阻断规则。");
+        }
+        finally
+        {
+            if (acquired) gate.Release();
+        }
+    }
 
     public void Dispose()
     {

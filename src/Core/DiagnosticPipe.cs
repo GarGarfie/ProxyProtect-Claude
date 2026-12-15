@@ -3,9 +3,13 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Win32.SafeHandles;
 
 namespace RouteProtect.Core;
+
+public sealed record ChannelInfo(bool Ready, string State, int Port, string Reason,
+    bool ProtectClaudeCode = true, string ExtraPaths = "");
 
 // Separate read-only diagnostic channel. It cannot start Claude, set preferences,
 // clear records, request WFP access, or attach to the guard service.
@@ -15,6 +19,10 @@ public static class DiagnosticPipe
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle handle, out int pid);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(SafePipeHandle handle, out int pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint exitCode);
 
     private static string Name()
     {
@@ -23,11 +31,14 @@ public static class DiagnosticPipe
         return $"CCRouteProtect.Diagnose.v1.{user.User!.Value}.{self.SessionId}";
     }
 
-    private static bool Peer(int pid,string expected)
+    private static bool Peer(int pid, string expected)
     {
-        using var p = Process.GetProcessById(pid);
-        string path = Path.Combine(AppContext.BaseDirectory,expected);
-        return string.Equals(p.MainModule?.FileName,path,StringComparison.OrdinalIgnoreCase) && !p.HasExited;
+        if (pid <= 4) return false;
+        using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (handle.IsInvalid) return false;
+        string path = Path.Combine(AppContext.BaseDirectory, expected);
+        return string.Equals(TrafficMonitor.Image(pid), path, StringComparison.OrdinalIgnoreCase) &&
+            GetExitCodeProcess(handle, out uint code) && code == 259; // STILL_ACTIVE
     }
 
     internal static async Task Serve(DesktopController controller,CancellationToken stop)
@@ -43,15 +54,27 @@ public static class DiagnosticPipe
                 using var timer = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 timer.CancelAfter(1500);
                 var request = await GuardProtocol.Read<string>(server,timer.Token);
-                if (CheckCatalog.Select(request).Length == 0) continue;
-                timer.CancelAfter(40000);
-                var outcome = await controller.DiagnoseAsync(request);
-                var bytes = Encoding.UTF8.GetBytes(controller.Report(request,outcome));
+                byte[] bytes;
+                if (request == "__channel")
+                {
+                    bytes = JsonSerializer.SerializeToUtf8Bytes(controller.ChannelStatus());
+                }
+                else
+                {
+                    if (CheckCatalog.Select(request).Length == 0) continue;
+                    timer.CancelAfter(40000);
+                    var outcome = await controller.DiagnoseAsync(request);
+                    bytes = Encoding.UTF8.GetBytes(controller.Report(request,outcome));
+                }
                 if (bytes.Length > 128*1024) continue;
                 await server.WriteAsync(BitConverter.GetBytes(bytes.Length),timer.Token);
                 await server.WriteAsync(bytes,timer.Token);
             }
-            catch (Exception) when (!stop.IsCancellationRequested) { await Task.Delay(500); }
+            catch (Exception) when (!stop.IsCancellationRequested)
+            {
+                try { await Task.Delay(500, stop); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
+            }
             catch (Exception) when (stop.IsCancellationRequested) { return; }
         }
     }
@@ -81,5 +104,40 @@ public static class DiagnosticPipe
         var data = new byte[len];
         await pipe.ReadExactlyAsync(data,timer.Token);
         return new UTF8Encoding(false,true).GetString(data);
+    }
+
+    public static string SavedExtraClaudeCodePaths()
+    {
+        try { return new Storage(readOnly: true).Load().Settings.ClaudeCodePaths; }
+        catch { return ""; }
+    }
+
+    public static async Task<ChannelInfo> QueryChannelAsync()
+    {
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", Name(), PipeDirection.InOut,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
+            using var timer = new CancellationTokenSource(3000);
+            try { await pipe.ConnectAsync(600, timer.Token); }
+            catch (TimeoutException)
+            {
+                return new(false, "Offline", 0, "同目录的 CC-RouteProtect 桌面端未运行。");
+            }
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out int pid) || !Peer(pid, "CC-RouteProtect.exe"))
+                return new(false, "Offline", 0, "同目录的 CC-RouteProtect 桌面端未运行或程序路径不匹配。");
+            await GuardProtocol.Write(pipe, "__channel", timer.Token);
+            var header = new byte[4];
+            await pipe.ReadExactlyAsync(header, timer.Token);
+            var len = BitConverter.ToInt32(header);
+            if (len is <= 0 or > 128 * 1024) throw new InvalidDataException();
+            var data = new byte[len];
+            await pipe.ReadExactlyAsync(data, timer.Token);
+            return JsonSerializer.Deserialize<ChannelInfo>(data) ?? new(false, "Unknown", 0, "无法解析桌面端通道状态。");
+        }
+        catch
+        {
+            return new(false, "Offline", 0, "无法连接同目录的 CC-RouteProtect 桌面端。");
+        }
     }
 }

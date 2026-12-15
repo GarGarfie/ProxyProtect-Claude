@@ -26,6 +26,7 @@ internal static unsafe class WfpNative
     internal static readonly Guid RemoteAddress = new("b235ae9a-1d64-49b8-a44c-5ff3d9095045");
     internal static readonly Guid RemotePort = new("c35a604d-d22b-4e1a-91b4-68f674ee674b");
     internal static readonly Guid Protocol = new("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7");
+    internal static readonly Guid LocalInterface = new("4cd62a49-59c3-4969-b7f3-bda5d32890a4");
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct Display { public nint Name, Description; }
@@ -80,12 +81,41 @@ internal static unsafe class WfpNative
         public Value EffectiveWeight;
     }
 
+    // Windows SDK netioapi.h MIB_IF_ROW2, x64.
+    [StructLayout(LayoutKind.Explicit, Size = 1352)]
+    internal struct IfRow2
+    {
+        [FieldOffset(0)] public ulong InterfaceLuid;
+        [FieldOffset(8)] public int InterfaceIndex;
+        [FieldOffset(1128)] public uint Type;
+        [FieldOffset(1144)] public uint AccessType;
+        [FieldOffset(1152)] public byte Flags;
+        [FieldOffset(1156)] public int OperStatus;
+    }
+
     internal static void CheckLayout()
     {
         if (IntPtr.Size != 8 || sizeof(Filter) != 200 || sizeof(Condition) != 40 ||
-            sizeof(Session) != 72 || sizeof(Sublayer) != 72 ||
-            Marshal.OffsetOf<Filter>(nameof(Filter.Id)) != 176)
+            sizeof(Session) != 72 || sizeof(Sublayer) != 72 || sizeof(IfRow2) != 1352 ||
+            Marshal.OffsetOf<Filter>(nameof(Filter.Id)) != 176 ||
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.InterfaceLuid)) != 0 ||
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.InterfaceIndex)) != 8 ||
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.Type)) != 1128 ||
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.AccessType)) != 1144 ||
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.Flags)) != 1152 ||
+            Marshal.OffsetOf<IfRow2>(nameof(IfRow2.OperStatus)) != 1156)
             throw new PlatformNotSupportedException("Unexpected WFP ABI. Use the Windows x64 build.");
+    }
+
+    internal static bool IsVirtualInterfaceUp(ulong luid)
+    {
+        if (luid == 0) return false;
+        var row = new IfRow2 { InterfaceLuid = luid };
+        if (GetIfEntry2(ref row) != 0) return false;
+        return row.OperStatus == 1 &&      // IfOperStatusUp
+               row.Type != 24 &&           // IF_TYPE_SOFTWARE_LOOPBACK
+               row.AccessType != 1 &&      // NET_IF_ACCESS_LOOPBACK
+               (row.Flags & 1) == 0;       // !HardwareInterface
     }
 
     internal static void Require(uint status, [System.Runtime.CompilerServices.CallerArgumentExpression("status")] string? call = null)
@@ -183,4 +213,6 @@ internal static unsafe class WfpNative
     private static extern nint FreeSid(nint sid);
     [DllImport("advapi32.dll", ExactSpelling = true)]
     private static extern uint GetLengthSid(nint sid);
+    [DllImport("iphlpapi.dll", ExactSpelling = true)]
+    internal static extern uint GetIfEntry2(ref IfRow2 row);
 }

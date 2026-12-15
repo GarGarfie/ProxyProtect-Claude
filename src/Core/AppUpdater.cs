@@ -1,0 +1,737 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace RouteProtect.Core;
+
+public sealed record UpdateCheckResult(bool HasUpdate, string CurrentVersion, string LatestVersion,
+    string Tag, string ReleaseUrl, string ZipUrl, string Sha256Url, string Message);
+
+public sealed record PreparedUpdate(string Version, string ExtractedDir, string RunnerScript, bool NeedsElevation);
+
+internal readonly record struct UpdateRoute(string Label, int? ProxyPort);
+
+public static class AppUpdater
+{
+    public const string RepoOwner = "GarGarfie";
+    public const string RepoName = "CC-RouteProtect";
+
+    private const string ReleasesApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases?per_page=10";
+    private const string DownloadPrefix = $"/{RepoOwner}/{RepoName}/releases/download/";
+    private const string TagPagePrefix = $"/{RepoOwner}/{RepoName}/releases/tag/";
+    private const long MaxZipBytes = 300L * 1024 * 1024;
+    private const long MaxUncompressedBytes = 1024L * 1024 * 1024;
+    private const int MaxSha256Bytes = 2048;
+    private const int MaxReleasesJsonBytes = 512 * 1024;
+    private const int MaxRedirects = 5;
+
+    private static readonly string[] RequiredPackageFiles =
+    [
+        Path.Combine("app", "CC-RouteProtect.exe"),
+        Path.Combine("service", "RouteProtect.Service.exe"),
+        Path.Combine("engine", "sing-box.exe"),
+        "Install.ps1",
+        "Uninstall.ps1",
+        "Set-Verification.ps1",
+        "CC-RouteProtect.Common.ps1"
+    ];
+
+    private static readonly string[] TrustedCdnHosts =
+    [
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    ];
+
+    public static string CurrentVersion()
+    {
+        var raw = typeof(AppUpdater).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? typeof(AppUpdater).Assembly.GetName().Version?.ToString(3)
+            ?? "0.0.0";
+        int plus = raw.IndexOf('+');
+        if (plus >= 0) raw = raw[..plus];
+        return raw.Trim().TrimStart('v', 'V');
+    }
+
+    internal static bool IsNewer(string candidate, string current) =>
+        TryParseSemVer(candidate, out var candVer, out _) &&
+        TryParseSemVer(current, out var currVer, out _) &&
+        candVer.CompareTo(currVer) > 0;
+
+    internal static bool IsTrustedDownloadUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Length > 2048 || url.Any(char.IsControl)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return false;
+        if (uri.AbsolutePath.Contains("..", StringComparison.Ordinal)) return false;
+        if (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+            return uri.AbsolutePath.StartsWith(DownloadPrefix, StringComparison.OrdinalIgnoreCase) &&
+                   uri.AbsolutePath.Length > DownloadPrefix.Length;
+        return TrustedCdnHosts.Any(h => uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase)) &&
+               uri.AbsolutePath.Length > 1;
+    }
+
+    internal static bool IsTrustedReleasePageUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Length > 2048 || url.Any(char.IsControl)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        return uri.Scheme == Uri.UriSchemeHttps &&
+               string.IsNullOrEmpty(uri.UserInfo) &&
+               uri.IsDefaultPort &&
+               !uri.AbsolutePath.Contains("..", StringComparison.Ordinal) &&
+               uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
+               uri.AbsolutePath.StartsWith(TagPagePrefix, StringComparison.OrdinalIgnoreCase) &&
+               uri.AbsolutePath.Length > TagPagePrefix.Length;
+    }
+
+    internal static UpdateCheckResult ParseReleasesJson(string json, string currentVersion)
+    {
+        using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 });
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("发行版数据格式无效。");
+
+        SemVer? bestSemVer = null;
+        string bestVer = "", bestTag = "", bestReleaseUrl = "";
+        JsonElement bestRelease = default;
+
+        foreach (var release in doc.RootElement.EnumerateArray())
+        {
+            if (release.ValueKind != JsonValueKind.Object) continue;
+            if (release.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True)
+                continue;
+            if (!release.TryGetProperty("tag_name", out var tagProp) || tagProp.ValueKind != JsonValueKind.String)
+                continue;
+            string? tag = tagProp.GetString()?.Trim();
+            if (string.IsNullOrEmpty(tag) || !TryParseSemVer(tag, out var parsed, out var normalized))
+                continue;
+            if (bestSemVer is null || parsed.CompareTo(bestSemVer.Value) > 0)
+            {
+                bestSemVer = parsed;
+                bestVer = normalized;
+                bestTag = tag;
+                bestRelease = release;
+                string? html = release.TryGetProperty("html_url", out var htmlProp) && htmlProp.ValueKind == JsonValueKind.String
+                    ? htmlProp.GetString()?.Trim() : null;
+                if (IsTrustedReleasePageUrl(html))
+                    bestReleaseUrl = html!;
+                else
+                {
+                    string fallbackUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases/tag/{Uri.EscapeDataString(tag)}";
+                    bestReleaseUrl = IsTrustedReleasePageUrl(fallbackUrl) ? fallbackUrl : "";
+                }
+            }
+        }
+
+        if (bestSemVer is null)
+            return new UpdateCheckResult(false, currentVersion, "", "", "", "", "", "未查询到可用的发行版本。");
+
+        if (!IsNewer(bestVer, currentVersion))
+            return new UpdateCheckResult(false, currentVersion, bestVer, bestTag, bestReleaseUrl, "", "",
+                $"当前已是最新版本（v{currentVersion}）。");
+
+        string expectedZip = $"{RepoName}-{bestVer}-win-x64.zip";
+        string expectedSha = expectedZip + ".sha256";
+        string zipUrl = "", shaUrl = "";
+
+        if (bestRelease.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var asset in assets.EnumerateArray())
+            {
+                if (asset.ValueKind != JsonValueKind.Object) continue;
+                string? name = asset.TryGetProperty("name", out var nameProp) && nameProp.ValueKind == JsonValueKind.String
+                    ? nameProp.GetString()?.Trim() : null;
+                string? url = asset.TryGetProperty("browser_download_url", out var urlProp) && urlProp.ValueKind == JsonValueKind.String
+                    ? urlProp.GetString()?.Trim() : null;
+                if (string.IsNullOrEmpty(name) || !IsTrustedDownloadUrl(url)) continue;
+                if (name.Equals(expectedZip, StringComparison.OrdinalIgnoreCase)) zipUrl = url!;
+                else if (name.Equals(expectedSha, StringComparison.OrdinalIgnoreCase)) shaUrl = url!;
+            }
+        }
+
+        if (zipUrl.Length == 0 || shaUrl.Length == 0)
+            return new UpdateCheckResult(false, currentVersion, bestVer, bestTag, bestReleaseUrl, "", "",
+                $"发现新版本 v{bestVer}，但缺少完整的 Windows x64 校验发行包，请前往 GitHub 查看。");
+
+        return new UpdateCheckResult(true, currentVersion, bestVer, bestTag, bestReleaseUrl, zipUrl, shaUrl,
+            $"发现新版本 v{bestVer}，点击「立即更新」将下载校验并自动更新。");
+    }
+
+    internal static (string Hash, string FileName) ParseSha256File(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+            throw new InvalidDataException("校验文件为空。");
+        string? line = content.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .FirstOrDefault(l => l.Length > 0);
+        if (string.IsNullOrEmpty(line))
+            throw new InvalidDataException("校验文件为空。");
+        int sep = line.IndexOfAny([' ', '\t']);
+        if (sep != 64)
+            throw new InvalidDataException("校验摘要格式无效。");
+        string hash = line[..64];
+        foreach (char c in hash)
+            if (!Uri.IsHexDigit(c)) throw new InvalidDataException("校验摘要包含非法字符。");
+        string fileName = line[64..].TrimStart(' ', '\t', '*').Trim();
+        if (fileName.Length == 0 || fileName.Any(char.IsControl))
+            throw new InvalidDataException("校验文件名无效。");
+        return (hash.ToUpperInvariant(), fileName);
+    }
+
+    internal static void ExtractZipSafely(string zipPath, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        string fullRoot = Path.GetFullPath(destinationDir)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        long totalUncompressed = 0;
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.FullName) || entry.FullName.Any(char.IsControl) ||
+                entry.FullName.StartsWith('/') || entry.FullName.StartsWith('\\') ||
+                Path.IsPathRooted(entry.FullName) || entry.FullName.Contains(':'))
+                throw new InvalidDataException("更新包包含非法路径。");
+
+            string destPath = Path.GetFullPath(Path.Combine(fullRoot, entry.FullName));
+            if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新包包含越界路径。");
+
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                Directory.CreateDirectory(destPath);
+                continue;
+            }
+
+            string? parent = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+            using var input = entry.Open();
+            using var output = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[81920];
+            int read;
+            while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalUncompressed += read;
+                if (totalUncompressed > MaxUncompressedBytes)
+                    throw new InvalidDataException("更新包解压体积超出限制。");
+                output.Write(buffer, 0, read);
+            }
+        }
+    }
+
+    internal static UpdateRoute[] BuildRoutes(int? tunnelPort, int? clientProxyPort)
+    {
+        var routes = new List<UpdateRoute>(3);
+        int? tunnel = tunnelPort is >= 30000 and <= 46000 ? tunnelPort.Value : null;
+        if (tunnel.HasValue) routes.Add(new("专用通道", tunnel.Value));
+        if (clientProxyPort is >= 1 and <= 65535 && clientProxyPort != tunnel)
+            routes.Add(new("本机代理", clientProxyPort.Value));
+        routes.Add(new("系统网络", null));
+        return [.. routes];
+    }
+
+    public static Task<UpdateCheckResult> CheckAsync(int? tunnelPort, CancellationToken token) =>
+        CheckAsync(tunnelPort, null, token);
+
+    public static async Task<UpdateCheckResult> CheckAsync(int? tunnelPort, int? clientProxyPort, CancellationToken token)
+    {
+        string current = CurrentVersion();
+        var routes = BuildRoutes(tunnelPort, clientProxyPort);
+        string lastError = "无法连接 GitHub 检查更新，请确认网络或代理可用。";
+
+        foreach (var route in routes)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                using var perRoute = CancellationTokenSource.CreateLinkedTokenSource(token);
+                perRoute.CancelAfter(TimeSpan.FromSeconds(12));
+                using var client = CreateClient(route.ProxyPort, TimeSpan.FromSeconds(12), MaxReleasesJsonBytes);
+                using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesApiUrl);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+                request.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, perRoute.Token);
+                if (!response.IsSuccessStatusCode)
+                {
+                    int code = (int)response.StatusCode;
+                    if (code is 403 or 429)
+                        return new UpdateCheckResult(false, current, "", "", "", "", "", "GitHub 接口请求受限，请稍后再试。");
+                    if (code == 404)
+                        return new UpdateCheckResult(false, current, "", "", "", "", "", "未找到 GitHub 发行版本页面。");
+                    lastError = $"检查更新失败（HTTP {code}）。";
+                    if (code is >= 500 or 407) continue;
+                    return new UpdateCheckResult(false, current, "", "", "", "", "", lastError);
+                }
+                string json = await response.Content.ReadAsStringAsync(perRoute.Token);
+                return ParseReleasesJson(json, current);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException)
+            {
+                lastError = "检查更新超时，请确认网络或代理可用。";
+            }
+            catch (HttpRequestException ex)
+            {
+                lastError = ex.HttpRequestError == HttpRequestError.SecureConnectionError
+                    ? "GitHub TLS 证书验证失败，请检查代理或系统时间。"
+                    : "无法连接 GitHub 检查更新，请确认网络或代理可用。";
+            }
+            catch (Exception)
+            {
+                return new UpdateCheckResult(false, current, "", "", "", "", "", "无法解析 GitHub 发行版本信息，请稍后重试。");
+            }
+        }
+        return new UpdateCheckResult(false, current, "", "", "", "", "", lastError);
+    }
+
+    public static Task<PreparedUpdate> DownloadAndPrepareAsync(UpdateCheckResult update, int? tunnelPort,
+        Action<string>? progress, CancellationToken token) =>
+        DownloadAndPrepareAsync(update, tunnelPort, null, progress, token);
+
+    public static async Task<PreparedUpdate> DownloadAndPrepareAsync(UpdateCheckResult update, int? tunnelPort,
+        int? clientProxyPort, Action<string>? progress, CancellationToken token)
+    {
+        if (!update.HasUpdate || !IsTrustedDownloadUrl(update.ZipUrl) || !IsTrustedDownloadUrl(update.Sha256Url))
+            throw new InvalidOperationException("没有可下载的受信任更新包。");
+
+        string updatesRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            RepoName, "updates");
+        Directory.CreateDirectory(updatesRoot);
+        string safeVer = new string(update.LatestVersion
+            .Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_').ToArray());
+        if (safeVer.Length == 0) safeVer = "release";
+        string stageDir = Path.Combine(updatesRoot, $"{safeVer}-{Guid.NewGuid().ToString("N")[..8]}");
+        Directory.CreateDirectory(stageDir);
+
+        string zipPath = Path.Combine(stageDir, $"{RepoName}-{safeVer}-win-x64.zip");
+        var routes = BuildRoutes(tunnelPort, clientProxyPort);
+        string expectedHash = "";
+
+        for (int i = 0; i < routes.Length; ++i)
+        {
+            token.ThrowIfCancellationRequested();
+            var route = routes[i];
+            try
+            {
+                // Step 1: Download .sha256
+                progress?.Invoke("正在下载校验文件…");
+                using (var shaClient = CreateClient(route.ProxyPort, TimeSpan.FromSeconds(20), MaxSha256Bytes))
+                using (var shaResponse = await GetWithTrustedRedirectsAsync(shaClient, update.Sha256Url, token))
+                {
+                    using var stream = await shaResponse.Content.ReadAsStreamAsync(token);
+                    using var ms = new MemoryStream();
+                    var buf = new byte[1024];
+                    int n;
+                    while ((n = await stream.ReadAsync(buf, token)) > 0)
+                    {
+                        if (ms.Length + n > MaxSha256Bytes)
+                            throw new InvalidDataException("校验文件超出大小限制。");
+                        ms.Write(buf, 0, n);
+                    }
+                    (expectedHash, _) = ParseSha256File(Encoding.UTF8.GetString(ms.ToArray()));
+                }
+
+                // Step 2: Stream .zip to disk
+                progress?.Invoke("正在下载更新包…");
+                using (var zipClient = CreateClient(route.ProxyPort, TimeSpan.FromMinutes(10), MaxZipBytes))
+                using (var zipResponse = await GetWithTrustedRedirectsAsync(zipClient, update.ZipUrl, token))
+                {
+                    long? totalBytes = zipResponse.Content.Headers.ContentLength;
+                    if (totalBytes is > MaxZipBytes)
+                        throw new InvalidOperationException("更新包体积超出安全上限，已中止下载。");
+
+                    await using var input = await zipResponse.Content.ReadAsStreamAsync(token);
+                    await using var output = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None,
+                        bufferSize: 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                    var buffer = new byte[81920];
+                    long received = 0;
+                    int lastPercent = -5;
+                    int read;
+                    while ((read = await input.ReadAsync(buffer, token)) > 0)
+                    {
+                        received += read;
+                        if (received > MaxZipBytes)
+                            throw new InvalidOperationException("更新包体积超出安全上限，已中止下载。");
+                        await output.WriteAsync(buffer.AsMemory(0, read), token);
+                        if (totalBytes is > 0)
+                        {
+                            int pct = (int)Math.Clamp(received * 100L / totalBytes.Value, 0, 100);
+                            if (pct >= lastPercent + 5 || pct == 100)
+                            {
+                                lastPercent = pct;
+                                progress?.Invoke($"正在下载更新包（{pct}%）…");
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+            {
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                if (i + 1 < routes.Length)
+                {
+                    progress?.Invoke($"线路不可用，尝试通过{routes[i + 1].Label}重试…");
+                    continue;
+                }
+                throw;
+            }
+        }
+
+        // Step 3: Verify SHA-256
+        progress?.Invoke("正在校验 SHA-256 摘要…");
+        string actualHash;
+        await using (var verifyStream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        {
+            actualHash = Convert.ToHexString(await SHA256.HashDataAsync(verifyStream, token));
+        }
+        if (!actualHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            try { File.Delete(zipPath); } catch { }
+            throw new InvalidOperationException("更新包 SHA-256 校验失败，已中止更新。");
+        }
+
+        // Step 4: Extract and verify structure
+        progress?.Invoke("正在解压更新包…");
+        string extractDir = Path.Combine(stageDir, "extracted");
+        ExtractZipSafely(zipPath, extractDir);
+        string pkgRoot = FindPackageRoot(extractDir);
+
+        // Step 5: Detect mode and write Apply-Update.ps1 (UTF-8 with BOM for PS 5.1)
+        string appDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        string installedAppDir = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "app")).TrimEnd(Path.DirectorySeparatorChar);
+        bool installed = appDir.Equals(installedAppDir, StringComparison.OrdinalIgnoreCase);
+
+        string targetRoot = "";
+        if (!installed)
+        {
+            targetRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
+            if (!File.Exists(Path.Combine(targetRoot, "app", "CC-RouteProtect.exe")))
+                throw new InvalidOperationException("当前运行目录不是标准发行包结构，请前往 GitHub 手动下载更新。");
+        }
+
+        string logPath = Path.Combine(updatesRoot, "last-update.log");
+        string scriptPath = Path.Combine(stageDir, "Apply-Update.ps1");
+        string script = BuildUpdateScript(installed, Environment.ProcessId, pkgRoot, targetRoot, zipPath, logPath);
+        await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), token);
+
+        return new PreparedUpdate(update.LatestVersion, pkgRoot, scriptPath, installed);
+    }
+
+    public static void LaunchPrepared(PreparedUpdate prepared)
+    {
+        string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        var info = new ProcessStartInfo(ps)
+        {
+            UseShellExecute = true,
+            Verb = prepared.NeedsElevation ? "runas" : "",
+            WorkingDirectory = Path.GetDirectoryName(prepared.RunnerScript)!,
+            WindowStyle = prepared.NeedsElevation ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
+        };
+        info.ArgumentList.Add("-NoProfile");
+        info.ArgumentList.Add("-ExecutionPolicy");
+        info.ArgumentList.Add("Bypass");
+        info.ArgumentList.Add("-File");
+        info.ArgumentList.Add(prepared.RunnerScript);
+        Process.Start(info);
+    }
+
+    internal static string BuildUpdateScript(bool installed, int oldPid, string sourceDir, string targetRoot,
+        string zipPath, string logPath)
+    {
+        string qSource = PsQuote(sourceDir);
+        string qZip = PsQuote(zipPath);
+        string qLog = PsQuote(logPath);
+
+        if (installed)
+        {
+            return $$"""
+                #requires -Version 5.1
+                #requires -RunAsAdministrator
+                Set-StrictMode -Version Latest
+                $ErrorActionPreference = 'Stop'
+
+                $oldPid = {{oldPid}}
+                $sourceDir = {{qSource}}
+                $zipPath = {{qZip}}
+                $logPath = {{qLog}}
+                $homeDir = Join-Path $env:ProgramFiles 'CC-RouteProtect'
+
+                try {
+                    for ($i = 0; $i -lt 40; $i++) {
+                        if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+                        Start-Sleep -Milliseconds 500
+                    }
+                    Start-Sleep -Milliseconds 300
+
+                    $wasTest = $false
+                    $modeFile = Join-Path $homeDir 'release.mode'
+                    if (Test-Path -LiteralPath $modeFile) {
+                        $modeText = Get-Content -LiteralPath $modeFile -Raw -ErrorAction SilentlyContinue
+                        if ($modeText -and $modeText.Trim() -like 'test:*') { $wasTest = $true }
+                    }
+
+                    Set-Location -LiteralPath $sourceDir
+                    if (Test-Path -LiteralPath (Join-Path $homeDir 'install.json')) {
+                        & (Join-Path $sourceDir 'Uninstall.ps1')
+                    }
+                    & (Join-Path $sourceDir 'Install.ps1')
+
+                    if ($wasTest) {
+                        Set-Location -LiteralPath $homeDir
+                        & (Join-Path $homeDir 'Set-Verification.ps1') -Mode Test
+                    }
+
+                    if (Test-Path -LiteralPath $zipPath) {
+                        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+                    }
+
+                    $appExe = Join-Path $homeDir 'app\CC-RouteProtect.exe'
+                    if (Test-Path -LiteralPath $appExe) {
+                        Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$appExe`""
+                    }
+                }
+                catch {
+                    $msg = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] 更新失败: $($_.Exception.Message)"
+                    try {
+                        $logDir = Split-Path -Parent $logPath
+                        if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {
+                            New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+                        }
+                        Set-Content -LiteralPath $logPath -Value $msg -Encoding UTF8
+                    } catch {}
+                    try {
+                        Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+                        [System.Windows.Forms.MessageBox]::Show("CC-RouteProtect 自动更新失败：`r`n$($_.Exception.Message)`r`n`r`n日志：$logPath", 'CC-RouteProtect 更新', 'OK', 'Error') | Out-Null
+                    } catch {
+                        Write-Error $msg
+                        Read-Host '按回车键关闭' | Out-Null
+                    }
+                    exit 1
+                }
+                """;
+        }
+
+        string qTarget = PsQuote(targetRoot);
+        return $$"""
+            #requires -Version 5.1
+            Set-StrictMode -Version Latest
+            $ErrorActionPreference = 'Stop'
+
+            $oldPid = {{oldPid}}
+            $sourceDir = {{qSource}}
+            $targetRoot = {{qTarget}}
+            $zipPath = {{qZip}}
+            $logPath = {{qLog}}
+
+            try {
+                for ($i = 0; $i -lt 40; $i++) {
+                    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+                Start-Sleep -Milliseconds 300
+
+                foreach ($item in Get-ChildItem -LiteralPath $sourceDir -Force) {
+                    Copy-Item -LiteralPath $item.FullName -Destination $targetRoot -Recurse -Force
+                }
+
+                if (Test-Path -LiteralPath $zipPath) {
+                    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+                }
+
+                $appDir = Join-Path $targetRoot 'app'
+                $appExe = Join-Path $appDir 'CC-RouteProtect.exe'
+                if (Test-Path -LiteralPath $appExe) {
+                    Start-Process -FilePath $appExe -WorkingDirectory $appDir
+                }
+            }
+            catch {
+                $msg = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] 更新失败: $($_.Exception.Message)"
+                try {
+                    $logDir = Split-Path -Parent $logPath
+                    if ($logDir -and -not (Test-Path -LiteralPath $logDir)) {
+                        New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+                    }
+                    Set-Content -LiteralPath $logPath -Value $msg -Encoding UTF8
+                } catch {}
+                try {
+                    Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+                    [System.Windows.Forms.MessageBox]::Show("CC-RouteProtect 自动更新失败：`r`n$($_.Exception.Message)`r`n`r`n日志：$logPath", 'CC-RouteProtect 更新', 'OK', 'Error') | Out-Null
+                } catch {}
+                exit 1
+            }
+            """;
+    }
+
+    private static string PsQuote(string value) => "'" + value.Replace("'", "''") + "'";
+
+    private static string FindPackageRoot(string extractDir)
+    {
+        if (HasAllRequiredFiles(extractDir)) return extractDir;
+        var subdirs = Directory.GetDirectories(extractDir);
+        if (subdirs.Length == 1 && HasAllRequiredFiles(subdirs[0])) return subdirs[0];
+        throw new InvalidOperationException("更新包缺少必要文件，已中止更新。");
+    }
+
+    private static bool HasAllRequiredFiles(string dir) =>
+        RequiredPackageFiles.All(rel => File.Exists(Path.Combine(dir, rel)));
+
+    private static HttpClient CreateClient(int? proxyPort, TimeSpan timeout, long maxBytes)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            ActivityHeadersPropagator = null,
+            SslOptions = Tunnel.TlsOptions(),
+            UseProxy = true
+        };
+        if (proxyPort is >= 1 and <= 65535)
+            handler.Proxy = new WebProxy("127.0.0.1", proxyPort.Value);
+        var client = new HttpClient(handler)
+        {
+            Timeout = timeout,
+            MaxResponseContentBufferSize = maxBytes
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"{RepoName}/{CurrentVersion()}");
+        return client;
+    }
+
+    private static async Task<HttpResponseMessage> GetWithTrustedRedirectsAsync(HttpClient client, string url,
+        CancellationToken token)
+    {
+        string current = url;
+        for (int hop = 0; hop <= MaxRedirects; ++hop)
+        {
+            if (!IsTrustedDownloadUrl(current))
+                throw new InvalidOperationException("更新下载链接不受信任，已中止更新。");
+            var response = await client.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, token);
+            int code = (int)response.StatusCode;
+            if (code is 301 or 302 or 303 or 307 or 308)
+            {
+                var location = response.Headers.Location;
+                response.Dispose();
+                if (location == null)
+                    throw new InvalidOperationException("更新服务器返回了无效的重定向。");
+                var next = location.IsAbsoluteUri ? location : new Uri(new Uri(current), location);
+                current = next.AbsoluteUri;
+                continue;
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                var status = response.StatusCode;
+                response.Dispose();
+                throw new HttpRequestException($"HTTP {code}", null, status);
+            }
+            return response;
+        }
+        throw new InvalidOperationException("更新下载重定向次数过多。");
+    }
+
+    private static bool TryParseSemVer(string? input, out SemVer version, out string normalized)
+    {
+        version = default;
+        normalized = "";
+        if (string.IsNullOrWhiteSpace(input) || input.Any(char.IsControl)) return false;
+        string s = input.Trim();
+        if (s.StartsWith('v') || s.StartsWith('V')) s = s[1..];
+        int plus = s.IndexOf('+');
+        if (plus >= 0)
+        {
+            string build = s[(plus + 1)..];
+            if (build.Length == 0 || !build.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-'))
+                return false;
+            s = s[..plus];
+        }
+        if (s.Length == 0) return false;
+
+        int dash = s.IndexOf('-');
+        string core = dash >= 0 ? s[..dash] : s;
+        string[] parts = core.Split('.');
+        if (parts.Length != 3 ||
+            !TryParseCoreInt(parts[0], out int major) ||
+            !TryParseCoreInt(parts[1], out int minor) ||
+            !TryParseCoreInt(parts[2], out int patch))
+            return false;
+
+        string[] pre = [];
+        if (dash >= 0)
+        {
+            string preText = s[(dash + 1)..];
+            if (preText.Length == 0) return false;
+            pre = preText.Split('.');
+            foreach (var id in pre)
+            {
+                if (id.Length == 0 || !id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+                    return false;
+                if (IsNumericId(id) && id.Length > 1 && id[0] == '0')
+                    return false;
+            }
+        }
+
+        version = new SemVer(major, minor, patch, pre);
+        normalized = s;
+        return true;
+    }
+
+    private static bool TryParseCoreInt(string s, out int value)
+    {
+        value = 0;
+        if (s.Length == 0 || (s.Length > 1 && s[0] == '0')) return false;
+        return int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+    }
+
+    private static bool IsNumericId(string s) => s.Length > 0 && s.All(char.IsAsciiDigit);
+
+    private readonly record struct SemVer(int Major, int Minor, int Patch, string[] PreRelease) : IComparable<SemVer>
+    {
+        public int CompareTo(SemVer other)
+        {
+            int c = Major.CompareTo(other.Major);
+            if (c != 0) return c;
+            c = Minor.CompareTo(other.Minor);
+            if (c != 0) return c;
+            c = Patch.CompareTo(other.Patch);
+            if (c != 0) return c;
+            if (PreRelease.Length == 0 && other.PreRelease.Length == 0) return 0;
+            if (PreRelease.Length == 0) return 1;
+            if (other.PreRelease.Length == 0) return -1;
+            int len = Math.Min(PreRelease.Length, other.PreRelease.Length);
+            for (int i = 0; i < len; ++i)
+            {
+                string a = PreRelease[i], b = other.PreRelease[i];
+                if (a == b) continue;
+                bool aNum = IsNumericId(a), bNum = IsNumericId(b);
+                if (aNum && bNum)
+                {
+                    c = a.Length != b.Length ? a.Length.CompareTo(b.Length) : string.CompareOrdinal(a, b);
+                    if (c != 0) return c;
+                }
+                else if (aNum != bNum)
+                {
+                    return aNum ? -1 : 1;
+                }
+                else
+                {
+                    c = string.CompareOrdinal(a, b);
+                    if (c != 0) return c;
+                }
+            }
+            return PreRelease.Length.CompareTo(other.PreRelease.Length);
+        }
+    }
+}

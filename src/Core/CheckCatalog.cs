@@ -52,6 +52,8 @@ public static class CheckCatalog
 
     public static string Notice(string selector)
     {
+        if (selector == "18")
+            return "本次优先通过专用代理访问 status.claude.com；专用通道未就绪时可经已核验的本机代理查询，不降级直连。服务方会看到代理出口 IP，不发送账号或代理凭据，是否继续？";
         var sites = Select(selector).SelectMany(id => Checks[id].Destinations.Split('、', StringSplitOptions.RemoveEmptyEntries)).Distinct().ToArray();
         if (sites.Length == 0) return "";
         return "本次仅通过专用代理访问 " + string.Join("、", sites) + "。服务方会看到代理出口 IP。" +

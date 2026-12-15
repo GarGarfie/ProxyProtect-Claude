@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RouteProtect.Core;
 
@@ -55,6 +56,71 @@ internal static class RemoteChecks
             or IOException or SocketException or AuthenticationException or FormatException)
         {
             return Unknown("连接中断或服务未返回可核实的数据。");
+        }
+    }
+
+    internal static async Task<Finding> RunStatusViaLocalProxy(int proxyPort, int ownerPid, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        const string source = "status.claude.com（经本机代理）";
+        if (proxyPort is < 1 or > 65535 || ownerPid <= 0 || LocalPorts.Owner(proxyPort) != ownerPid)
+            return new("18", "未知", "本机代理不可用，已跳过联网请求。", "status.claude.com");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
+        try
+        {
+            var handler = new SocketsHttpHandler
+            {
+                Proxy = new WebProxy(IPAddress.Loopback.ToString(), proxyPort),
+                UseProxy = true,
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                ActivityHeadersPropagator = null,
+                SslOptions = Tunnel.TlsOptions(),
+                MaxResponseHeadersLength = 32,
+                ConnectCallback = async (ctx, ct) =>
+                {
+                    if (ctx.DnsEndPoint.Host != "127.0.0.1" || ctx.DnsEndPoint.Port != proxyPort ||
+                        LocalPorts.Owner(proxyPort) != ownerPid)
+                        throw new IOException();
+                    var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        await socket.ConnectAsync(IPAddress.Loopback, proxyPort, ct);
+                        if (LocalPorts.Owner(proxyPort) != ownerPid)
+                            throw new IOException();
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch { socket.Dispose(); throw; }
+                }
+            };
+            using var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(6),
+                MaxResponseContentBufferSize = 16384
+            };
+            var result = await Inspect("18", client, new ExitDetails(), timeout.Token);
+            token.ThrowIfCancellationRequested();
+            return LocalPorts.Owner(proxyPort) == ownerPid
+                ? result with { Source = source }
+                : new("18", "未知", "本机代理监听进程发生变化，结果已作废。", source);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException)
+        {
+            return new("18", "未知", "经本机代理检测请求超时。", source);
+        }
+        catch (HttpRequestException ex)
+        {
+            return new("18", "未知", ex.StatusCode is { } code ? $"查询失败，HTTP {(int)code}。" :
+                ex.HttpRequestError == HttpRequestError.SecureConnectionError ? "TLS 验证或握手失败。" :
+                "未能通过本机代理完成请求。", source);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException
+            or IOException or SocketException or AuthenticationException or FormatException)
+        {
+            return new("18", "未知", "连接中断或服务未返回可核实的数据。", source);
         }
     }
 
@@ -138,6 +204,9 @@ internal static class RemoteChecks
     {
         private readonly SemaphoreSlim gate = new(1);
         private (IPAddress Address, long Time, Finding Other)? cached;
+        private (IPAddress Address, string Location)? geoCache;
+        private volatile string lastLocation = "";
+        internal string LastLocation => lastLocation;
 
         internal async Task<Finding> Query(string id, IPAddress ip, HttpClient client, CancellationToken token)
         {
@@ -151,14 +220,19 @@ internal static class RemoteChecks
                     return previous.Other with { Source = InternetSource + "（30 秒内同出口结果）" };
                 }
                 cached = null;
-                using var body = new FormUrlEncodedContent([new("ips", ip.ToString())]);
-                using var response = await client.PostAsync(Network, body, token);
+                using var response = await client.GetAsync(Network + ip, token);
                 response.EnsureSuccessStatusCode();
                 using var doc = Parse(await response.Content.ReadAsStringAsync(token));
                 if (Field(doc.RootElement, "status").GetString() is not ("ok" or "warning"))
                     throw new InvalidDataException();
                 var data = doc.RootElement.EnumerateObject().Single(p =>
                     IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
+                var location = ParseLocation(data);
+                if (location.Length > 0)
+                {
+                    lastLocation = location;
+                    geoCache = (ip, location);
+                }
                 var info = NetworkInfo(data, ip);
                 var labels = Reputation(data, ip);
                 cached = (ip, Stopwatch.GetTimestamp(), id == "13" ? labels : info);
@@ -166,22 +240,77 @@ internal static class RemoteChecks
             }
             finally { gate.Release(); }
         }
+
+        internal async Task<string> ResolveLocation(IPAddress ip, string? countryCode, HttpClient client, CancellationToken token)
+        {
+            string fallback = LocationFormatter.Format(countryCode, null, null, null);
+            await gate.WaitAsync(token);
+            try
+            {
+                if (geoCache is { } hit && hit.Address.Equals(ip))
+                {
+                    if (hit.Location.Length > 0) lastLocation = hit.Location;
+                    return hit.Location;
+                }
+                string location = fallback;
+                try
+                {
+                    using var response = await client.GetAsync(Network + ip, token);
+                    response.EnsureSuccessStatusCode();
+                    using var doc = Parse(await response.Content.ReadAsStringAsync(token));
+                    if (Field(doc.RootElement, "status").GetString() is "ok" or "warning")
+                    {
+                        var data = doc.RootElement.EnumerateObject().Single(p =>
+                            IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
+                        var parsed = ParseLocation(data, countryCode);
+                        if (parsed.Length > 0) location = parsed;
+                        geoCache = (ip, location);
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch { }
+                if (location.Length > 0) lastLocation = location;
+                return location;
+            }
+            finally { gate.Release(); }
+        }
     }
+
+    private static readonly Regex Ipv4Label = new(@"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)",
+        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex Ipv6Label = new(@"[0-9a-fA-F]*:[0-9a-fA-F:]+",
+        RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     // Keep only short, plain display labels. Never echo raw response text or service error messages.
     private static string? Label(JsonElement field)
     {
         var s = field.ValueKind == JsonValueKind.String ? field.GetString()?.Trim() : null;
         if (s is not { Length: > 0 and <= 64 } || !s.Any(char.IsLetter)) return null;
-        if (s.Contains('.') && s.Any(char.IsDigit)) return null;
+        if (s.Contains("://", StringComparison.Ordinal) || Ipv4Label.IsMatch(s) || Ipv6Label.IsMatch(s)) return null;
         return s.All(c => char.IsLetterOrDigit(c) || " -',&().".Contains(c)) ? s : null;
+    }
+
+    internal static string ParseLocation(JsonElement data, string? fallbackCountryCode = null)
+    {
+        var place = Field(data, "location");
+        var codeField = Field(place, "country_code");
+        string? rawCode = codeField.ValueKind == JsonValueKind.String ? codeField.GetString()?.Trim() : null;
+        string? code = rawCode is { Length: 2 } && rawCode.All(char.IsAsciiLetter)
+            ? rawCode.ToUpperInvariant() : null;
+        if (code is null && fallbackCountryCode is { Length: 2 } && fallbackCountryCode.All(char.IsAsciiLetter))
+            code = fallbackCountryCode.ToUpperInvariant();
+        string? country = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
+        string? region = Label(Field(place, "region_name")) ?? Label(Field(place, "region"));
+        string? city = Label(Field(place, "city_name")) ?? Label(Field(place, "city"));
+        return LocationFormatter.Format(code, country, region, city);
     }
 
     private static Finding NetworkInfo(JsonElement data, IPAddress ip)
     {
         var net = Field(data, "network");
         var place = Field(data, "location");
-        string? area = Label(Field(place, "country")), city = Label(Field(place, "city"));
+        string? area = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
+        string? city = Label(Field(place, "city_name")) ?? Label(Field(place, "city"));
         string? isp = Label(Field(net, "provider")) ?? Label(Field(net, "organisation"));
         string? asn = Label(Field(net, "asn"));
         if (asn is null || !asn.StartsWith("AS", StringComparison.Ordinal)
@@ -204,7 +333,11 @@ internal static class RemoteChecks
         };
         var history = Field(data, "attack_history");
         string count = "未知";
-        if (history.ValueKind == JsonValueKind.Object)
+        if (history.ValueKind == JsonValueKind.Null && flags.ValueKind == JsonValueKind.Object)
+        {
+            count = "0 次";
+        }
+        else if (history.ValueKind == JsonValueKind.Object)
         {
             var total = Field(history, "total");
             var counts = total.ValueKind == JsonValueKind.Undefined

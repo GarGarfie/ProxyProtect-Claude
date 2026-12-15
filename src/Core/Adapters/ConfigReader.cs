@@ -33,14 +33,15 @@ internal static class ConfigReader
         parser.Consume<StreamEnd>();
         return result;
 
-        JsonNode ReadNode(int depth)
+        JsonNode? ReadNode(int depth)
         {
             if (depth > 32 || --remaining < 0)
                 throw new AdapterError("配置过大或嵌套过深。");
-            if (parser.Current is NodeEvent e && (!e.Tag.IsEmpty || !e.Anchor.IsEmpty))
+            if (parser.Current is AnchorAlias || parser.Current is NodeEvent e && (!e.Tag.IsEmpty || !e.Anchor.IsEmpty))
                 throw new AdapterError("暂不支持带有标签或锚点的 YAML。请选择展开后的运行配置。");
             if (parser.TryConsume<Scalar>(out var value))
-                return JsonValue.Create(value.Value)!;
+                return value.Style == ScalarStyle.Plain && value.Value is "" or "null" or "Null" or "NULL" or "~"
+                    ? null : JsonValue.Create(value.Value);
             if (parser.TryConsume<SequenceStart>(out _))
             {
                 var list = new JsonArray();
@@ -52,6 +53,8 @@ internal static class ConfigReader
             var map = new JsonObject();
             while (!parser.TryConsume<MappingEnd>(out _))
             {
+                if (parser.Current is AnchorAlias)
+                    throw new AdapterError("暂不支持带有标签或锚点的 YAML。请选择展开后的运行配置。");
                 var key = parser.Consume<Scalar>();
                 if (!key.Tag.IsEmpty || !key.Anchor.IsEmpty || key.Value == "<<" || map.ContainsKey(key.Value))
                     throw new AdapterError("配置中存在重复键、标签或合并规则。");
@@ -62,7 +65,7 @@ internal static class ConfigReader
     }
 
     public static string Text(this JsonObject map, string name) =>
-        map[name]?.GetValue<string>() ?? "";
+        map[name] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
 
     public static string Required(this JsonObject map, string name)
     {

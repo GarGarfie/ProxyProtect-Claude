@@ -21,10 +21,24 @@ namespace RouteProtect.Desktop;
 
 public partial class MainWindow : Window
 {
+    private static readonly SolidColorBrush AuditBrush = CreateFrozenBrush(169, 77, 5);
+    private static readonly SolidColorBrush OkFill = CreateFrozenBrush(220, 246, 238);
+    private static readonly SolidColorBrush OkInk = CreateFrozenBrush(6, 106, 85);
+    private static readonly SolidColorBrush ErrorFill = CreateFrozenBrush(254, 234, 231);
+    private static readonly SolidColorBrush ErrorInk = CreateFrozenBrush(157, 48, 38);
+    private static readonly SolidColorBrush WarnFill = CreateFrozenBrush(255, 241, 215);
+    private static readonly SolidColorBrush WarnInk = CreateFrozenBrush(128, 70, 11);
+    private static readonly SolidColorBrush InfoFill = CreateFrozenBrush(229, 240, 254);
+    private static readonly SolidColorBrush InfoInk = CreateFrozenBrush(33, 86, 132);
+    private static readonly SolidColorBrush MutedFill = CreateFrozenBrush(237, 242, 245);
+    private static readonly SolidColorBrush MutedInk = CreateFrozenBrush(82, 100, 119);
+    private enum BadgeTone { Ok, Error, Warn, Info, Muted }
+    private sealed record ConnRowItem(string Subject, string Family, string Endpoint, string TcpState, string Verdict, string Fill, string Ink);
     private readonly DesktopController? _controller;
     private readonly RadioButton[] _tabs;
     private readonly FrameworkElement[] _pages;
     private readonly DispatcherTimer _notice = new() { Interval = TimeSpan.FromSeconds(6) };
+    private readonly DispatcherTimer _autoUpdateTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     private readonly Settings _offlineSettings = new();
     private Dashboard _state = new(GuardState.Unknown, "尚未连接保护服务。请先安装服务，并选择代理运行配置。",
         "", "", "", "", null, false, false, false, false);
@@ -35,8 +49,16 @@ public partial class MainWindow : Window
     private bool _confirming;
     private bool _busy;
     private bool _blocking;
+    private bool _discoveringCode;
+    private bool _refreshingAdapters;
+    private bool _updating;
+    private bool _autoCheckedOk;
+    private bool _tunnelRetryScheduled;
+    private string? _notifiedUpdateVersion;
+    private UpdateCheckResult? _pendingUpdate;
     private Forms.NotifyIcon? _tray;
     private Forms.ToolStripMenuItem? _trayLaunch;
+    private Forms.ToolStripMenuItem? _trayLaunchCode;
     private Forms.ToolStripMenuItem? _trayBlock;
     private string? _previousClient;
     private string _lastGroup = "";
@@ -47,15 +69,17 @@ public partial class MainWindow : Window
     {
         _controller = controller;
         InitializeComponent();
-        _tabs = [HomeNav, ProxyNav, CheckNav, LogNav, SettingsNav];
-        _pages = [HomePage, ProxyPage, CheckPage, LogPage, SettingsPage];
+        _tabs = [HomeNav, ProxyNav, CheckNav, ConnectionNav, LogNav, SettingsNav];
+        _pages = [HomePage, ProxyPage, CheckPage, ConnectionPage, LogPage, SettingsPage];
         var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        Version.Text = "v" + version?.Split('+')[0];
+        Version.Text = SettingsVersion.Text = "v" + version?.Split('+')[0];
         _notice.Tick += Dismiss;
+        _autoUpdateTimer.Tick += AutoUpdateTick;
         _diagnosticTimer.Tick += (_, _) =>
         {
             if (_exiting || !IsVisible) return;
             if (CheckNav.IsChecked == true) RefreshFindings();
+            if (ConnectionNav.IsChecked == true) RefreshConnections();
             if (LogNav.IsChecked == true) RefreshHistory();
         };
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
@@ -69,6 +93,9 @@ public partial class MainWindow : Window
             _state = controller.Current;
         }
         Update(_state);
+        RefreshClaudeCodeSummary();
+        if (controller is not null && Saved.AutoCheckUpdates)
+            _autoUpdateTimer.Start();
     }
 
     private void CreateTray()
@@ -77,28 +104,60 @@ public partial class MainWindow : Window
         menu.Items.Add("打开 CC-RouteProtect", null, (_, _) => Restore());
         _trayLaunch = new Forms.ToolStripMenuItem("启动 Claude", null, (_, _) => RequestLaunch());
         menu.Items.Add(_trayLaunch);
+        _trayLaunchCode = new Forms.ToolStripMenuItem("启动 Claude Code", null, (_, _) => RequestLaunchCode());
+        menu.Items.Add(_trayLaunchCode);
         menu.Items.Add("本机快检", null, (_, _) => { Restore(); StartChecks("local"); });
         menu.Items.Add(new Forms.ToolStripSeparator());
         _trayBlock = new Forms.ToolStripMenuItem("阻断 Claude 联网", null, (_, _) => ToggleBlock());
         menu.Items.Add(_trayBlock);
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("退出程序", null, (_, _) =>
-        {
-            if (MessageBox.Show("退出后将停止节点跟随并关闭专用通道。已安装的持久阻断规则会保留。是否退出？",
-                "退出 CC-RouteProtect", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes)
-            {
-                _exiting = true;
-                Application.Current.Shutdown();
-            }
-        });
+        menu.Items.Add("退出程序", null, (_, _) => RequestExit());
         _tray = new Forms.NotifyIcon
         {
-            Icon = TrayIcon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? (TrayIcon)System.Drawing.SystemIcons.Application.Clone(),
+            // Ask Windows for the small frame so the tray uses the simplified portrait.
+            Icon = TrayIcon.ExtractIcon(Environment.ProcessPath!, 0, smallIcon: true) ?? (TrayIcon)System.Drawing.SystemIcons.Application.Clone(),
             ContextMenuStrip = menu,
             Visible = true
         };
         _tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) Restore(); };
         _tray.BalloonTipClicked += (_, _) => Restore();
+    }
+
+    private async void RequestExit()
+    {
+        if (_exiting || _confirming) return;
+        _confirming = true;
+        UpdateActions();
+        try
+        {
+            bool keepBlocked = Saved.BlockOnExit;
+            string prompt = keepBlocked
+                ? "退出后将停止节点跟随并关闭专用通道。已安装的持久阻断规则会保留（可在「设置 → 启动、退出与通知」中关闭“退出后保持持久阻断规则”，改为退出时自动解除阻断）。是否退出？"
+                : "退出后将停止节点跟随并关闭专用通道，并自动解除本机持久阻断规则（可在「设置 → 启动、退出与通知」中重新开启“退出后保持持久阻断规则”）。是否退出？";
+            if (MessageBox.Show(prompt, "退出 CC-RouteProtect", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            if (!keepBlocked && _controller is not null)
+            {
+                ExitReleaseResult res;
+                try { res = await _controller.ReleaseOnExitAsync(); }
+                catch (Exception) { res = new ExitReleaseResult(false, false, "未能自动解除系统阻断规则。"); }
+                if (_exiting) return;
+                if (!res.Ok && MessageBox.Show(
+                    "未能自动解除系统阻断规则，请检查 CCRouteProtect 服务状态。\n\n是否仍要退出程序？",
+                    "退出 CC-RouteProtect", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    return;
+            }
+            _exiting = true;
+            Application.Current.Shutdown();
+        }
+        finally
+        {
+            if (!_exiting)
+            {
+                _confirming = false;
+                UpdateActions();
+            }
+        }
     }
 
     public void Restore()
@@ -126,6 +185,7 @@ public partial class MainWindow : Window
     {
         _exiting = true;
         _notice.Stop();
+        _autoUpdateTimer.Stop();
         _diagnosticTimer.Stop();
         if (_controller is not null) _controller.Changed -= DashboardChanged;
         if (_tray is not null)
@@ -147,6 +207,7 @@ public partial class MainWindow : Window
         PageTitle.Text = _tabs[index].Content?.ToString();
         Report.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
         SelfTest.Visibility = index == 2 ? Visibility.Collapsed : Visibility.Visible;
+        if (index == 1 && Client == "VpnInterface") RefreshVirtualAdapters();
         if (index == 2)
         {
             if (AllFilter.IsChecked is not true && PendingFilter.IsChecked is not true &&
@@ -154,8 +215,10 @@ public partial class MainWindow : Window
                 AllFilter.IsChecked = true;
             RefreshFindings();
         }
-        if (index == 3) RefreshHistory();
-        _diagnosticTimer.IsEnabled = _controller is not null && index is 2 or 3;
+        if (index == 3) RefreshConnections();
+        if (index == 4) RefreshHistory();
+        if (index == 5) RefreshClaudeCodeSummary();
+        _diagnosticTimer.IsEnabled = _controller is not null && index is 2 or 3 or 4;
         Viewport.ScrollToHome();
         Dismiss(null, EventArgs.Empty);
     }
@@ -167,47 +230,135 @@ public partial class MainWindow : Window
         {
             var settings = Saved;
             Clash.IsChecked = settings.Client == "Mihomo";
-            V2.IsChecked = !Clash.IsChecked;
+            SingBoxRadio.IsChecked = settings.Client == "SingBox";
+            LocalProxyRadio.IsChecked = settings.Client == "LocalProxy";
+            VpnRadio.IsChecked = settings.Client == "VpnInterface";
+            V2.IsChecked = settings.Client is not ("Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface");
             Tun.IsChecked = settings.Tun;
             SystemProxy.IsChecked = !settings.Tun;
             ControllerAddress.Text = settings.Controller;
             Config.Text = settings.ConfigPath;
             GroupName.Text = _lastGroup = settings.Group;
+            bool manualProxy = !string.IsNullOrWhiteSpace(settings.ProxyEndpoint);
+            LocalProxyManual.IsChecked = manualProxy;
+            LocalProxyAuto.IsChecked = !manualProxy;
+            LocalProxySocks.IsChecked = string.Equals(settings.ProxyProtocol, "socks", StringComparison.OrdinalIgnoreCase);
+            LocalProxyHttp.IsChecked = LocalProxySocks.IsChecked != true;
+            LocalProxyEndpointBox.Text = settings.ProxyEndpoint;
+            VpnAdapterBox.Text = settings.VpnAdapter;
             QueryIp.IsChecked = settings.QueryIp;
             KeepOne.IsChecked = settings.RetentionDays == 1;
             KeepMonth.IsChecked = settings.RetentionDays == 30;
-            KeepWeek.IsChecked = settings.RetentionDays is not (1 or 30);
+            KeepForever.IsChecked = settings.RetentionDays == 0;
+            KeepWeek.IsChecked = settings.RetentionDays is not (0 or 1 or 30);
             AutoStart.IsChecked = settings.AutoStart;
             Notifications.IsChecked = settings.Notifications;
+            BlockOnExit.IsChecked = settings.BlockOnExit;
+            AutoCheckUpdates.IsChecked = settings.AutoCheckUpdates;
+            ProtectClaudeCode.IsChecked = settings.ProtectClaudeCode;
+            FixedPortBox.Text = settings.FixedPort is >= 30000 and <= 46000 ? settings.FixedPort.ToString() : "";
+            ExtraCodePaths.Text = settings.ClaudeCodePaths;
             _previousClient = Client;
             ShowConfigHint();
         }
         finally { _loading = false; }
     }
 
-    private string Client => Clash.IsChecked == true ? "Mihomo" : "v2rayN";
+    private string Client =>
+        Clash.IsChecked == true ? "Mihomo"
+        : SingBoxRadio.IsChecked == true ? "SingBox"
+        : LocalProxyRadio.IsChecked == true ? "LocalProxy"
+        : VpnRadio.IsChecked == true ? "VpnInterface"
+        : "v2rayN";
+
+    private static bool IsConfigClient(string client) => client is "v2rayN" or "Mihomo" or "SingBox";
+
+    private static string ClientLabel(string client) => client switch
+    {
+        "Mihomo" => "Clash / Mihomo",
+        "SingBox" => "sing-box 通用",
+        "LocalProxy" => "通用本地代理",
+        "VpnInterface" => "通用 VPN 网卡",
+        _ => "v2rayN"
+    };
+
+    private static string ModeLabel(Settings settings, string mode) => settings.Client switch
+    {
+        "VpnInterface" => Display(mode, "VPN 网卡"),
+        "LocalProxy" => Display(mode, "本地代理"),
+        _ => (settings.Tun ? "TUN" : "系统代理") + (string.IsNullOrEmpty(mode) ? "" : " · " + mode)
+    };
 
     private void ClientChanged(object sender, RoutedEventArgs e)
     {
         if (_loading || _previousClient is null || sender is not RadioButton selected) return;
-        string next = selected == Clash ? "Mihomo" : "v2rayN";
+        string next = selected == Clash ? "Mihomo"
+            : selected == SingBoxRadio ? "SingBox"
+            : selected == LocalProxyRadio ? "LocalProxy"
+            : selected == VpnRadio ? "VpnInterface"
+            : "v2rayN";
         if (_previousClient == next) return;
-        _edited[_previousClient] = (Config.Text, ControllerAddress.Text);
+        if (IsConfigClient(_previousClient))
+            _edited[_previousClient] = (Config.Text, ControllerAddress.Text);
         if (_previousClient == "Mihomo") _lastGroup = GroupName.Text;
         _previousClient = next;
-        var values = _edited.GetValueOrDefault(next);
-        Config.Text = values.Config ?? "";
-        ControllerAddress.Text = values.Address ?? "";
-        GroupName.Text = next == "Mihomo" ? _lastGroup : "";
+        if (IsConfigClient(next))
+        {
+            if (_edited.TryGetValue(next, out var values))
+            {
+                Config.Text = values.Config ?? "";
+                ControllerAddress.Text = values.Address ?? "";
+            }
+            else if (Saved.Client == next)
+            {
+                Config.Text = Saved.ConfigPath;
+                ControllerAddress.Text = Saved.Controller;
+            }
+            else
+            {
+                Config.Text = "";
+                ControllerAddress.Text = "";
+            }
+            GroupName.Text = next == "Mihomo" ? _lastGroup : "";
+        }
         ShowConfigHint();
+        if (next == "VpnInterface") RefreshVirtualAdapters();
+    }
+
+    private void LocalProxySourceChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        LocalProxyManualPanel.Visibility = LocalProxyManual.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ShowConfigHint()
     {
-        GroupPanel.Visibility = Clash.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ConfigHint.Text = Clash.IsChecked == true
-            ? "选择 Mihomo 实际加载的 YAML 文件。不要选择订阅链接或订阅列表。"
-            : @"选择当前 sing-box 使用的 binConfigs\config.json。出站标签为 proxy 时，当前节点显示协议和服务器地址。";
+        string client = Client;
+        bool isConfig = IsConfigClient(client);
+        ConfigClientPanel.Visibility = LinkModeCard.Visibility = isConfig ? Visibility.Visible : Visibility.Collapsed;
+        LocalProxyPanel.Visibility = client == "LocalProxy" ? Visibility.Visible : Visibility.Collapsed;
+        LocalProxyManualPanel.Visibility = LocalProxyManual.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        VpnInterfacePanel.Visibility = client == "VpnInterface" ? Visibility.Visible : Visibility.Collapsed;
+        GroupPanel.Visibility = client == "Mihomo" ? Visibility.Visible : Visibility.Collapsed;
+
+        ClientHint.Text = client switch
+        {
+            "Mihomo" => "支持 Clash Verge Rev、Mihomo Party、FlClash、Clash Nyanpasu 等 Mihomo 内核 YAML 配置。节点级强隔离：WFP 仅放行专用通道访问单一节点公网 IP 与端口。",
+            "SingBox" => "支持 Hiddify、NekoBox、Karing、sfm 等通用 sing-box 内核 JSON 配置（需开启本地 Clash API）。节点级强隔离：WFP 仅放行专用通道访问单一节点公网 IP 与端口。",
+            "LocalProxy" => "通用本地代理模式：兼容 Shadowrocket、Shadowsocks、V2Ray、Proxifier 等任意提供本地 HTTP / SOCKS5 代理的客户端。回环隔离：WFP 仅放行专用通道访问本机上游代理端口，禁止直连外网。",
+            "VpnInterface" => "通用 VPN 虚拟网卡模式：兼容 WireGuard、OpenVPN、Tailscale、ZeroTier、NordVPN、Mullvad、ProtonVPN 等纯 VPN 客户端。网卡级 Kill-Switch：WFP 通过 NET_LUID 锁定虚拟网卡并启用 DoH，断连即阻断。",
+            _ => "支持 v2rayN 的 sing-box 与 Xray 内核配置（SS / VLESS+Reality / Trojan / VMess / Hysteria2 / TUIC）。节点级强隔离：WFP 仅放行专用通道访问单一节点公网 IP 与端口。"
+        };
+        ConfigHint.Text = client switch
+        {
+            "Mihomo" => "选择 Mihomo / Clash 客户端实际加载的 YAML 文件。不要选择订阅链接或订阅列表。",
+            "SingBox" => "选择 sing-box 内核当前加载的 JSON 配置文件（需包含 experimental.clash_api）。",
+            _ => @"选择 v2rayN 当前使用的 binConfigs\config.json（自动兼容 sing-box 与 Xray 内核）。"
+        };
+        if (client == "VpnInterface" && string.IsNullOrWhiteSpace(VpnAdapterHint.Text))
+            VpnAdapterHint.Text = _controller is null
+                ? "离线预览模式：连接保护服务后将自动枚举本机活动中的 VPN 虚拟网卡。"
+                : "点击「刷新虚拟网卡」查看当前活动中的 VPN 虚拟网卡；留空则自动识别默认路由 VPN 网卡。";
     }
 
     private static string Display(string? value, string fallback = "待检测")
@@ -244,10 +395,21 @@ public partial class MainWindow : Window
             _ => "查看检测详情"
         };
         var heading = Headline.Text;
-        ClientName.Text = Saved.Client == "Mihomo" ? "Clash / Mihomo" : "v2rayN";
-        Mode.Text = (Saved.Tun ? "TUN" : "系统代理") + (string.IsNullOrEmpty(next.Mode) ? "" : " · " + next.Mode);
+        ClientName.Text = ClientLabel(Saved.Client);
+        Mode.Text = ModeLabel(Saved, next.Mode);
         Node.Text = Display(next.Node, "未检测到");
         ClaudeStatus.Text = next.ClaudeRunning ? "正在运行" : (next.CheckedAt is null ? "待检测" : "未运行");
+        ClaudeCodeStatus.Text = !Saved.ProtectClaudeCode ? "已关闭"
+            : next.ClaudeCodeRunning ? (next.ClaudeCodeInvalid > 0 ? $"正在运行 · 异常 {next.ClaudeCodeInvalid}" : "正在运行")
+            : next.CheckedAt is null && next.ClaudeCodeAllowed == 0 && next.ClaudeCodeInvalid == 0 ? "待检测"
+            : next.ClaudeCodeAllowed > 0 && next.ClaudeCodeInvalid > 0 ? $"已验签 {next.ClaudeCodeAllowed} · 异常 {next.ClaudeCodeInvalid}"
+            : next.ClaudeCodeAllowed > 0 ? $"已验签 {next.ClaudeCodeAllowed} 个"
+            : next.ClaudeCodeInvalid > 0 ? $"签名异常 {next.ClaudeCodeInvalid} 个"
+            : "未发现安装";
+        bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
+        LocalProxy.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
+            : Saved.FixedPort is >= 30000 and <= 46000 ? $"固定 127.0.0.1:{Saved.FixedPort}（未就绪）"
+            : "未就绪";
         LastCheck.Text = next.CheckedAt?.ToLocalTime().ToString("MM-dd  HH:mm:ss") ?? "尚未检测";
         Connection.Text = Display(next.Connection, "未观测");
         ExitAlert.Visibility = string.IsNullOrWhiteSpace(next.Alert) ? Visibility.Collapsed : Visibility.Visible;
@@ -262,6 +424,16 @@ public partial class MainWindow : Window
         if (CheckSummary.ItemsSource is not Item[] last || !last.SequenceEqual(summary))
             CheckSummary.ItemsSource = CheckDetails.ItemsSource = summary;
         DiagnosticStatus.Text = heading + "  ·  " + Reason.Text;
+        if (ConnectionNav.IsChecked == true) RefreshConnections();
+        else UpdateConnectionOverview(next, null);
+        if (_controller is not null && !_exiting && next.TunnelOk && !_autoCheckedOk &&
+            !_tunnelRetryScheduled && Saved.AutoCheckUpdates && !_updating)
+        {
+            _tunnelRetryScheduled = true;
+            _autoUpdateTimer.Stop();
+            _autoUpdateTimer.Interval = TimeSpan.FromSeconds(2);
+            _autoUpdateTimer.Start();
+        }
         if (LogNav.IsChecked == true && (before != current || previous.Reason != next.Reason))
             RefreshHistory();
         UpdateActions();
@@ -290,15 +462,37 @@ public partial class MainWindow : Window
         => ok ? new(title, pass, "#D8F5ED", "#027363", "M1,5 L4,8 L10,1")
             : new(title, pending, "#E8EEF2", "#587080", "M1,5 H9");
 
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
     private void UpdateActions()
     {
         var state = Verified(_state);
         var testing = state == GuardState.Audit;
         Launch.IsEnabled = !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && !_state.ClaudeRunning;
         Launch.Content = testing ? "隔离测试启动" : "启动 Claude";
-        Launch.Background = Launch.BorderBrush = testing ? new SolidColorBrush(Color.FromRgb(169, 77, 5)) : (Brush)FindResource("Accent");
+        Launch.Background = Launch.BorderBrush = testing ? AuditBrush : (Brush)FindResource("Accent");
         Launch.ToolTip = _state.ClaudeRunning ? "Claude 正在运行。" : testing ? "保护未验证，仅供隔离环境测试。" :
             state == GuardState.Protected ? "使用专用代理启动 Claude" : "网络保护通过验证后才能启动。";
+        LaunchCode.IsEnabled = !_busy && !_blocking && !_confirming && Saved.ProtectClaudeCode && (state is GuardState.Protected or GuardState.Audit);
+        LaunchCode.Content = testing ? "隔离测试 Code" : "启动 Claude Code";
+        if (testing)
+        {
+            LaunchCode.BorderBrush = AuditBrush;
+            LaunchCode.Foreground = AuditBrush;
+        }
+        else
+        {
+            LaunchCode.ClearValue(Control.BorderBrushProperty);
+            LaunchCode.ClearValue(Control.ForegroundProperty);
+        }
+        LaunchCode.ToolTip = !Saved.ProtectClaudeCode ? "已在设置中关闭 Claude Code 保护。" :
+            testing ? "保护未验证，仅供隔离环境测试 Claude Code。" :
+            state == GuardState.Protected ? "打开已配置专用代理的 Claude Code 终端" : "网络保护通过验证后才能启动 Claude Code。";
         Block.Content = state == GuardState.Manual ? "恢复联网" : "阻断 Claude 联网";
         Block.IsEnabled = !_blocking && (_state.RulesOk || state != GuardState.Unknown);
         Block.ToolTip = Block.IsEnabled ? null : "请先确认系统保护服务和阻断规则。";
@@ -308,23 +502,68 @@ public partial class MainWindow : Window
             _trayLaunch.Text = Launch.Content.ToString();
             _trayLaunch.Enabled = Launch.IsEnabled;
         }
+        if (_trayLaunchCode is not null)
+        {
+            _trayLaunchCode.Text = LaunchCode.Content.ToString();
+            _trayLaunchCode.Enabled = LaunchCode.IsEnabled;
+        }
         if (_trayBlock is not null)
         {
             _trayBlock.Text = (string)Block.Content;
             _trayBlock.Enabled = Block.IsEnabled;
         }
-        SaveClient.IsEnabled = SavePreferences.IsEnabled = Install.IsEnabled = SelfTest.IsEnabled = !_busy;
-        RefreshProtection.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
+        bool hasProxySnippet = _controller is not null &&
+            ((_state.TunnelOk && _state.TunnelPort is >= 30000 and <= 46000) ||
+             Saved.FixedPort is >= 30000 and <= 46000);
+        CopyProxyEnv.IsEnabled = SettingsCopyProxyEnv.IsEnabled = SettingsCopyJsonEnv.IsEnabled = ConnCopyProxy.IsEnabled = hasProxySnippet;
+        string copyTip = hasProxySnippet
+            ? "复制 PowerShell 代理环境变量命令（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）"
+            : "专用通道就绪或设置固定端口后可复制代理变量。";
+        CopyProxyEnv.ToolTip = SettingsCopyProxyEnv.ToolTip = ConnCopyProxy.ToolTip = copyTip;
+        SettingsCopyJsonEnv.ToolTip = hasProxySnippet
+            ? "复制 ~/.claude/settings.json 代理 env 片段（供 Claude Desktop 内置 Code 与编辑器扩展使用）"
+            : "专用通道就绪或设置固定端口后可复制 settings.json 片段。";
+        RefreshClaudeCode.IsEnabled = _controller is not null && !_busy && !_discoveringCode;
+        DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
+        RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
+        SaveClient.IsEnabled = SavePreferences.IsEnabled = SelfTest.IsEnabled = AutoCheckUpdates.IsEnabled = !_busy;
+        Install.IsEnabled = !_busy && !_updating;
+        CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
+        RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
         RouteAction.IsEnabled = !(_busy && !Block.IsEnabled);
     }
 
     private void RenderIp()
     {
         bool query = Saved.QueryIp;
-        bool usable = query && (Verified(_state) is GuardState.Protected or GuardState.Audit);
+        bool live = Verified(_state) is GuardState.Protected or GuardState.Audit;
+        bool usable = query && live;
         Country.Text = !query ? "查询未开启" : usable ? Display(_state.Country, "未知") : "暂无结果";
         Ip.Text = !query ? "查询未开启" :
             usable && IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : "暂无结果";
+        if (live && !string.IsNullOrWhiteSpace(_state.Location))
+        {
+            NodeLocation.Text = _state.Location;
+            NodeLocation.Foreground = (Brush)FindResource("Accent");
+            NodeLocation.Visibility = Visibility.Visible;
+        }
+        else if (live && query)
+        {
+            NodeLocation.Text = "正在查询节点位置…";
+            NodeLocation.Foreground = (Brush)FindResource("Secondary");
+            NodeLocation.Visibility = Visibility.Visible;
+        }
+        else if (live && !string.IsNullOrWhiteSpace(_state.Node))
+        {
+            NodeLocation.Text = "开启出口查询可显示位置";
+            NodeLocation.Foreground = (Brush)FindResource("Secondary");
+            NodeLocation.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            NodeLocation.Text = "";
+            NodeLocation.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void RouteClicked(object sender, RoutedEventArgs e)
@@ -347,6 +586,7 @@ public partial class MainWindow : Window
         if (_controller is not null) Run(_controller.CheckAsync);
     }
     private void LaunchClicked(object sender, RoutedEventArgs e) => RequestLaunch();
+    private void LaunchCodeClicked(object sender, RoutedEventArgs e) => RequestLaunchCode();
 
     private void RequestLaunch()
     {
@@ -373,6 +613,123 @@ public partial class MainWindow : Window
             return;
         }
         Run(_controller.LaunchAsync);
+    }
+
+    private void RequestLaunchCode()
+    {
+        if (_controller is null || !LaunchCode.IsEnabled || _confirming || !Saved.ProtectClaudeCode) return;
+        var initial = Verified(_state);
+        if (initial == GuardState.Audit)
+        {
+            Restore();
+            _confirming = true;
+            UpdateActions();
+            try
+            {
+                var decision = MessageBox.Show(this,
+                    "本机尚未通过抓包验证，无法保证所有连接都经过专用代理。\n\n仅限隔离测试环境。请使用测试账号，不要使用真实会话或敏感数据。\n\n确认已准备好隔离环境并启动 Claude Code 测试？",
+                    "仅供隔离测试 · 保护未验证", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                if (decision != MessageBoxResult.Yes) return;
+            }
+            finally { _confirming = false; UpdateActions(); }
+        }
+        var latest = _controller.Current;
+        if (_exiting || !LaunchCode.IsEnabled || !Saved.ProtectClaudeCode || initial != Verified(latest))
+        {
+            Notify("保护状态已变化，请重新检测后启动。");
+            return;
+        }
+        Run(_controller.LaunchClaudeCodeAsync);
+    }
+
+    private void CopyProxyEnvClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null) return;
+        string snippet = _controller.ProxyEnvSnippet();
+        if (string.IsNullOrWhiteSpace(snippet))
+        {
+            Notify("当前专用通道未就绪，且未设置固定端口。");
+            return;
+        }
+        try
+        {
+            Clipboard.SetText(snippet);
+            Notify("已复制 PowerShell 代理变量命令。请在终端粘贴后运行 claude。");
+        }
+        catch (Exception) { Notify("无法写入剪贴板，请重试。"); }
+    }
+
+    private void CopySettingsEnvClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null) return;
+        string snippet = _controller.ClaudeSettingsEnvSnippet();
+        if (string.IsNullOrWhiteSpace(snippet))
+        {
+            Notify("当前专用通道未就绪，且未设置固定端口。");
+            return;
+        }
+        try
+        {
+            Clipboard.SetText(snippet);
+            Notify("已复制 ~/.claude/settings.json 代理片段（含 HTTP_PROXY / HTTPS_PROXY / NO_PROXY）。");
+        }
+        catch (Exception) { Notify("无法写入剪贴板，请重试。"); }
+    }
+
+    private void RefreshClaudeCodeClicked(object sender, RoutedEventArgs e) => RefreshClaudeCodeSummary(notify: true);
+
+    private async void RefreshClaudeCodeSummary(bool notify = false)
+    {
+        if (_controller is null)
+        {
+            ClaudeCodeSummary.Text = "离线预览模式：启动保护服务后将自动扫描本机 claude.exe 并离线校验 Anthropic 官方签名。";
+            return;
+        }
+        if (_discoveringCode || _exiting) return;
+        var controller = _controller;
+        _discoveringCode = true;
+        if (string.IsNullOrWhiteSpace(ClaudeCodeSummary.Text))
+            ClaudeCodeSummary.Text = "正在扫描本机 Claude Code 安装与官方签名…";
+        UpdateActions();
+        try
+        {
+            var discovered = await Task.Run(controller.DiscoverClaudeCode);
+            if (_exiting) return;
+            ClaudeCodeSummary.Text = FormatClaudeCodeSummary(discovered);
+            if (notify) Notify("已刷新 Claude Code 识别结果。");
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+            {
+                ClaudeCodeSummary.Text = "扫描 Claude Code 安装失败，请检查文件权限后重试。";
+                if (notify) Notify("刷新 Claude Code 识别失败。");
+            }
+        }
+        finally
+        {
+            _discoveringCode = false;
+            if (!_exiting) UpdateActions();
+        }
+    }
+
+    private static string FormatClaudeCodeSummary(IReadOnlyList<ClaudeCodeBinary> discovered)
+    {
+        if (discovered.Count == 0)
+            return "未自动发现本机 claude.exe。如安装在自定义目录，可在下方添加完整路径并保存。";
+        int valid = discovered.Count(x => x.SignatureValid);
+        int invalid = discovered.Count - valid;
+        string header = invalid > 0
+            ? $"已发现 {discovered.Count} 个 claude.exe：已验签 {valid} 个，签名异常已阻断 {invalid} 个。"
+            : $"已发现 {discovered.Count} 个 claude.exe：已验签 {valid} 个。";
+        var labels = discovered.Take(6).Select(b =>
+        {
+            string version = string.IsNullOrWhiteSpace(b.Version) ? "" : " " + b.Version;
+            string status = b.SignatureValid ? "已验签" : "签名异常·已阻断";
+            return $"{b.Source}{version}（{status}）";
+        });
+        string suffix = discovered.Count > 6 ? $" 等共 {discovered.Count} 个" : "";
+        return header + "\n" + string.Join("；", labels) + suffix;
     }
     private void BlockClicked(object sender, RoutedEventArgs e) => ToggleBlock();
 
@@ -440,7 +797,7 @@ public partial class MainWindow : Window
         {
             Title = "选择本机运行配置",
             CheckFileExists = true,
-            Filter = Client == "v2rayN" ? "sing-box 配置|*.json" : "Mihomo 配置|*.yaml;*.yml"
+            Filter = Client == "Mihomo" ? "Mihomo 配置|*.yaml;*.yml" : "JSON 配置|*.json"
         };
         if (dialog.ShowDialog(this) == true) Config.Text = dialog.FileName;
     }
@@ -464,41 +821,606 @@ public partial class MainWindow : Window
         catch (Exception) { Notify("查找失败，请手动选择运行配置文件。"); }
     }
 
+    private async void DetectLocalProxyClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _exiting) return;
+        try
+        {
+            var found = await Task.Run(_controller.DetectLocalProxy);
+            if (_exiting || Client != "LocalProxy") return;
+            if (found is { } proxy)
+            {
+                LocalProxyManual.IsChecked = true;
+                LocalProxySocks.IsChecked = string.Equals(proxy.Protocol, "socks", StringComparison.OrdinalIgnoreCase);
+                LocalProxyHttp.IsChecked = LocalProxySocks.IsChecked != true;
+                LocalProxyEndpointBox.Text = proxy.Endpoint;
+                string proc = string.IsNullOrWhiteSpace(proxy.ProcessName) ? "" : $"（{proxy.ProcessName}）";
+                Notify($"已检测到本地代理 {proxy.Endpoint}{proc}。请核对后保存。");
+            }
+            else Notify("未检测到运行中的本地代理端口，请先启动客户端或手动填写地址。");
+        }
+        catch (Exception) { Notify("自动检测失败，请手动输入本地代理地址。"); }
+    }
+
+    private void RefreshAdaptersClicked(object sender, RoutedEventArgs e) => RefreshVirtualAdapters(notify: true);
+
+    private async void RefreshVirtualAdapters(bool notify = false)
+    {
+        if (_controller is null)
+        {
+            VpnAdapterHint.Text = "离线预览模式：连接保护服务后将自动枚举本机活动中的 VPN 虚拟网卡。";
+            return;
+        }
+        if (_refreshingAdapters || _exiting) return;
+        var controller = _controller;
+        _refreshingAdapters = true;
+        UpdateActions();
+        try
+        {
+            var adapters = await Task.Run(controller.ListVirtualAdapters);
+            if (_exiting) return;
+            string typed = VpnAdapterBox.Text;
+            VpnAdapterBox.ItemsSource = adapters.Select(a => a.Name).ToArray();
+            VpnAdapterBox.Text = typed;
+            if (adapters.Count == 0)
+                VpnAdapterHint.Text = "当前未检测到活动中的 VPN 虚拟网卡。请先连接 VPN 客户端，再点击「刷新虚拟网卡」。";
+            else
+            {
+                var names = adapters.Select(a => a.IsDefaultRoute ? $"{a.Name}（默认路由）" : a.Name);
+                VpnAdapterHint.Text = $"已检测到 {adapters.Count} 个活动虚拟网卡：{string.Join("；", names)}。留空则自动识别默认路由 VPN 网卡。";
+            }
+            if (notify) Notify(adapters.Count > 0 ? $"已刷新，检测到 {adapters.Count} 个活动虚拟网卡。" : "当前未检测到活动中的 VPN 虚拟网卡。");
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+            {
+                VpnAdapterHint.Text = "枚举虚拟网卡失败，请手动填写网卡名称或重试。";
+                if (notify) Notify("刷新虚拟网卡失败。");
+            }
+        }
+        finally
+        {
+            _refreshingAdapters = false;
+            if (!_exiting) UpdateActions();
+        }
+    }
+
     private void SaveProxy(object sender, RoutedEventArgs e)
     {
+        if (_controller is null) return;
+        string client = Client;
+        if (client == "LocalProxy")
+        {
+            bool manualProxy = LocalProxyManual.IsChecked == true;
+            string endpoint = manualProxy ? LocalProxyEndpointBox.Text.Trim() : "";
+            string proto = LocalProxySocks.IsChecked == true ? "socks" : "http";
+            if (manualProxy)
+            {
+                if (endpoint.Length == 0)
+                {
+                    Notify("请填写本机代理地址（例如 127.0.0.1:7890），或切换为自动跟随系统代理。");
+                    return;
+                }
+                if (endpoint.Contains('@') || endpoint.Any(char.IsWhiteSpace))
+                {
+                    Notify("本地代理地址仅支持 127.0.0.1 或 localhost 与端口，不要包含凭据或空格。");
+                    return;
+                }
+            }
+            var localSettings = Saved with
+            {
+                Client = "LocalProxy",
+                ProxyEndpoint = endpoint,
+                ProxyProtocol = proto,
+                Tun = false
+            };
+            Run(() => _controller.SaveAsync(localSettings));
+            return;
+        }
+        if (client == "VpnInterface")
+        {
+            string adapter = VpnAdapterBox.Text.Trim();
+            if (adapter.Length > 128 || adapter.Any(char.IsControl))
+            {
+                Notify("VPN 虚拟网卡名称无效，请核对后重试。");
+                return;
+            }
+            var vpnSettings = Saved with
+            {
+                Client = "VpnInterface",
+                VpnAdapter = adapter,
+                Tun = false
+            };
+            Run(() => _controller.SaveAsync(vpnSettings));
+            return;
+        }
         var path = Config.Text.Trim().Trim('"');
         if (path.Length > 0 && (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") ||
             path.StartsWith("//") || path.Contains("://", StringComparison.Ordinal) ||
-            (Client == "v2rayN" ? Path.GetExtension(path).ToLowerInvariant() != ".json" :
-                Path.GetExtension(path).ToLowerInvariant() is not (".yaml" or ".yml"))))
+            (client == "Mihomo"
+                ? Path.GetExtension(path).ToLowerInvariant() is not (".yaml" or ".yml")
+                : Path.GetExtension(path).ToLowerInvariant() != ".json")))
         {
             Notify("请选择本机运行配置文件。不要输入订阅链接、远程路径或节点凭据。");
             return;
         }
         var settings = Saved with
         {
-            Client = Client,
+            Client = client,
             ConfigPath = path,
             Controller = ControllerAddress.Text.Trim(),
-            Group = Client == "Mihomo" ? GroupName.Text.Trim() : "",
+            Group = client == "Mihomo" ? GroupName.Text.Trim() : "",
             Tun = Tun.IsChecked == true
         };
-        Run(() => _controller!.SaveAsync(settings));
+        Run(() => _controller.SaveAsync(settings));
     }
 
     private void SaveSettings(object sender, RoutedEventArgs e)
     {
+        if (_controller is null) return;
+        int fixedPort = 0;
+        var rawPort = FixedPortBox.Text.Trim();
+        if (rawPort.Length > 0 && (!int.TryParse(rawPort, out fixedPort) || fixedPort is < 30000 or > 46000))
+        {
+            Notify("固定专用代理端口需留空或填写 30000–46000 之间的整数。");
+            return;
+        }
+        var rawPaths = ExtraCodePaths.Text.Trim();
+        var extraEntries = rawPaths.Split(['\r', '\n', ';'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
+        if (extraEntries.Length > ClaudeCode.MaxExtraPaths)
+        {
+            Notify($"额外 claude.exe 路径最多填写 {ClaudeCode.MaxExtraPaths} 个。");
+            return;
+        }
+        if (!ClaudeCode.ValidExtraPathsText(rawPaths))
+        {
+            Notify("额外路径须为本机固定磁盘上的完整 claude.exe 文件路径，每行一个。");
+            return;
+        }
+        var normalizedPaths = string.Join(Environment.NewLine, ClaudeCode.ParseExtraPaths(rawPaths));
         var settings = Saved with
         {
             AutoStart = AutoStart.IsChecked == true,
             Notifications = Notifications.IsChecked == true,
-            RetentionDays = KeepOne.IsChecked == true ? 1 : KeepMonth.IsChecked == true ? 30 : 7,
-            QueryIp = QueryIp.IsChecked == true
+            BlockOnExit = BlockOnExit.IsChecked == true,
+            AutoCheckUpdates = AutoCheckUpdates.IsChecked == true,
+            RetentionDays = KeepOne.IsChecked == true ? 1 : KeepMonth.IsChecked == true ? 30 : KeepForever.IsChecked == true ? 0 : 7,
+            QueryIp = QueryIp.IsChecked == true,
+            ProtectClaudeCode = ProtectClaudeCode.IsChecked == true,
+            FixedPort = fixedPort,
+            ClaudeCodePaths = normalizedPaths
         };
-        if (settings.RetentionDays < Saved.RetentionDays && MessageBox.Show(this,
+        static int Span(int days) => days == 0 ? int.MaxValue : days;
+        if (settings.RetentionDays > 0 && Span(settings.RetentionDays) < Span(Saved.RetentionDays) && MessageBox.Show(this,
             $"保存后将清理超过 {settings.RetentionDays} 天的本机记录，清理后无法恢复。继续保存吗？",
             "缩短保留时间", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        Run(() => _controller!.SaveAsync(settings));
+        FixedPortBox.Text = fixedPort > 0 ? fixedPort.ToString() : "";
+        ExtraCodePaths.Text = normalizedPaths;
+        Run(async () =>
+        {
+            var result = await _controller.SaveAsync(settings);
+            RefreshClaudeCodeSummary();
+            return result;
+        });
+    }
+
+    private void AutoCheckUpdatesToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _controller is null) return;
+        bool enabled = AutoCheckUpdates.IsChecked == true;
+        if (enabled)
+        {
+            if (!_autoCheckedOk)
+            {
+                _autoUpdateTimer.Stop();
+                _autoUpdateTimer.Interval = TimeSpan.FromSeconds(2);
+                _autoUpdateTimer.Start();
+            }
+            else if (!_autoUpdateTimer.IsEnabled)
+            {
+                _autoUpdateTimer.Interval = TimeSpan.FromHours(6);
+                _autoUpdateTimer.Start();
+            }
+        }
+        else
+        {
+            _autoUpdateTimer.Stop();
+        }
+        var settings = Saved with { AutoCheckUpdates = enabled };
+        Run(() => _controller.SaveAsync(settings));
+    }
+
+    private async void AutoUpdateTick(object? sender, EventArgs e)
+    {
+        _autoUpdateTimer.Stop();
+        if (_exiting || _controller is null || !Saved.AutoCheckUpdates) return;
+        if (_updating)
+        {
+            _autoUpdateTimer.Interval = TimeSpan.FromSeconds(30);
+            _autoUpdateTimer.Start();
+            return;
+        }
+        _updating = true;
+        UpdateActions();
+        bool succeeded = false;
+        try
+        {
+            var result = await _controller.CheckUpdateAsync();
+            if (_exiting) return;
+            succeeded = result.HasUpdate ||
+                result.Message.StartsWith("当前已是最新", StringComparison.Ordinal) ||
+                !string.IsNullOrWhiteSpace(result.LatestVersion);
+            if (succeeded) _autoCheckedOk = true;
+            ApplyUpdateResult(result, userInitiated: false);
+        }
+        catch (Exception) { }
+        finally
+        {
+            _updating = false;
+            if (!_exiting)
+            {
+                UpdateActions();
+                if (Saved.AutoCheckUpdates)
+                {
+                    _autoUpdateTimer.Interval = succeeded ? TimeSpan.FromHours(6) : TimeSpan.FromMinutes(3);
+                    _autoUpdateTimer.Start();
+                }
+            }
+        }
+    }
+
+    private void ApplyUpdateResult(UpdateCheckResult result, bool userInitiated)
+    {
+        if (result.HasUpdate)
+        {
+            _pendingUpdate = result;
+            SidebarUpdateText.Text = "有新版本，点击更新";
+            SidebarUpdateVersion.Text = $"v{result.LatestVersion}";
+            SidebarUpdateButton.Content = "更新";
+            SidebarUpdateButton.ToolTip = $"发现新版本 v{result.LatestVersion}，点击下载校验并自动更新";
+            SidebarUpdatePanel.Visibility = Visibility.Visible;
+
+            UpdateStatus.Text = result.Message;
+            ApplyUpdate.Content = $"更新到 v{result.LatestVersion}";
+            ApplyUpdate.Visibility = Visibility.Visible;
+            if (!string.IsNullOrWhiteSpace(result.ReleaseUrl))
+            {
+                ReleaseNotes.Tag = result.ReleaseUrl;
+                ReleaseNotes.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ReleaseNotes.Visibility = Visibility.Collapsed;
+            }
+
+            if (!userInitiated && Saved.Notifications && _tray is not null &&
+                !string.Equals(_notifiedUpdateVersion, result.LatestVersion, StringComparison.Ordinal))
+            {
+                _notifiedUpdateVersion = result.LatestVersion;
+                _tray.ShowBalloonTip(5000, $"发现新版本 v{result.LatestVersion}",
+                    "点击左下角「更新」按钮或在设置中自动更新。", Forms.ToolTipIcon.Info);
+            }
+            return;
+        }
+
+        bool isLatest = result.Message.StartsWith("当前已是最新", StringComparison.Ordinal);
+        if (userInitiated || isLatest)
+        {
+            _pendingUpdate = null;
+            SidebarUpdatePanel.Visibility = Visibility.Collapsed;
+            ApplyUpdate.Visibility = Visibility.Collapsed;
+            UpdateStatus.Text = result.Message;
+            if (!string.IsNullOrWhiteSpace(result.ReleaseUrl) && !isLatest)
+            {
+                ReleaseNotes.Tag = result.ReleaseUrl;
+                ReleaseNotes.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ReleaseNotes.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private void SidebarUpdateClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _pendingUpdate is not { HasUpdate: true } || _updating || _exiting) return;
+        SettingsNav.IsChecked = true;
+        Viewport.ScrollToEnd();
+        ApplyUpdateClicked(sender, e);
+    }
+
+    private async void CheckUpdateClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _updating || _exiting) return;
+        _updating = true;
+        _pendingUpdate = null;
+        ApplyUpdate.Visibility = ReleaseNotes.Visibility = SidebarUpdatePanel.Visibility = Visibility.Collapsed;
+        UpdateProgress.Visibility = Visibility.Visible;
+        UpdateStatus.Text = "正在检查更新…";
+        UpdateActions();
+        try
+        {
+            var result = await _controller.CheckUpdateAsync();
+            if (_exiting) return;
+            bool succeeded = result.HasUpdate ||
+                result.Message.StartsWith("当前已是最新", StringComparison.Ordinal) ||
+                !string.IsNullOrWhiteSpace(result.LatestVersion);
+            if (succeeded)
+            {
+                _autoCheckedOk = true;
+                if (Saved.AutoCheckUpdates)
+                {
+                    _autoUpdateTimer.Stop();
+                    _autoUpdateTimer.Interval = TimeSpan.FromHours(6);
+                    _autoUpdateTimer.Start();
+                }
+            }
+            ApplyUpdateResult(result, userInitiated: true);
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+                UpdateStatus.Text = "检查更新失败，请检查网络连接后重试。";
+        }
+        finally
+        {
+            _updating = false;
+            UpdateProgress.Visibility = Visibility.Collapsed;
+            if (!_exiting) UpdateActions();
+        }
+    }
+
+    private async void ApplyUpdateClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _pendingUpdate is not { HasUpdate: true } update || _updating || _exiting) return;
+        if (MessageBox.Show(this,
+            $"将从 GitHub 下载 v{update.LatestVersion} 并校验 SHA-256 摘要，校验通过后自动关闭当前程序并完成更新（已安装服务模式将请求管理员授权）。\n\n更新前请确保 Claude Desktop 与 Claude Code 已完全退出。确认立即更新？",
+            "自动更新", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        _updating = true;
+        UpdateProgress.Visibility = Visibility.Visible;
+        UpdateStatus.Text = "正在准备下载更新…";
+        if (SidebarUpdatePanel.Visibility == Visibility.Visible) SidebarUpdateButton.Content = "更新中…";
+        UpdateActions();
+        try
+        {
+            var prepared = await _controller.PrepareUpdateAsync(update,
+                status => Dispatcher.InvokeAsync(() => { if (!_exiting) UpdateStatus.Text = status; }));
+            if (_exiting) return;
+            _controller.LaunchUpdate(prepared);
+            _exiting = true;
+            Application.Current.Shutdown();
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!_exiting)
+            {
+                UpdateStatus.Text = ex.Message;
+                Notify(ex.Message);
+            }
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+            {
+                UpdateStatus.Text = "下载或更新未完成，请检查网络或管理员授权后重试。";
+                Notify(UpdateStatus.Text);
+            }
+        }
+        finally
+        {
+            if (!_exiting)
+            {
+                _updating = false;
+                UpdateProgress.Visibility = Visibility.Collapsed;
+                SidebarUpdateButton.Content = "更新";
+                UpdateActions();
+            }
+        }
+    }
+
+    private void ReleaseNotesClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || ReleaseNotes.Tag is not string url || string.IsNullOrWhiteSpace(url)) return;
+        try { _controller.OpenReleasePage(url); }
+        catch (Exception) { Notify("无法打开浏览器查看发行说明。"); }
+    }
+
+    private static void SetBadge(Border pill, TextBlock label, string text, BadgeTone tone)
+    {
+        var (fill, ink) = tone switch
+        {
+            BadgeTone.Ok => (OkFill, OkInk),
+            BadgeTone.Error => (ErrorFill, ErrorInk),
+            BadgeTone.Warn => (WarnFill, WarnInk),
+            BadgeTone.Info => (InfoFill, InfoInk),
+            _ => (MutedFill, MutedInk)
+        };
+        pill.Background = fill;
+        label.Foreground = ink;
+        label.Text = text;
+    }
+
+    private void RefreshConnectionsClicked(object sender, RoutedEventArgs e)
+    {
+        RefreshConnections();
+        if (_controller is not null) Notify("已刷新连接状态。");
+    }
+
+    private void RefreshConnections()
+    {
+        LiveStatusSnapshot snapshot;
+        if (_controller is null)
+        {
+            snapshot = new LiveStatusSnapshot(false,
+                "离线预览模式：连接保护服务后可实时查看受保护进程的双栈 TCP 连接。",
+                "IPv6 连接表将在运行态自动核实。", 0, 0, "", Array.Empty<ConnectionRow>());
+        }
+        else
+        {
+            try { snapshot = _controller.LiveStatus(); }
+            catch (Exception)
+            {
+                snapshot = new LiveStatusSnapshot(false,
+                    "读取双栈 TCP 连接表失败，请检查权限或保护服务状态。",
+                    "IPv6 连接表未核实。", 0, 0, "", Array.Empty<ConnectionRow>());
+            }
+        }
+        UpdateConnectionOverview(_state, snapshot);
+        ConnCountLabel.Text = $"共 {snapshot.Rows.Count} 条";
+        ConnSummary.Text = snapshot.Summary;
+        ConnIpv6.Text = snapshot.IPv6Summary;
+        var items = snapshot.Rows.Select(row =>
+        {
+            var (fill, ink) = row.Unsafe ? ("#FEEAE7", "#9D3026")
+                : row.Verdict == "受控回环" ? ("#DCF6EE", "#066A55")
+                : row.Verdict is "上游节点" or "回环监听" or "上级代理" or "VPN 网卡" ? ("#E5F0FE", "#215684")
+                : ("#EDF2F5", "#526477");
+            return new ConnRowItem(row.Subject, row.Family, $"{row.Local}  →  {row.Remote}",
+                row.TcpState, row.Verdict, fill, ink);
+        }).ToArray();
+        if (ConnectionList.ItemsSource is not ConnRowItem[] previous || !previous.SequenceEqual(items))
+            ConnectionList.ItemsSource = items;
+        NoConnections.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateConnectionOverview(Dashboard next, LiveStatusSnapshot? liveSnapshot)
+    {
+        var current = Verified(next);
+        bool live = current is GuardState.Protected or GuardState.Audit;
+        var (guardText, guardTone) = current switch
+        {
+            GuardState.Protected => ("已保护", BadgeTone.Ok),
+            GuardState.Audit => ("隔离测试", BadgeTone.Warn),
+            GuardState.Switching => ("节点验证中", BadgeTone.Info),
+            GuardState.Blocked => ("自动阻断", BadgeTone.Error),
+            GuardState.Manual => ("手动阻断", BadgeTone.Warn),
+            _ => ("待确认", BadgeTone.Muted)
+        };
+        SetBadge(ConnGuardBadge, ConnGuardState, guardText, guardTone);
+        ConnGuardReason.Text = Display(next.Reason, "正在检查保护服务和专用通道。");
+
+        SetBadge(ConnRulesBadge, ConnRulesBadgeText, next.RulesOk ? "已确认" : "待确认", next.RulesOk ? BadgeTone.Ok : BadgeTone.Muted);
+        ConnRulesText.Text = next.RulesOk ? "持久阻断规则生效" : "未确认系统阻断规则";
+
+        if (next.ProcessOk)
+        {
+            SetBadge(ConnVerifyBadge, ConnVerifyBadgeText, "已通过", BadgeTone.Ok);
+            ConnVerifyText.Text = "当前版本抓包验收有效";
+        }
+        else if (current == GuardState.Audit)
+        {
+            SetBadge(ConnVerifyBadge, ConnVerifyBadgeText, "未验收", BadgeTone.Warn);
+            ConnVerifyText.Text = "仅供隔离环境测试";
+        }
+        else
+        {
+            SetBadge(ConnVerifyBadge, ConnVerifyBadgeText, "待确认", BadgeTone.Muted);
+            ConnVerifyText.Text = "未确认当前版本验收记录";
+        }
+
+        bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
+        SetBadge(ConnTunnelBadge, ConnTunnelBadgeText, next.TunnelOk ? "已就绪" : "未就绪", next.TunnelOk ? BadgeTone.Ok : BadgeTone.Muted);
+        ConnTunnelText.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
+            : next.TunnelOk ? "本地专用通道已建立"
+            : Saved.FixedPort is >= 30000 and <= 46000 ? $"固定 127.0.0.1:{Saved.FixedPort}"
+            : "未建立";
+
+        ConnProxyText.Text = ClientLabel(Saved.Client) + " · " + ModeLabel(Saved, next.Mode);
+        ConnNodeText.Text = Display(next.Node, "未检测到");
+        if (live && !string.IsNullOrWhiteSpace(next.Location))
+        {
+            ConnLocationText.Text = next.Location;
+            ConnLocationText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ConnLocationText.Text = "";
+            ConnLocationText.Visibility = Visibility.Collapsed;
+        }
+
+        bool query = Saved.QueryIp;
+        bool usable = query && live;
+        string ipText = usable && IPAddress.TryParse(next.Ip, out var ip) ? ip.ToString() : "";
+        ConnExitText.Text = !query ? "出口查询未开启"
+            : usable ? (ipText.Length > 0 ? $"{Display(next.Country, "未知")} · {ipText}" : Display(next.Country, "暂无结果"))
+            : "暂无结果";
+        ConnCheckedText.Text = next.CheckedAt is DateTime t ? $"最近检测 {t.ToLocalTime():MM-dd HH:mm:ss}" : "尚未检测";
+
+        if (next.ClaudeRunning)
+        {
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, "运行中", BadgeTone.Ok);
+            CompDesktopDetail.Text = next.TunnelOk ? "已纳入 WFP 约束，流量仅允许访问专用回环端口。" : "正在运行，受本机阻断规则约束。";
+        }
+        else if (next.CheckedAt is null)
+        {
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, "待检测", BadgeTone.Muted);
+            CompDesktopDetail.Text = "尚未连接保护服务或未完成检测。";
+        }
+        else
+        {
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, "未运行", BadgeTone.Muted);
+            CompDesktopDetail.Text = next.RulesOk ? "持久 WFP 阻断规则已就位，启动后自动受控。" : "未运行，请先确认系统保护服务。";
+        }
+
+        if (!Saved.ProtectClaudeCode)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, "已关闭", BadgeTone.Muted);
+            CompCodeDetail.Text = "已在设置中关闭 Claude Code / CLI 保护放行。";
+        }
+        else if (next.ClaudeCodeRunning)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, "运行中", next.ClaudeCodeInvalid > 0 ? BadgeTone.Warn : BadgeTone.Ok);
+            CompCodeDetail.Text = next.ClaudeCodeInvalid > 0
+                ? $"正在运行；已验签 {next.ClaudeCodeAllowed} 个，另有 {next.ClaudeCodeInvalid} 个签名异常已阻断。"
+                : $"正在运行；已验签 {next.ClaudeCodeAllowed} 个 Anthropic 官方二进制。";
+        }
+        else if (next.ClaudeCodeAllowed > 0)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, next.ClaudeCodeInvalid > 0 ? "部分异常" : "已验签",
+                next.ClaudeCodeInvalid > 0 ? BadgeTone.Warn : BadgeTone.Ok);
+            CompCodeDetail.Text = next.ClaudeCodeInvalid > 0
+                ? $"已验签 {next.ClaudeCodeAllowed} 个，{next.ClaudeCodeInvalid} 个签名异常已阻断。可使用 ccrp.exe claude 启动。"
+                : $"已验签 {next.ClaudeCodeAllowed} 个 Anthropic 官方二进制，可使用 ccrp.exe claude 或固定端口启动。";
+        }
+        else if (next.ClaudeCodeInvalid > 0)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, "签名异常", BadgeTone.Error);
+            CompCodeDetail.Text = $"发现 {next.ClaudeCodeInvalid} 个未通过 Anthropic 签名的 claude.exe，已保持阻断。";
+        }
+        else if (next.CheckedAt is null)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, "待检测", BadgeTone.Muted);
+            CompCodeDetail.Text = "等待扫描并离线校验本机 claude.exe 的 Anthropic 官方签名。";
+        }
+        else
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, "未发现", BadgeTone.Muted);
+            CompCodeDetail.Text = "未发现本机 claude.exe 安装，可在设置中添加自定义路径。";
+        }
+
+        if (liveSnapshot is { WorkerPid: > 0 })
+        {
+            SetBadge(CompWorkerBadge, CompWorkerBadgeText, "运行中", BadgeTone.Ok);
+            string portInfo = liveSnapshot.LocalPort > 0 ? $"127.0.0.1:{liveSnapshot.LocalPort}" : "未知端口";
+            string upInfo = string.IsNullOrWhiteSpace(liveSnapshot.UpstreamEndpoint) ? ""
+                : liveSnapshot.UpstreamEndpoint.StartsWith("VPN 网卡", StringComparison.Ordinal) ? $" → 经 {liveSnapshot.UpstreamEndpoint}"
+                : $" → 上游 {liveSnapshot.UpstreamEndpoint}";
+            CompWorkerDetail.Text = $"PID {liveSnapshot.WorkerPid} · 监听 {portInfo}{upInfo}";
+        }
+        else if (next.TunnelOk)
+        {
+            SetBadge(CompWorkerBadge, CompWorkerBadgeText, "运行中", BadgeTone.Ok);
+            CompWorkerDetail.Text = portReady ? $"监听 127.0.0.1:{next.TunnelPort}，专用通道已就绪。" : "专用通道已就绪。";
+        }
+        else
+        {
+            SetBadge(CompWorkerBadge, CompWorkerBadgeText, "未启动", BadgeTone.Muted);
+            CompWorkerDetail.Text = "专用通道未建立或已暂停，当前无活跃 sing-box 工作进程。";
+        }
     }
 
     private void RefreshHistory()
@@ -508,7 +1430,9 @@ public partial class MainWindow : Window
             var logs = _controller?.Logs ?? Array.Empty<LogEntry>();
             if (History.ItemsSource is not LogEntry[] previous || !previous.SequenceEqual(logs))
                 History.ItemsSource = logs.ToArray();
-            HistoryHint.Text = $"保留 {Saved.RetentionDays} 天，共 {logs.Count} 条。新记录包含完整出口 IP。";
+            HistoryHint.Text = Saved.RetentionDays == 0
+                ? $"永不按时间清理（最多 500 条），共 {logs.Count} 条。新记录包含完整出口 IP。"
+                : $"保留 {Saved.RetentionDays} 天，共 {logs.Count} 条。新记录包含完整出口 IP。";
             ClearLogs.IsEnabled = ExportLogs.IsEnabled = logs.Count > 0;
             NoLogs.Text = "暂无保护记录";
             NoLogs.Visibility = logs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -531,7 +1455,17 @@ public partial class MainWindow : Window
             DefaultExt = ".csv", Filter = "CSV 文件|*.csv", OverwritePrompt = true
         };
         if (save.ShowDialog(this) != true) return;
-        try { _controller.Export(save.FileName); Notify("已导出保护记录，文件可能含完整 IP 地址。"); }
+        try
+        {
+            if (save.FileName.StartsWith(@"\\", StringComparison.Ordinal) ||
+                new DriveInfo(Path.GetPathRoot(save.FileName)!).DriveType == DriveType.Network)
+            {
+                Notify("请选择本机磁盘上的保存位置。");
+                return;
+            }
+            _controller.Export(save.FileName);
+            Notify("已导出保护记录，文件可能含完整 IP 地址。");
+        }
         catch (Exception) { Notify("导出失败，请选择可写的位置。"); }
     }
 
@@ -558,8 +1492,17 @@ public partial class MainWindow : Window
     internal void RenderPreview(string fileName, string? tab)
     {
         if (_controller is not null) throw new InvalidOperationException("Preview requires an offline window.");
-        if (int.TryParse(tab, out int index) && index >= 0 && index < _tabs.Length)
+        if (string.Equals(tab, "0-update", StringComparison.OrdinalIgnoreCase))
+        {
+            _tabs[0].IsChecked = true;
+            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "0.5.0", "v0.5.0",
+                "https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.5.0", "", "",
+                "发现新版本 v0.5.0，点击「立即更新」将下载校验并自动更新。"), userInitiated: true);
+        }
+        else if (int.TryParse(tab, out int index) && index >= 0 && index < _tabs.Length)
+        {
             _tabs[index].IsChecked = true;
+        }
         var size = new Size(1040, 712);
         Shell.Measure(size);
         Shell.Arrange(new Rect(size));

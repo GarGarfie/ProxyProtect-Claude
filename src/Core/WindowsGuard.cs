@@ -29,11 +29,52 @@ internal static class ClaudePackage
         finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(buffer); }
     }
 
+    private static bool IsDesktopImage(string image)
+    {
+        var windowsApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + @"\";
+        if (!image.StartsWith(windowsApps + "Claude_", StringComparison.OrdinalIgnoreCase)) return false;
+        int end = image.IndexOf('\\', windowsApps.Length);
+        return end > 0 && image[..end].EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool Running()
     {
         var all = Process.GetProcessesByName("Claude");
-        foreach (var p in all) p.Dispose();
-        return all.Length != 0;
+        try
+        {
+            foreach (var p in all)
+            {
+                string? image = TrafficMonitor.Image(p.Id);
+                if (image is null)
+                {
+                    try { if (p.HasExited) continue; }
+                    catch { }
+                    return true; // Fail closed when a Claude-named process image cannot be inspected.
+                }
+                if (IsDesktopImage(image)) return true;
+            }
+            return false;
+        }
+        finally { foreach (var p in all) p.Dispose(); }
+    }
+
+    public static bool CodeRunning(IEnumerable<string>? extraPaths = null)
+    {
+        var all = Process.GetProcessesByName("claude");
+        try
+        {
+            if (all.Length == 0) return false;
+            HashSet<string>? extra = extraPaths is null ? null : new(extraPaths, StringComparer.OrdinalIgnoreCase);
+            foreach (var p in all)
+            {
+                string? image = TrafficMonitor.Image(p.Id);
+                if (image is null || IsDesktopImage(image)) continue;
+                if (extra is not null && extra.Contains(image)) return true;
+                if (Path.GetFileName(image).Equals("claude.exe", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+        finally { foreach (var p in all) p.Dispose(); }
     }
 
     [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -77,6 +118,21 @@ internal sealed class WindowsGuard : IGuardChannel
     [DllImport("advapi32.dll")]
     static extern bool CloseServiceHandle(IntPtr handle);
 
+    internal static bool IsServiceRunning()
+    {
+        var status = new uint[9];
+        var manager = OpenSCManagerW(null, null, 1);
+        if (manager == 0) return false;
+        try
+        {
+            var service = OpenServiceW(manager, GuardProtocol.Service, 4);
+            if (service == 0) return false;
+            try { return QueryServiceStatusEx(service, 0, status, 36, out _) && status[1] == 4; }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
+
     private void Connect()
     {
         var status = new uint[9];
@@ -109,10 +165,10 @@ internal sealed class WindowsGuard : IGuardChannel
     {
         try
         {
-            if (pipe is null && q.Op == "Block") Connect();
+            if (pipe is null && q.Op is "Block" or "Release") Connect();
             if (pipe is null) throw new IOException();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(750);
+            timeout.CancelAfter(q.Op is "Block" or "Prepare" or "Release" ? 2500 : 750);
             await GuardProtocol.Write(pipe, q, timeout.Token);
             var result = await GuardProtocol.Read<Reply>(pipe, timeout.Token);
             if (!result.Ok) throw new IOException();

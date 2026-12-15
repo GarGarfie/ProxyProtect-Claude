@@ -8,10 +8,18 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
 {
     public string Connection { get; init; } = "未观测";
     public string Alert { get; init; } = "";
+    public string Location { get; init; } = "";
+    public int TunnelPort { get; init; }
+    public bool ClaudeCodeRunning { get; init; }
+    public int ClaudeCodeAllowed { get; init; }
+    public int ClaudeCodeInvalid { get; init; }
     internal string NodeKey { get; init; } = "";
     internal string RouteKey { get; init; } = "";
 }
 public sealed record LogEntry(DateTime Time, string Status, string Reason);
+public sealed record ExitReleaseResult(bool Ok, bool ServiceUnavailable, string Message);
+public sealed record ConnectionRow(string Subject, string Family, string Local, string Remote, string TcpState, string Verdict, bool Unsafe);
+public sealed record LiveStatusSnapshot(bool Available, string Summary, string IPv6Summary, int WorkerPid, int LocalPort, string UpstreamEndpoint, IReadOnlyList<ConnectionRow> Rows);
 public sealed record Settings
 {
     public string Client { get; init; } = "v2rayN";
@@ -23,6 +31,14 @@ public sealed record Settings
     public int RetentionDays { get; init; } = 7;
     public bool AutoStart { get; init; }
     public bool Notifications { get; init; } = true;
+    public bool AutoCheckUpdates { get; init; } = true;
+    public bool BlockOnExit { get; init; } = true;
+    public bool ProtectClaudeCode { get; init; } = true;
+    public int FixedPort { get; init; } = 0;
+    public string ClaudeCodePaths { get; init; } = "";
+    public string ProxyEndpoint { get; init; } = "";
+    public string ProxyProtocol { get; init; } = "http";
+    public string VpnAdapter { get; init; } = "";
 }
 
 public sealed class ProxySnapshot
@@ -35,4 +51,10 @@ public sealed class ProxySnapshot
     public required JsonObject Outbound { get; init; }
     internal string SelectionName { get; init; } = "";
     public string TunName { get; init; } = "";
+    public string UpstreamMode { get; init; } = "direct";
+    public string UpstreamProtocol { get; init; } = "tcp";
+    public ulong InterfaceLuid { get; init; }
+    public int UpstreamOwnerPid { get; init; }
+    public string AdapterName { get; init; } = "";
+    public string[] WorkerLocalIps { get; init; } = [];
 }

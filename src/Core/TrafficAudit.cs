@@ -10,28 +10,42 @@ namespace RouteProtect.Core;
 internal sealed class TrafficAudit
 {
     private readonly TrafficMonitor.Scope scope;
-    private readonly string drive;
-    private readonly string? device;
+    private readonly bool allowWorkerUdp;
+    private readonly List<(string Device, string Drive)> devices = [];
     private int tcpDenied, tcpAllowed, udpDenied, udpAllowed, udpSent, udp443;
     private int dnsSent, dnsUnknown, dnsLocal;
     private bool securityRead, kernelRead, dnsRead;
     private static readonly XNamespace Ns = "http://schemas.microsoft.com/win/2004/08/events/event";
 
-    internal TrafficAudit(string claudePath, int workerPid)
+    internal TrafficAudit(string claudePath, int workerPid,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        bool allowWorkerUdp = false)
     {
-        scope = new(claudePath, workerPid);
-        drive = Path.GetPathRoot(claudePath)?.TrimEnd('\\') ?? "";
+        scope = new(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
+        this.allowWorkerUdp = allowWorkerUdp;
+        var seenDrives = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var buffer = new char[1024];
-        if (drive.Length == 2 && QueryDosDeviceW(drive, buffer, buffer.Length) > 0)
+        void RegisterDrive(string? p)
         {
-            int end = Array.IndexOf(buffer, '\0');
-            if (end > 0) device = new string(buffer, 0, end);
+            if (string.IsNullOrWhiteSpace(p)) return;
+            var d = Path.GetPathRoot(p)?.TrimEnd('\\') ?? "";
+            if (d.Length != 2 || !seenDrives.Add(d)) return;
+            if (QueryDosDeviceW(d, buffer, buffer.Length) > 0)
+            {
+                int end = Array.IndexOf(buffer, '\0');
+                if (end > 0) devices.Add((new string(buffer, 0, end), d));
+            }
         }
+        RegisterDrive(claudePath);
+        if (allowedClaudeCode is not null) foreach (var p in allowedClaudeCode) RegisterDrive(p);
+        if (blockedClaudeCode is not null) foreach (var p in blockedClaudeCode) RegisterDrive(p);
     }
 
-    internal static IReadOnlyList<Finding> Read(string claudePath, int workerPid, bool? nodeRequiresDns, TrafficSample sample)
+    internal static IReadOnlyList<Finding> Read(string claudePath, int workerPid, bool? nodeRequiresDns, TrafficSample sample,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        string upstreamMode = "direct", bool allowWorkerUdp = false)
     {
-        var audit = new TrafficAudit(claudePath, workerPid);
+        var audit = new TrafficAudit(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode, allowWorkerUdp);
         if (Path.IsPathFullyQualified(claudePath))
         {
             audit.securityRead = audit.Scan("Security", "Microsoft-Windows-Security-Auditing",
@@ -43,20 +57,25 @@ internal sealed class TrafficAudit
             audit.kernelRead = audit.Scan("Microsoft-Windows-Kernel-Network/Analytic", "Microsoft-Windows-Kernel-Network",
                 "EventID=42 or EventID=58", forward: true);
         }
-        return audit.Results(nodeRequiresDns, sample);
+        return audit.Results(nodeRequiresDns, sample, upstreamMode);
     }
 
-    internal IReadOnlyList<Finding> Results(bool? nodeRequiresDns, TrafficSample sample)
+    internal IReadOnlyList<Finding> Results(bool? nodeRequiresDns, TrafficSample sample, string upstreamMode = "direct")
     {
         const string window = "近 60 秒，最多 192 条/日志";
         string tcpEvidence = tcpDenied + tcpAllowed > 0
             ? $" 外部 TCP 审计记录中，拦截 {tcpDenied}，许可 {tcpAllowed}。许可不代表已建立。"
             : securityRead ? " 未查到外部 TCP 审计记录。" : " 安全日志不可用或不完整。";
-        string bootstrap = nodeRequiresDns switch
+        string bootstrap = upstreamMode switch
         {
-            true => "节点使用域名，建连前需系统解析。",
-            false => "节点使用 IP，无需解析节点域名。",
-            _ => "节点解析方式未知。"
+            "loopback" => "使用上级本地代理，专用通道无需系统 DNS 解析。",
+            "interface" => "VPN 虚拟网卡模式由专用通道经 DoH 解析，无需系统 DNS。",
+            _ => nodeRequiresDns switch
+            {
+                true => "节点使用域名，建连前需系统解析。",
+                false => "节点使用 IP，无需解析节点域名。",
+                _ => "节点解析方式未知。"
+            }
         };
         string dns = dnsSent > 0 ? $"系统为受保护进程发出 {dnsSent} 次聊天域名解析。"
             : dnsUnknown > 0 ? $"发现 {dnsUnknown} 次聊天域名解析发出记录，发起进程未知。"
@@ -88,14 +107,13 @@ internal sealed class TrafficAudit
             .ToDictionary(e => e.Attribute("Name")!.Value, e => e.Value, StringComparer.OrdinalIgnoreCase);
         if (fields == null) return;
         string Field(string name) => fields.GetValueOrDefault(name, "");
-        bool Tracked(string? path, int pid) => scope.Classify(path, pid) != TrafficMonitor.Role.Other;
-        bool? Sender(string pidField)
+        TrafficMonitor.Role? SenderRole(string pidField)
         {
             if (!int.TryParse(Field(pidField), out int pid) || pid <= 4 ||
                 !DateTimeOffset.TryParse(system?.Element(Ns + "TimeCreated")?.Attribute("SystemTime")?.Value,
                     CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time)) return null;
             string? image = resolve(pid, time);
-            return image is null ? null : Tracked(image, pid);
+            return image is null ? null : scope.Classify(image, pid);
         }
         static bool External(string address) =>
             IPAddress.TryParse(address, out var ip) && !IPAddress.IsLoopback(ip) &&
@@ -106,26 +124,35 @@ internal sealed class TrafficAudit
             case 5152 or 5156 or 5157:
                 if (Field("Direction") != "%%14593" || !External(Field("DestAddress"))) break;
                 var path = Field("Application");
-                if (device != null && path.StartsWith(device + @"\", StringComparison.OrdinalIgnoreCase))
-                    path = drive + path[device.Length..];
+                foreach (var (dev, drv) in devices)
+                {
+                    if (path.StartsWith(dev + @"\", StringComparison.OrdinalIgnoreCase))
+                    {
+                        path = drv + path[dev.Length..];
+                        break;
+                    }
+                }
                 int.TryParse(Field("ProcessID"), out int pid);
                 var role = scope.Classify(path, pid);
                 if (role == TrafficMonitor.Role.Other) break;
                 if (Field("Protocol") == "17")
                 {
+                    if (allowWorkerUdp && role == TrafficMonitor.Role.Worker && id == 5156) break;
                     if (id == 5156) udpAllowed++;
                     else udpDenied++;
                 }
                 // Upstream TCP from the dedicated worker is expected. Its exact
                 // endpoint is checked against the current route in the snapshot.
-                if (Field("Protocol") == "6" && role is TrafficMonitor.Role.Claude or TrafficMonitor.Role.Helper)
+                if (Field("Protocol") == "6" && role is TrafficMonitor.Role.Claude or TrafficMonitor.Role.ClaudeCode or TrafficMonitor.Role.Helper)
                 {
                     if (id == 5156) tcpAllowed++;
                     else tcpDenied++;
                 }
                 break;
             case 42 or 58:
-                if (External(Field("daddr")) && Sender("PID") == true)
+                if (External(Field("daddr")) && SenderRole("PID") is { } senderRole &&
+                    senderRole != TrafficMonitor.Role.Other &&
+                    !(allowWorkerUdp && senderRole == TrafficMonitor.Role.Worker))
                 {
                     udpSent++;
                     if (Field("dport") == "443") udp443++;
@@ -136,11 +163,11 @@ internal sealed class TrafficAudit
                 if (!new[] { "claude.ai", "anthropic.com", "claude.com", "claudeusercontent.com" }
                     .Any(zone => host == zone || host.EndsWith("." + zone, StringComparison.Ordinal))) break;
                 if (id == 3008) dnsLocal++;
-                else switch (Sender("ClientPID"))
+                else switch (SenderRole("ClientPID"))
                 {
-                    case true: dnsSent++; break;
                     case null: dnsUnknown++; break;
-                    // A known, unrelated process (for example a browser) is out of scope.
+                    case TrafficMonitor.Role.Other: break;
+                    default: dnsSent++; break;
                 }
                 break;
         }

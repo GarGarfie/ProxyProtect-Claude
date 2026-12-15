@@ -101,7 +101,22 @@ public sealed partial class DesktopController
             {
                 var empty = CheckCatalog.Empty.Single(row => row.Id == id);
                 if (view.Tunnel == null || !state.TunnelOk || !state.RulesOk || manual || version != Volatile.Read(ref generation))
+                {
+                    if (id == "18" && version == Volatile.Read(ref generation))
+                    {
+                        var localProxy = await TryClientProxyAsync(options, ct);
+                        if (localProxy is { } proxy)
+                        {
+                            try { return (await RemoteChecks.RunStatusViaLocalProxy(proxy.Port, proxy.Owner, ct)).Stamp(); }
+                            catch (Exception) when (!ct.IsCancellationRequested)
+                            {
+                                return (empty with { Level = "未知", Detail = "通道已关闭或检测未完成。" }).Stamp();
+                            }
+                        }
+                        return (empty with { Level = "未知", Detail = "没有可用的专用通道或本机代理，已跳过联网请求。" }).Stamp();
+                    }
                     return (empty with { Level = "未知", Detail = "没有可用的专用通道，已跳过联网请求。" }).Stamp();
+                }
                 try { return (await RemoteChecks.Run(id,view.Tunnel,ct)).Stamp(); }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {

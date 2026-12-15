@@ -9,21 +9,25 @@ namespace RouteProtect.Core;
 internal static class LocalChecks
 {
     internal static Finding Conflicts(Settings options, int? port, string? exceptions, string? noProxy,
-        Func<string,string?> variable, bool proxyEnabled, string? server, string? pac)
+        Func<string,string?> variable, bool proxyEnabled, string? server, string? pac, Func<int, bool>? sameCore = null)
     {
         List<string> problems = [];
-        if (!options.Tun && port.HasValue)
+        bool noSysProxyRequired = options.Client == "VpnInterface" ||
+            (options.Client == "LocalProxy" && !string.IsNullOrWhiteSpace(options.ProxyEndpoint));
+        if (!noSysProxyRequired && !options.Tun && port is > 0)
         {
-            try { NetworkChecks.VerifyProxy(proxyEnabled, server, pac, port.Value); }
+            try { NetworkChecks.VerifyProxy(proxyEnabled, server, pac, port.Value, sameCore); }
             catch (AdapterError e) { problems.Add(e.Message); }
         }
-        else if (options.Tun && (proxyEnabled || !string.IsNullOrWhiteSpace(pac))) problems.Add("TUN 与系统代理同时启用，请核对是否重复代理。");
+        else if (!noSysProxyRequired && options.Tun && (proxyEnabled || !string.IsNullOrWhiteSpace(pac)))
+            problems.Add("TUN 与系统代理同时启用，请核对是否重复代理。");
         foreach (string name in new[] { "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY" })
         {
             string? raw = variable(name)?.Trim();
             if (string.IsNullOrEmpty(raw)) continue;
             if (!Uri.TryCreate(raw.Contains("://") ? raw : "http://" + raw, UriKind.Absolute, out var uri)
-                || uri.Scheme != "http" || !(uri.Host is "localhost" or "127.0.0.1") || uri.Port != port || options.Tun)
+                || uri.Scheme != "http" || !(uri.Host is "localhost" or "127.0.0.1") || uri.Port != port ||
+                (!noSysProxyRequired && options.Tun))
                 problems.Add(name + " 与选定代理不一致或无法核对。");
         }
         static bool Bypasses(string? input) =>
@@ -37,21 +41,54 @@ internal static class LocalChecks
         if (Bypasses(exceptions)) problems.Add("系统代理例外可能包含聊天域名。");
         if (Bypasses(noProxy)) problems.Add("NO_PROXY 可能包含聊天域名。");
         return problems.Count > 0 ? new("09","提醒",string.Join("",problems),"系统代理与环境变量")
-            : port == null ? new("09","未知","未识别代理端口，只核对了本机例外列表。","环境变量")
+            : options.Client == "VpnInterface" ? new("09","通过","VPN 虚拟网卡模式不依赖系统代理，未发现聊天域名例外或代理变量冲突。","系统代理与环境变量")
+            : port is null or <= 0 ? new("09","未知","未识别代理端口，只核对了本机例外列表。","环境变量")
             : new("09","通过","未发现常见的代理变量或聊天域名例外冲突。","系统代理与环境变量");
     }
 
     private static Finding ProxyCheck(Settings settings, ProxySnapshot? snapshot)
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-        return Conflicts(settings, snapshot?.Port, key?.GetValue("ProxyOverride") as string,
+        int owner = snapshot switch
+        {
+            null => 0,
+            { ApiPort: > 0 } => LocalPorts.Owner(snapshot.ApiPort),
+            { UpstreamOwnerPid: > 0 } => snapshot.UpstreamOwnerPid,
+            { Port: > 0 } => LocalPorts.Owner(snapshot.Port),
+            _ => 0
+        };
+        Func<int, bool>? sameCore = owner > 0 ? p => LocalPorts.Owner(p) == owner : null;
+        return Conflicts(settings, snapshot is { Port: > 0 } ? snapshot.Port : null, key?.GetValue("ProxyOverride") as string,
             Environment.GetEnvironmentVariable("NO_PROXY"), Environment.GetEnvironmentVariable,
-            key?.GetValue("ProxyEnable") is 1, key?.GetValue("ProxyServer") as string, key?.GetValue("AutoConfigURL") as string);
+            key?.GetValue("ProxyEnable") is 1, key?.GetValue("ProxyServer") as string, key?.GetValue("AutoConfigURL") as string,
+            sameCore);
     }
 
-    private static Finding Routes(Settings settings, ProxySnapshot? snapshot, ChannelView view)
+    internal static Finding Routes(Settings settings, ProxySnapshot? snapshot, ChannelView view)
     {
         const string source = "Windows 路由表";
+        string mode = snapshot?.UpstreamMode ?? (view.Tunnel != null ? view.UpstreamMode : settings.Client switch
+        {
+            "LocalProxy" => "loopback",
+            "VpnInterface" => "interface",
+            _ => "direct"
+        });
+        if (mode == "loopback")
+        {
+            int upPort = snapshot is { Port: > 0 } ? snapshot.Port : view.RemotePort;
+            if (upPort is < 1 or > 65535)
+                return new("10", "未知", "尚未识别上级本地代理端口。", source);
+            return new("10", "通过", $"使用通用本地代理 127.0.0.1:{upPort}，由上级代理负责外网路由，WFP 已禁止 Claude 与专用通道直连外网。", source);
+        }
+        if (mode == "interface")
+        {
+            ulong luid = snapshot?.InterfaceLuid ?? 0;
+            string adapter = !string.IsNullOrWhiteSpace(snapshot?.AdapterName) ? snapshot!.AdapterName : view.AdapterName;
+            if (luid == 0)
+                return new("10", "未知", "尚未识别活动 VPN 虚拟网卡。", source);
+            NetworkChecks.VerifyVirtualInterface(luid, adapter);
+            return new("10", "通过", $"专用通道已通过 WFP 网卡级规则锁定至 VPN 虚拟网卡 {adapter}，物理网卡直连已禁止。", source);
+        }
         static int Best(string address) => NetworkChecks.BestInterface(IPAddress.Parse(address));
         int first = Best("23.0.0.1"), second = Best("151.101.0.1");
         string summary = $"默认路由接口 #{first}" + (first != second ? $"、#{second}" : "") + "。";
@@ -76,7 +113,8 @@ internal static class LocalChecks
         return new("10","通过",summary + "节点的物理出口路由可用。",source);
     }
 
-    private static Finding Compatibility(Settings settings, ProxySnapshot? snapshot, string failure, string path, Dashboard state)
+    private static Finding Compatibility(Settings settings, ProxySnapshot? snapshot, string failure, string path,
+        Dashboard state, IReadOnlyList<ClaudeCodeBinary> codeBinaries)
     {
         List<string> facts = [], problems = [];
         if (!OperatingSystem.IsWindowsVersionAtLeast(10,0,22000) || !Environment.Is64BitProcess)
@@ -85,7 +123,10 @@ internal static class LocalChecks
         if (snapshot == null) problems.Add(failure);
         else
         {
-            facts.Add($"{settings.Client}，{snapshot.Mode} 模式，{snapshot.Outbound["type"]}。");
+            string protoTag = snapshot.UpstreamProtocol == "udp"
+                ? $"{snapshot.Outbound["type"]} (UDP)"
+                : $"{snapshot.Outbound["type"]}";
+            facts.Add($"{settings.Client}，{snapshot.Mode} 模式，{protoTag}。");
             try { NetworkChecks.Verify(settings,snapshot); }
             catch (AdapterError e) { problems.Add(e.Message); }
         }
@@ -98,6 +139,10 @@ internal static class LocalChecks
             if (ClaudePackage.Running()) facts.Add("安装前请退出 Claude。");
         }
         else facts.Add(state.ProcessOk ? "当前版本已验收。" : "当前版本尚未验收。");
+        int validCode = codeBinaries.Count(b => b.SignatureValid);
+        int invalidCode = codeBinaries.Count - validCode;
+        if (validCode > 0 || invalidCode > 0)
+            facts.Add($"Claude Code：已验签 {validCode} 个" + (invalidCode > 0 ? $"，{invalidCode} 个签名无效已阻断" : "") + "。");
         return new("08", problems.Count != 0 ? "异常" : !state.ProcessOk ? "提醒" : "通过",
             string.Join("",problems.Concat(facts)), "应用包、权限与本机控制器");
     }
@@ -107,6 +152,15 @@ internal static class LocalChecks
     {
         var results = new List<Finding>();
         string path = ClaudePackage.Current() ?? "";
+        IReadOnlyList<ClaudeCodeBinary> codeBinaries = ids.Any(id => id is "02" or "03" or "05" or "06" or "07" or "08")
+            ? ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths))
+            : [];
+        string[] allowedCode = settings.ProtectClaudeCode
+            ? codeBinaries.Where(b => b.SignatureValid).Select(b => b.Path).ToArray()
+            : [];
+        string[] blockedCode = settings.ProtectClaudeCode
+            ? codeBinaries.Where(b => !b.SignatureValid).Select(b => b.Path).ToArray()
+            : codeBinaries.Select(b => b.Path).ToArray();
         ProxySnapshot? snapshot = null;
         string unavailable = "请检查代理客户端、运行配置和策略组。";
         if (ids.Any(id => id is "05" or "08" or "09" or "10" or "11"))
@@ -126,8 +180,18 @@ internal static class LocalChecks
                 {
                     case "01": finding = await IsolationCheck.Run(token); break;
                     case "02": case "05": case "06": case "07":
-                        traffic ??= TrafficMonitor.Inspect(path,view.Pid,view.Port,view.Address,view.RemotePort,
-                            snapshot == null ? null : !IPAddress.TryParse(snapshot.Outbound["server"]?.ToString(), out _));
+                        bool? nodeRequiresDns = snapshot switch
+                        {
+                            null => null,
+                            { UpstreamMode: "loopback" } => false,
+                            { UpstreamMode: "interface" } => null,
+                            _ => !IPAddress.TryParse(snapshot.Outbound["server"]?.ToString(), out _)
+                        };
+                        string auditMode = view.Tunnel != null ? view.UpstreamMode : snapshot?.UpstreamMode ?? view.UpstreamMode;
+                        bool allowWorkerUdp = view.UpstreamProtocol == "udp" || snapshot?.UpstreamProtocol == "udp";
+                        traffic ??= TrafficMonitor.Inspect(path, view.Pid, view.Port, view.Address, view.RemotePort,
+                            nodeRequiresDns, allowedCode, blockedCode,
+                            auditMode, view.WorkerLocalIps, view.AdapterName, allowWorkerUdp);
                         finding = traffic.Single(item => item.Id == id);
                         if (id == "06") finding = finding with {
                             Detail = (state.RulesOk ? "服务已确认双栈规则。" : "系统规则尚未确认。") + finding.Detail,
@@ -135,7 +199,8 @@ internal static class LocalChecks
                         };
                         break;
                     case "03":
-                        var sample = TrafficMonitor.Capture(path,view.Pid,view.Port,view.Address,view.RemotePort);
+                        var sample = TrafficMonitor.Capture(path, view.Pid, view.Port, view.Address, view.RemotePort,
+                            allowedCode, blockedCode, view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
                         finding = new(id,!sample.Available ? "未知" : sample.Unsafe ? "异常" : "通过",
                             !sample.Available ? "无法读取当前进程连接。" : sample.Unsafe ? sample.Summary + "请退出 Claude 后复查。" :
                             "当前快照未发现残留或未授权的 TCP 连接。","进程 TCP 表");
@@ -145,7 +210,7 @@ internal static class LocalChecks
                             $"版本{(state.ProcessOk ? "已验收" : "未确认")}，规则{(state.RulesOk ? "已确认" : "未确认")}，通道{(state.TunnelOk ? "可用" : "未就绪")}。{state.Connection}",
                             "本机保护服务");
                         break;
-                    case "08": finding = Compatibility(settings,snapshot,unavailable,path,state); break;
+                    case "08": finding = Compatibility(settings,snapshot,unavailable,path,state,codeBinaries); break;
                     case "09": finding = ProxyCheck(settings,snapshot); break;
                     case "10": finding = Routes(settings,snapshot,view); break;
                     case "11":

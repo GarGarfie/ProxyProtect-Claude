@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 
@@ -30,6 +32,7 @@ internal interface ITunnel : IDisposable
 {
     bool Healthy { get; }
     int Pid { get; }
+    string Location => "";
     Task Start(JsonObject config, CancellationToken token);
     Task<bool> Probe(CancellationToken token);
     Task<(string Ip, string Country)> Lookup();
@@ -38,38 +41,92 @@ internal interface ITunnel : IDisposable
 internal class SessionEnvironment
 {
     public virtual string? CurrentPackage() => ClaudePackage.Current();
+    public virtual bool ClaudeRunning() => ClaudePackage.Running();
+    public virtual bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => ClaudePackage.CodeRunning(extraPaths);
+    public virtual bool ServiceRunning() => WindowsGuard.IsServiceRunning();
+    public virtual IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) =>
+        ClaudeCode.Discover(null, extraPaths);
     public virtual Task<ProxySnapshot> Read(Settings settings, CancellationToken token) => ProxyAdapter.ReadAsync(settings, token);
     public virtual string Verify(Settings settings, ProxySnapshot snapshot) => NetworkChecks.Verify(settings, snapshot);
     public virtual void Route(IPAddress address, string bind) => NetworkChecks.VerifyRoute(address, bind);
     public virtual ITunnel CreateTunnel(int port) => new Tunnel(port);
-    public virtual TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort)
-        => TrafficMonitor.Capture(path, pid, port, address, remotePort);
+    public virtual TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
+        => TrafficMonitor.Capture(path, pid, port, address, remotePort, allowedClaudeCode, blockedClaudeCode,
+            upstreamMode, workerLocalIps);
 }
 
-internal sealed record ChannelView(int Pid, int Port, IPAddress? Address, int RemotePort, Tunnel? Tunnel);
+internal sealed record ChannelView(int Pid, int Port, IPAddress? Address, int RemotePort, Tunnel? Tunnel,
+    string UpstreamMode = "direct", string UpstreamProtocol = "tcp", string AdapterName = "", IPAddress[]? WorkerLocalIps = null);
 
 internal sealed class Session(IGuardChannel guard, SessionEnvironment environment) : IDisposable
 {
     public Session() : this(new WindowsGuard(), new SessionEnvironment()) { }
     private readonly Selection selection = new();
     private ITunnel? tunnel;
-    private readonly int port = RandomNumberGenerator.GetInt32(30000, 46001);
+    private int port = PickPort();
+    private bool repickPort;
     private Reply? baseline;
     private Task<(string Ip, string Country)>? location;
     private Task<bool>? probe;
-    private long nextProbe, nextAttempt;
+    private Task<IReadOnlyList<ClaudeCodeBinary>>? codeScanTask;
+    private string? codeScanKey, codeScanTaskKey;
+    private IReadOnlyList<ClaudeCodeBinary> discoveredCode = [];
+    private string[] lastExtraPaths = [];
+    private long nextProbe, nextAttempt, nextCodeScan;
     private IPAddress? upstream;
     private int upstreamPort, previousPid;
+    private string upstreamMode = "direct", upstreamProtocol = "tcp", adapterName = "";
+    private ulong interfaceLuid;
+    private IPAddress[] workerLocalIps = [];
     private string connection = "未观测";
     private (string Ip,string Country) lastExit = ("","");
     internal ChannelView View() => enabled
-        ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel)
+        ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel,
+            upstreamMode, upstreamProtocol, adapterName, workerLocalIps)
         : new(previousPid, port, null, 0, null);
     private bool enabled;
 
     public bool Live => enabled && guard.Connected && tunnel?.Healthy == true;
     private bool IdentityOk => baseline is { Ok: true } &&
         string.Equals(environment.CurrentPackage(), baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool CanBind(int candidate)
+    {
+        if (candidate is < 30000 or > 46000 || LocalPorts.Owner(candidate) != 0) return false;
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, candidate) { ExclusiveAddressUse = true };
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    internal static int PickPort(int avoid = 0, Func<int, bool>? available = null)
+    {
+        available ??= CanBind;
+        int fallback = avoid is >= 30000 and <= 46000 ? avoid : RandomNumberGenerator.GetInt32(30000, 46001);
+        for (int i = 0; i < 16; ++i)
+        {
+            int candidate = RandomNumberGenerator.GetInt32(30000, 46001);
+            if (candidate == avoid) continue;
+            fallback = candidate;
+            if (available(candidate)) return candidate;
+        }
+        return fallback;
+    }
+
+    internal void ClearExit()
+    {
+        lastExit = ("", "");
+        location = null;
+    }
 
     private void Close()
     {
@@ -80,16 +137,22 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
         connection = "未观测";
         lastExit = ("","");
         upstream = null;
+        upstreamPort = 0;
+        upstreamMode = "direct";
+        upstreamProtocol = "tcp";
+        interfaceLuid = 0;
+        adapterName = "";
+        workerLocalIps = [];
         location = null;
         probe = null;
         selection.Reset();
     }
 
-    private async Task<bool> Deny()
+    private async Task<bool> Deny(string[]? extraPaths = null)
     {
         try
         {
-            baseline = await guard.Send(new("Block"), CancellationToken.None);
+            baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths), CancellationToken.None);
             if (IdentityOk) return true;
         }
         catch { baseline = null; }
@@ -98,26 +161,80 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     }
 
     public static Dashboard Unknown(string reason) => new(GuardState.Unknown, reason, "", "", "", "",
-        DateTime.Now, false, false, false, ClaudePackage.Running());
+        DateTime.Now, false, false, false, ClaudePackage.Running())
+    {
+        ClaudeCodeRunning = ClaudePackage.CodeRunning()
+    };
 
     private Dashboard Status(GuardState state, string reason, ProxySnapshot? candidate = null)
     {
-        if (location is { IsCompletedSuccessfully: true }) lastExit = location.Result;
+        if (location is { IsCompletedSuccessfully: true } && location.Result.Ip.Length > 0) lastExit = location.Result;
         var display = lastExit;
+        string loc = tunnel?.Location is { Length: > 0 } resolved
+            ? resolved
+            : (display.Item2.Length == 2 ? LocationFormatter.CountryName(display.Item2) : "");
+        int allowedCode = baseline is { Ok: true } ? baseline.ClaudeCodeAllowed : discoveredCode.Count(b => b.SignatureValid);
+        int invalidCode = baseline is { Ok: true } ? baseline.ClaudeCodeInvalid : discoveredCode.Count(b => !b.SignatureValid);
         return new(state, reason, candidate?.Mode ?? "", candidate?.Node ?? "", display.Item1, display.Item2,
             DateTime.Now, state != GuardState.Unknown, Live, baseline?.Approved == true && state != GuardState.Unknown,
-            ClaudePackage.Running())
+            environment.ClaudeRunning())
         {
             Connection = connection,
+            Location = Live ? loc : "",
+            TunnelPort = Live ? port : 0,
+            ClaudeCodeRunning = environment.ClaudeCodeRunning(lastExtraPaths),
+            ClaudeCodeAllowed = allowedCode,
+            ClaudeCodeInvalid = invalidCode,
             NodeKey = candidate is null ? "" : EnvironmentStamp.Node(candidate),
             RouteKey = candidate?.Revision ?? ""
         };
     }
 
-    private void VerifyConnections(bool closing)
+    private void RefreshCodeCache(Settings settings, string[] extraPaths)
     {
+        if (codeScanTask is { IsCompleted: true } finished)
+        {
+            if (finished.IsCompletedSuccessfully && codeScanTaskKey == settings.ClaudeCodePaths)
+            {
+                discoveredCode = finished.Result;
+                codeScanKey = codeScanTaskKey;
+                nextCodeScan = Environment.TickCount64 + 30000;
+            }
+            codeScanTask = null;
+        }
+        bool due = codeScanKey != settings.ClaudeCodePaths || Environment.TickCount64 >= nextCodeScan;
+        if (!due) return;
+        if (!enabled)
+        {
+            discoveredCode = environment.DiscoverClaudeCode(extraPaths);
+            codeScanKey = settings.ClaudeCodePaths;
+            nextCodeScan = Environment.TickCount64 + 30000;
+        }
+        else if (codeScanTask is null)
+        {
+            codeScanTaskKey = settings.ClaudeCodePaths;
+            var captured = extraPaths;
+            codeScanTask = Task.Run(() => environment.DiscoverClaudeCode(captured));
+        }
+    }
+
+    private void SyncCodeCounts(Reply reply)
+    {
+        if (baseline is not null)
+            baseline = baseline with { ClaudeCodeAllowed = reply.ClaudeCodeAllowed, ClaudeCodeInvalid = reply.ClaudeCodeInvalid };
+    }
+
+    private void VerifyConnections(bool closing, Settings settings)
+    {
+        IEnumerable<string> allowedCode = settings.ProtectClaudeCode
+            ? discoveredCode.Where(b => b.SignatureValid).Select(b => b.Path)
+            : [];
+        IEnumerable<string> blockedCode = settings.ProtectClaudeCode
+            ? discoveredCode.Where(b => !b.SignatureValid).Select(b => b.Path)
+            : discoveredCode.Select(b => b.Path);
         var observed = environment.Sample(baseline!.ClaudePath, closing ? previousPid : tunnel!.Pid,
-            port, closing ? null : upstream, closing ? 0 : upstreamPort);
+            port, closing ? null : upstream, closing ? 0 : upstreamPort, allowedCode, blockedCode,
+            closing ? "direct" : upstreamMode, closing ? null : workerLocalIps);
         connection = observed.Summary;
         if (!observed.Available) throw new AdapterError("当前无法核实进程连接，暂停放行。");
         if (observed.Unsafe)
@@ -132,42 +249,77 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
             confirmed ? reason : "无法确认阻断。请检查保护服务、安装位置和 Claude 版本。");
     }
 
+    internal async Task<ExitReleaseResult> ReleaseAsync(CancellationToken token)
+    {
+        Close();
+        if (!guard.Connected && !environment.ServiceRunning())
+        {
+            guard.Dispose();
+            baseline = null;
+            return new(true, true, "未检测到运行中的保护服务。");
+        }
+        try
+        {
+            var reply = await guard.Send(new("Release"), token);
+            guard.Dispose();
+            baseline = null;
+            return reply.Ok
+                ? new(true, false, "已自动解除本机持久阻断规则。")
+                : new(false, false, "未能自动解除系统阻断规则。");
+        }
+        catch
+        {
+            guard.Dispose();
+            baseline = null;
+            return new(false, false, "未能自动解除系统阻断规则。");
+        }
+    }
+
     public async Task<Dashboard> Step(Settings settings, bool manual, bool configured, bool selfTest,
         Action<Dashboard> update, CancellationToken token)
     {
         try
         {
+            var extraPaths = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
+            lastExtraPaths = extraPaths;
+            if (!enabled && settings.FixedPort is >= 30000 and <= 46000 && port != settings.FixedPort)
+                port = settings.FixedPort;
             if (manual) return await Halt("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", true);
-            if (!enabled && !guard.Connected) await Deny();
+            if (!settings.QueryIp) ClearExit();
+            if (!enabled && !guard.Connected) await Deny(extraPaths);
             if (guard.Connected && !IdentityOk)
             {
-                await Deny();
+                await Deny(extraPaths);
                 return Unknown("Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。");
             }
             if (!configured && !selfTest)
                 return guard.Connected ? await Halt("请在代理管理中选择本机运行配置并保存。")
                     : Unknown("尚未连接保护服务。请先配置代理，安装前可点击「立即自检」。");
+            if (settings.FixedPort != 0 && settings.FixedPort is < 30000 or > 46000)
+                throw new AdapterError("固定专用代理端口必须在 30000 到 46000 之间。");
             var snap = await environment.Read(settings, token);
             var bind = environment.Verify(settings, snap);
             token.ThrowIfCancellationRequested();
             if (!guard.Connected || !IdentityOk)
             {
-                if (enabled || guard.Connected) await Deny();
+                if (enabled || guard.Connected) await Deny(extraPaths);
                 return Status(GuardState.Unknown, "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。", snap);
             }
             if (baseline!.Code == "Unverified")
             {
-                await Deny();
+                await Deny(extraPaths);
                 return Status(guard.Connected && IdentityOk ? GuardState.Blocked : GuardState.Unknown,
                     "当前 Claude 版本尚未通过抓包验证。请参考安装包中的验证指南。", snap);
             }
             var rev = snap.Revision + "|" + bind;
             if (!selection.Observe(rev))
             {
-                if (!await Deny()) return Unknown("无法确认旧连接已阻断。");
+                if (!await Deny(extraPaths)) return Unknown("无法确认旧连接已阻断。");
                 selection.Observe(rev);
                 return Status(GuardState.Switching, "正在确认代理状态和节点选择。", snap);
             }
+
+            RefreshCodeCache(settings, extraPaths);
 
             if (!enabled)
             {
@@ -176,30 +328,99 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(8000);
                 var ct = timeout.Token;
-                VerifyConnections(true);
+                VerifyConnections(true, settings);
                 update(Status(GuardState.Switching, "正在验证专用通道。", snap));
-                upstream = await Tunnel.Resolve(snap, ct);
-                environment.Route(upstream, bind);
-                upstreamPort = snap.Outbound["server_port"]!.GetValue<int>();
-                await guard.Send(new("Prepare", port, upstream.ToString(), upstreamPort), ct);
+                upstreamMode = snap.UpstreamMode;
+                upstreamProtocol = snap.UpstreamProtocol;
+                interfaceLuid = 0;
+                adapterName = "";
+                workerLocalIps = [];
+                string prepareHost = "";
+                switch (upstreamMode)
+                {
+                    case "direct":
+                        upstream = await Tunnel.ResolveUpstream(snap, ct)
+                            ?? throw new AdapterError("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。");
+                        environment.Route(upstream, bind);
+                        upstreamPort = snap.Outbound["server_port"]!.GetValue<int>();
+                        prepareHost = upstream.ToString();
+                        break;
+                    case "loopback":
+                        upstream = IPAddress.Loopback;
+                        upstreamPort = snap.Port;
+                        if (upstreamPort is < 1 or > 65535)
+                            throw new AdapterError("本机上游代理端口无效。");
+                        prepareHost = "127.0.0.1";
+                        break;
+                    case "interface":
+                        upstream = null;
+                        upstreamPort = 0;
+                        interfaceLuid = snap.InterfaceLuid;
+                        adapterName = snap.AdapterName;
+                        workerLocalIps = snap.WorkerLocalIps
+                            .Select(s => IPAddress.TryParse(s, out var ip) ? ip : null)
+                            .OfType<IPAddress>()
+                            .ToArray();
+                        if (interfaceLuid == 0 || workerLocalIps.Length == 0)
+                            throw new AdapterError("所选 VPN 虚拟网卡缺少有效的接口标识或 IP 地址。");
+                        break;
+                    default:
+                        throw new AdapterError("不支持的上游代理模式。");
+                }
+                if (settings.FixedPort is >= 30000 and <= 46000)
+                {
+                    if (upstreamMode == "loopback" && settings.FixedPort == upstreamPort)
+                        throw new AdapterError("固定专用代理端口不能与上级本地代理端口相同。");
+                    port = settings.FixedPort;
+                    if (!CanBind(port))
+                        throw new AdapterError($"固定专用代理端口 {port} 已被占用或被系统保留，请更换端口。");
+                }
+                else
+                {
+                    if (upstreamMode == "loopback" && port == upstreamPort)
+                    {
+                        port = PickPort(upstreamPort);
+                        if (port == upstreamPort)
+                            throw new AdapterError("无法分配与上级代理不同的专用端口，请手动指定固定端口。");
+                    }
+                    else if (!environment.ClaudeRunning() && !environment.ClaudeCodeRunning(extraPaths) &&
+                        (repickPort || !CanBind(port)))
+                    {
+                        port = upstreamMode == "loopback"
+                            ? PickPort(port, c => c != upstreamPort && CanBind(c))
+                            : PickPort(port);
+                    }
+                }
+                repickPort = true;
+                SyncCodeCounts(await guard.Send(new("Prepare", port, prepareHost, upstreamPort,
+                    ProtectClaudeCode: settings.ProtectClaudeCode, ExtraClaudeCodePaths: extraPaths,
+                    UpstreamMode: upstreamMode, UpstreamProtocol: upstreamProtocol, InterfaceLuid: interfaceLuid), ct));
                 tunnel = environment.CreateTunnel(port);
                 await tunnel.Start(Tunnel.Configuration(snap, upstream, port, bind), ct);
+                repickPort = false;
                 if (!await tunnel.Probe(ct)) throw new AdapterError("专用通道未通过 HTTPS 连通性检测。");
                 var latest = await environment.Read(settings, ct);
                 if (latest.Revision != snap.Revision || environment.Verify(settings, latest) != bind || !IdentityOk)
                     throw new AdapterError("检测期间节点或应用发生变化，正在重新确认。");
-                environment.Route(upstream, bind);
-                VerifyConnections(false);
-                await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct);
+                if (upstreamMode == "direct") environment.Route(upstream!, bind);
+                VerifyConnections(false, settings);
+                SyncCodeCounts(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
                 enabled = true;
                 nextProbe = Environment.TickCount64 + 30000;
                 if (settings.QueryIp) location = tunnel.Lookup();
             }
             else
             {
-                if (!Live || upstream is null) throw new AdapterError("专用代理已退出或端口归属异常。");
-                environment.Route(upstream, bind);
-                VerifyConnections(false);
+                bool upstreamValid = upstreamMode switch
+                {
+                    "direct" => upstream is not null,
+                    "loopback" => upstreamPort is >= 1 and <= 65535 && upstreamPort != port,
+                    "interface" => interfaceLuid != 0 && workerLocalIps.Length > 0,
+                    _ => false
+                };
+                if (!Live || !upstreamValid) throw new AdapterError("专用代理已退出或端口归属异常。");
+                if (upstreamMode == "direct") environment.Route(upstream!, bind);
+                VerifyConnections(false, settings);
                 if (probe?.IsCompleted == true)
                 {
                     if (!await probe) throw new AdapterError("专用通道连通性检测失败。");
@@ -211,7 +432,11 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
                     nextProbe = Environment.TickCount64 + 30000;
                     if (settings.QueryIp && location?.IsCompleted != false) location = tunnel.Lookup();
                 }
-                await guard.Send(new("Renew"), token);
+                else if (settings.QueryIp && location is null)
+                {
+                    location = tunnel!.Lookup();
+                }
+                SyncCodeCounts(await guard.Send(new("Renew"), token));
             }
 
             return baseline.Approved
@@ -237,9 +462,38 @@ internal sealed class Session(IGuardChannel guard, SessionEnvironment environmen
     public string Launch()
     {
         if (!Live || !IdentityOk) return "当前通道或应用版本未通过验证。";
-        if (ClaudePackage.Running()) return "Claude 已运行。请先完全退出，再从受保护入口启动。";
+        if (environment.ClaudeRunning()) return "Claude 已运行。请先完全退出，再从受保护入口启动。";
         ClaudePackage.Launch(port);
         return "已向 Windows 发送启动请求。";
+    }
+
+    public string LaunchCodeTerminal(Settings settings)
+    {
+        if (!Live || !IdentityOk) return "当前通道或应用版本未通过验证。";
+        if (!settings.ProtectClaudeCode) return "尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。";
+        var extra = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
+        var primary = ClaudeCode.SelectPrimary(environment.DiscoverClaudeCode(extra));
+        if (primary is null) return "未找到通过 Anthropic 官方签名的 claude.exe。请检查安装或自定义路径。";
+        string proxy = $"http://127.0.0.1:{port}";
+        var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+        {
+            UseShellExecute = false,
+            CreateNoWindow = false,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        };
+        foreach (var arg in new[] { "-NoLogo", "-NoExit", "-Command", "& $env:CCRP_CLAUDE_EXE" })
+            info.ArgumentList.Add(arg);
+        info.Environment["HTTP_PROXY"] = proxy;
+        info.Environment["HTTPS_PROXY"] = proxy;
+        info.Environment["http_proxy"] = proxy;
+        info.Environment["https_proxy"] = proxy;
+        info.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
+        info.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
+        info.Environment.Remove("ALL_PROXY");
+        info.Environment.Remove("all_proxy");
+        info.Environment["CCRP_CLAUDE_EXE"] = primary.Path;
+        using var process = Process.Start(info) ?? throw new InvalidOperationException();
+        return "已在新终端窗口中通过专用通道启动 Claude Code。";
     }
 
     public void Dispose()

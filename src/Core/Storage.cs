@@ -21,7 +21,7 @@ internal sealed class Storage
         if (readOnly)
         {
             int days = Load().Settings.RetentionDays;
-            retention = days is 1 or 7 or 30 ? days : 7;
+            retention = days is 0 or 1 or 7 or 30 ? days : 7;
             return;
         }
         Directory.CreateDirectory(folder);
@@ -50,8 +50,18 @@ internal sealed class Storage
         try
         {
             var saved = JsonSerializer.Deserialize<Options>(File.ReadAllBytes(FilePath));
-            if (saved?.Settings is { ConfigPath: not null, Client: "v2rayN" or "Mihomo", Controller: not null, Group: not null })
-                return saved;
+            if (saved?.Settings is { ConfigPath: not null, Client: "v2rayN" or "Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface",
+                Controller: not null, Group: not null } s)
+            {
+                var normalized = s with
+                {
+                    ProxyEndpoint = s.ProxyEndpoint ?? "",
+                    ProxyProtocol = s.ProxyProtocol == "socks" ? "socks" : "http",
+                    VpnAdapter = s.VpnAdapter ?? "",
+                    ClaudeCodePaths = s.ClaudeCodePaths ?? ""
+                };
+                return saved with { Settings = normalized };
+            }
         }
         catch { }
         return new(new(), true);
@@ -69,10 +79,11 @@ internal sealed class Storage
         if (settings.RetentionDays != retention) SetRetention(settings.RetentionDays);
     }
 
-    private long Cutoff => DateTime.UtcNow.AddDays(-retention).Ticks;
+    private long Cutoff => retention == 0 ? 0 : DateTime.UtcNow.AddDays(-retention).Ticks;
     private void SetRetention(int days)
     {
-        retention = days is 1 or 7 or 30 ? days : 7;
+        retention = days is 0 or 1 or 7 or 30 ? days : 7;
+        if (retention == 0) return;
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = "DELETE FROM history WHERE ticks < $time; DELETE FROM baseline WHERE ticks < $time";

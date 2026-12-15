@@ -13,6 +13,8 @@ internal sealed record EnvironmentStamp(string Version, string Server, string Ad
     public static string Node(ProxySnapshot snapshot)
     {
         var outbound = snapshot.Outbound;
+        if (snapshot.UpstreamMode == "interface")
+            return Digest($"interface|{outbound["bind_interface"]}|{snapshot.InterfaceLuid}|{snapshot.AdapterName}");
         return Digest($"{outbound["type"]}|{outbound["server"]}|{outbound["server_port"]}|{snapshot.SelectionName}");
     }
 
@@ -50,7 +52,7 @@ internal sealed class ExitTracker
             address = country = alert = "";
             if (changed) log("节点切换", "已切换代理节点，重新核对出口。");
         }
-        if (!IPAddress.TryParse(value.Ip, out var current) || !GuardProtocol.PublicIp(current)) return value;
+        if (!IPAddress.TryParse(value.Ip, out var current) || !GuardProtocol.PublicIp(current)) return value with { Alert = alert };
         if (address == value.Ip && country == value.Country) return value with { Alert = alert };
         alert = address.Length == 0 ? "" : "同一节点的出口 IP 或地区发生变化，请核对出口记录。";
         address = value.Ip;

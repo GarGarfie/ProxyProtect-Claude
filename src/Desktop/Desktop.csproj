@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Core\Core.csproj" />
     <Resource Include="Artwork\*.png" />
+    <Resource Include="RouteProtect.ico" />
     <Content Include="BrowserCheck.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -66,10 +66,15 @@ internal static class IsolationCheck
         public bool Direct, Offline, Stale;
         public TestChannel? Channel;
         public override string CurrentPackage() => "loopback";
+        public override bool ClaudeRunning() => false;
+        public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => false;
+        public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => [];
         public override ITunnel CreateTunnel(int port) => Channel = new();
         public override void Route(IPAddress address, string bind) { }
         public override string Verify(Settings settings, ProxySnapshot snapshot) => "";
-        public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort)
+        public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
+            IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+            string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
             => new(true, Stale, "模拟", "未观测");
         public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token)
         {

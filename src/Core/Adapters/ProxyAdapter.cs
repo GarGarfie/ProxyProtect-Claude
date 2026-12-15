@@ -3,9 +3,11 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 
 namespace RouteProtect.Core;
 
@@ -14,23 +16,178 @@ public static class ProxyAdapter
 {
     static readonly byte[] RevisionKey = RandomNumberGenerator.GetBytes(32);
     static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    static readonly object CacheSync = new();
+    static CachedConfig? cachedConfig;
     static volatile string? portableConfig;
     const string ConfigError = "配置或控制接口数据无效。请检查客户端及运行配置。";
+
+    internal sealed class CachedConfig(string path, bool mihomo, DateTime timestamp, long length, string digest, JsonObject root)
+    {
+        public readonly object Sync = new();
+        public string Path { get; } = path;
+        public bool Mihomo { get; } = mihomo;
+        public DateTime Timestamp { get; } = timestamp;
+        public long Length { get; } = length;
+        public string Digest { get; } = digest;
+        public JsonObject Root { get; } = root;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(SafeProcessHandle process,
+        out long creationTime, out long exitTime, out long kernelTime, out long userTime);
+
+    internal static DateTime? ProcessStartTimeUtc(int pid)
+    {
+        if (pid <= 4) return null;
+        using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (handle.IsInvalid || !GetProcessTimes(handle, out long created, out _, out _, out _) || created <= 0)
+            return null;
+        return DateTime.FromFileTimeUtc(created);
+    }
+
+    static string ConfigDigest(ReadOnlySpan<byte> utf8) =>
+        Convert.ToHexString(HMACSHA256.HashData(RevisionKey, utf8));
+
+    static void InvalidateCache(CachedConfig expected)
+    {
+        lock (CacheSync)
+            if (ReferenceEquals(cachedConfig, expected)) cachedConfig = null;
+    }
+
+    static void InvalidateCache(string path)
+    {
+        lock (CacheSync)
+            if (cachedConfig is { } hit && hit.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+                cachedConfig = null;
+    }
+
+    internal static async Task<CachedConfig> LoadConfigAsync(string path, bool mihomo, CancellationToken token)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists)
+        {
+            InvalidateCache(path);
+            throw new FileNotFoundException();
+        }
+        if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            InvalidateCache(path);
+            throw new AdapterError("不支持链接文件。请直接选择本机运行配置。");
+        }
+        var timestamp = file.LastWriteTimeUtc;
+        var length = file.Length;
+        if (length is <= 0 or > ConfigReader.MaxBytes)
+        {
+            InvalidateCache(path);
+            throw new AdapterError("配置为空或大于 4 MB。");
+        }
+        lock (CacheSync)
+        {
+            if (cachedConfig is { } hit &&
+                hit.Mihomo == mihomo &&
+                hit.Timestamp == timestamp &&
+                hit.Length == length &&
+                hit.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+                return hit;
+            if (cachedConfig is { } stale && stale.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+                cachedConfig = null;
+        }
+        byte[] bytes;
+        await using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 4096, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        {
+            if (input.Length is <= 0 or > ConfigReader.MaxBytes)
+                throw new AdapterError("配置为空或大于 4 MB。");
+            if (input.Length != length)
+                throw new AdapterError("代理配置或监听进程发生变化，等待重新验证。");
+            bytes = new byte[(int)input.Length];
+            await input.ReadExactlyAsync(bytes, token);
+        }
+        string digest;
+        JsonObject root;
+        try
+        {
+            var span = bytes.AsSpan();
+            while (span.StartsWith("\uFEFF"u8)) span = span[3..];
+            string text = StrictUtf8.GetString(span);
+            digest = ConfigDigest(span);
+            root = ParseConfig(text, mihomo);
+        }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+        file.Refresh();
+        if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            file.LastWriteTimeUtc != timestamp || file.Length != length)
+        {
+            InvalidateCache(path);
+            throw new AdapterError("代理配置或监听进程发生变化，等待重新验证。");
+        }
+        var entry = new CachedConfig(path, mihomo, timestamp, length, digest, root);
+        lock (CacheSync) cachedConfig = entry;
+        return entry;
+    }
 
     public static string FindConfig(string client)
     {
         try
         {
+            if (client == "LocalProxy")
+                return NetworkChecks.DetectLocalProxy()?.Endpoint ?? "";
+            if (client == "VpnInterface")
+            {
+                var adapters = NetworkChecks.ListVirtualAdapters();
+                return (adapters.FirstOrDefault(a => a.IsDefaultRoute) ?? adapters.FirstOrDefault())?.Name ?? "";
+            }
+            var dir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (client == "Mihomo")
             {
-                var dir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 return new[]
                 {
                     Path.Combine(dir, "io.github.clash-verge-rev.clash-verge-rev", "clash-verge.yaml"),
                     Path.Combine(dir, "io.github.clash-verge-rev.clash-verge-rev", "clash-verge.yml"),
-                    Path.Combine(home, ".config", "mihomo", "config.yaml")
+                    Path.Combine(dir, "clash-verge", "clash-verge.yaml"),
+                    Path.Combine(dir, "clash-verge", "clash-verge.yml"),
+                    Path.Combine(dir, "mihomo-party", "work", "config.yaml"),
+                    Path.Combine(dir, "clash-party", "work", "config.yaml"),
+                    Path.Combine(dir, "io.github.libnyanpasu.clash-nyanpasu", "clash-config.yaml"),
+                    Path.Combine(dir, "clash-nyanpasu", "clash-config.yaml"),
+                    Path.Combine(dir, "com.follow.clash", "config.yaml"),
+                    Path.Combine(dir, "sparkle", "work", "config.yaml"),
+                    Path.Combine(home, ".config", "mihomo", "config.yaml"),
+                    Path.Combine(home, ".config", "mihomo", "config.yml")
                 }.FirstOrDefault(File.Exists) ?? "";
+            }
+            if (client == "SingBox")
+            {
+                var fixedCandidate = new[]
+                {
+                    Path.Combine(dir, "Hiddify", "config.json"),
+                    Path.Combine(home, ".config", "sing-box", "config.json")
+                }.FirstOrDefault(File.Exists);
+                if (fixedCandidate != null) return fixedCandidate;
+
+                foreach (string procName in new[] { "sing-box", "singbox", "nekobox_core", "nekoray_core", "HiddifyCli", "karing" })
+                {
+                    foreach (var process in Process.GetProcessesByName(procName))
+                    {
+                        using (process)
+                        {
+                            var exe = LocalPorts.ProcessImagePath(process.Id);
+                            if (string.IsNullOrEmpty(exe) || !LocalPath(exe)) continue;
+                            var exeDir = Path.GetDirectoryName(exe);
+                            if (string.IsNullOrEmpty(exeDir)) continue;
+                            foreach (var rel in new[] { "config.json", Path.Combine("config", "sing-box.json") })
+                            {
+                                var cfg = Path.Combine(exeDir, rel);
+                                if (File.Exists(cfg) && LocalPath(cfg)) return cfg;
+                            }
+                        }
+                    }
+                }
+                return "";
             }
             if (client != "v2rayN") return "";
             var cached = portableConfig;
@@ -48,7 +205,7 @@ public static class ProxyAdapter
             {
                 using (process)
                 {
-                    try { AddConfig(process.MainModule?.FileName); }
+                    try { AddConfig(LocalPorts.ProcessImagePath(process.Id) ?? process.MainModule?.FileName); }
                     catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
                 }
             }
@@ -73,48 +230,130 @@ public static class ProxyAdapter
     {
         try
         {
+            if (settings.Client == "LocalProxy")
+            {
+                var (proto, port, localOwner, proc) = NetworkChecks.ResolveLocalProxy(settings);
+                string mode = string.IsNullOrWhiteSpace(settings.ProxyEndpoint) ? "系统代理" : "指定端口";
+                var outbound = proto == "socks"
+                    ? new JsonObject
+                    {
+                        ["type"] = "socks", ["tag"] = "proxy",
+                        ["server"] = "127.0.0.1", ["server_port"] = port,
+                        ["version"] = "5", ["network"] = "tcp"
+                    }
+                    : new JsonObject
+                    {
+                        ["type"] = "http", ["tag"] = "proxy",
+                        ["server"] = "127.0.0.1", ["server_port"] = port
+                    };
+                string revision = Convert.ToHexString(HMACSHA256.HashData(RevisionKey,
+                    Encoding.UTF8.GetBytes($"loopback|{localOwner}|{proto}|{port}|{mode}")));
+                return new ProxySnapshot
+                {
+                    Mode = mode,
+                    Node = $"{(proto == "socks" ? "SOCKS5" : "HTTP")} · 127.0.0.1:{port}" +
+                           (string.IsNullOrEmpty(proc) ? "" : $" ({proc})"),
+                    Port = port,
+                    ApiPort = 0,
+                    Outbound = outbound,
+                    Revision = revision,
+                    UpstreamMode = "loopback",
+                    UpstreamProtocol = "tcp",
+                    UpstreamOwnerPid = localOwner
+                };
+            }
+
+            if (settings.Client == "VpnInterface")
+            {
+                var nic = NetworkChecks.ResolveVirtualAdapter(settings.VpnAdapter);
+                var outbound = new JsonObject
+                {
+                    ["type"] = "direct",
+                    ["tag"] = "proxy",
+                    ["bind_interface"] = nic.Name
+                };
+                string revision = Convert.ToHexString(HMACSHA256.HashData(RevisionKey,
+                    Encoding.UTF8.GetBytes($"interface|{nic.Luid}|{nic.Name}|{string.Join(',', nic.Addresses)}")));
+                return new ProxySnapshot
+                {
+                    Mode = "VPN 网卡",
+                    Node = $"VPN 网卡 · {nic.Name}",
+                    Port = 0,
+                    ApiPort = 0,
+                    Outbound = outbound,
+                    Revision = revision,
+                    UpstreamMode = "interface",
+                    UpstreamProtocol = "tcp",
+                    InterfaceLuid = nic.Luid,
+                    AdapterName = nic.Name,
+                    WorkerLocalIps = nic.Addresses
+                };
+            }
+
             bool mihomo = IsMihomo(settings);
             var path = settings.ConfigPath;
             if (string.IsNullOrWhiteSpace(path)) path = FindConfig(settings.Client);
             if (!LocalPath(path))
                 throw new AdapterError("请选择本机的代理运行配置文件。");
-            var file = new FileInfo(path);
-            if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new AdapterError("不支持链接文件。请直接选择本机运行配置。");
-            var timestamp = file.LastWriteTimeUtc;
-            byte[] bytes;
-            await using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-                bufferSize: 4096, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            var config = await LoadConfigAsync(path, mihomo, token);
+
+            bool isXray;
+            lock (config.Sync) isXray = settings.Client == "v2rayN" && IsXrayConfig(config.Root);
+            if (isXray)
             {
-                if (input.Length is <= 0 or > ConfigReader.MaxBytes)
-                    throw new AdapterError("配置为空或大于 4 MB。");
-                bytes = new byte[(int)input.Length];
-                await input.ReadExactlyAsync(bytes, token);
+                int xrayPort;
+                lock (config.Sync) xrayPort = XrayEntryPort(config.Root);
+                int xrayOwner = LocalPorts.Owner(xrayPort);
+                string? procName = xrayOwner > 0 ? LocalPorts.OwnerProcessName(xrayPort)?.ToLowerInvariant() : null;
+                if (xrayOwner <= 0 || procName is not ("xray" or "v2ray" or "wv2ray"))
+                    throw new AdapterError("未检测到运行中的 Xray/v2ray 内核，请确认 v2rayN 已启动。");
+                var started = ProcessStartTimeUtc(xrayOwner)
+                    ?? throw new AdapterError("无法验证 Xray 内核启动时间。");
+                if (started < config.Timestamp)
+                    throw new AdapterError("配置已更改但内核未重新启动，请在 v2rayN 中重新加载当前节点。");
+                ProxySnapshot xrayResult;
+                lock (config.Sync) xrayResult = ResolveXray(config.Digest, config.Root, xrayPort, xrayOwner);
+                var currentXray = new FileInfo(path);
+                if (!currentXray.Exists || (currentXray.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    currentXray.LastWriteTimeUtc != config.Timestamp || currentXray.Length != config.Length)
+                {
+                    InvalidateCache(config);
+                    throw new AdapterError("代理配置或监听进程发生变化，等待重新验证。");
+                }
+                if (LocalPorts.Owner(xrayResult.Port) != xrayOwner)
+                    throw new AdapterError("代理配置或监听进程发生变化，等待重新验证。");
+                return xrayResult;
             }
-            string text;
-            try { text = StrictUtf8.GetString(bytes).TrimStart('\uFEFF'); }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
-            var root = ParseConfig(text, mihomo);
-            var (apiPort, secret) = Controller(root, settings);
+
+            int apiPort;
+            string secret;
+            lock (config.Sync) (apiPort, secret) = Controller(config.Root, settings);
             int owner = LocalPorts.Owner(apiPort);
             if (owner == 0 || !LocalPorts.IsCore(apiPort, settings.Client))
                 throw new AdapterError("控制接口未启动或不属于所选代理内核。");
-            if (!mihomo)
+            if (settings.Client == "v2rayN")
             {
                 // v2rayN writes its generated JSON before launching sing-box. An unconsumed
                 // edit could otherwise select a new, unverified server under the same tag.
-                using var core = Process.GetProcessById(owner);
-                if (core.StartTime.ToUniversalTime() < timestamp)
+                var started = ProcessStartTimeUtc(owner)
+                    ?? throw new AdapterError("控制接口未启动或不属于所选代理内核。");
+                if (started < config.Timestamp)
                     throw new AdapterError("配置已更改但内核未重新启动，请在 v2rayN 中重新加载当前节点。");
             }
 
             using var http = LocalClient(apiPort, owner, secret);
             var live = await http.GetStringAsync("/configs", token);
             var proxies = await http.GetStringAsync("/proxies", token);
-            var result = Resolve(settings, text, root, live, proxies, apiPort, owner);
-            file.Refresh();
-            if (!file.Exists || file.LastWriteTimeUtc != timestamp ||
-                LocalPorts.Owner(result.Port) != owner || LocalPorts.Owner(apiPort) != owner)
+            ProxySnapshot result;
+            lock (config.Sync) result = Resolve(settings, config.Digest, config.Root, live, proxies, apiPort, owner);
+            var current = new FileInfo(path);
+            if (!current.Exists || (current.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                current.LastWriteTimeUtc != config.Timestamp || current.Length != config.Length)
+            {
+                InvalidateCache(config);
+                throw new AdapterError("代理配置或监听进程发生变化，等待重新验证。");
+            }
+            if (LocalPorts.Owner(result.Port) != owner || LocalPorts.Owner(apiPort) != owner)
                 throw new AdapterError("代理配置或监听进程发生变化，等待重新验证。");
             return result;
         }
@@ -166,9 +405,76 @@ public static class ProxyAdapter
     static bool IsMihomo(Settings settings) => settings.Client switch
     {
         "Mihomo" => true,
-        "v2rayN" => false,
+        "v2rayN" or "SingBox" => false,
         _ => throw new AdapterError("未识别代理客户端。")
     };
+
+    static bool IsXrayConfig(JsonObject root) =>
+        root["experimental"]?["clash_api"] is not JsonObject &&
+        root["outbounds"] is JsonArray outs &&
+        outs.OfType<JsonObject>().Any(o => o.Text("protocol") != "");
+
+    static int XrayEntryPort(JsonObject root)
+    {
+        var inbounds = root["inbounds"] is JsonArray list ? list.OfType<JsonObject>().ToArray() : [];
+        static bool IsLocalListen(JsonObject i) =>
+            i.Text("listen") is "" or "127.0.0.1" or "0.0.0.0" or "::1" or "::" ||
+            i.Text("listen").Equals("localhost", StringComparison.OrdinalIgnoreCase);
+        var proxy = inbounds.FirstOrDefault(i => i.Text("protocol").ToLowerInvariant() is "http" or "mixed" && IsLocalListen(i))
+            ?? inbounds.FirstOrDefault(i => i.Text("protocol").ToLowerInvariant() == "socks" && IsLocalListen(i));
+        if (proxy == null || proxy["port"] == null || proxy.Port("port") == 0)
+            throw new AdapterError("未找到 Xray 本机 HTTP 或 SOCKS 代理端口。");
+        return proxy.Port("port");
+    }
+
+    internal static ProxySnapshot FromXrayDocument(Settings settings, string text)
+    {
+        try
+        {
+            var root = ConfigReader.Json(text);
+            if (!IsXrayConfig(root))
+                throw new AdapterError("配置文件不是有效的 Xray 运行配置。");
+            var utf8 = Encoding.UTF8.GetBytes(text);
+            string digest;
+            try { digest = ConfigDigest(utf8); }
+            finally { CryptographicOperations.ZeroMemory(utf8); }
+            return ResolveXray(digest, root, XrayEntryPort(root), 0);
+        }
+        catch (AdapterError) { throw; }
+        catch (Exception) { throw new AdapterError(ConfigError); }
+    }
+
+    static ProxySnapshot ResolveXray(string configDigest, JsonObject root, int port, int owner)
+    {
+        var outbounds = root["outbounds"] as JsonArray
+            ?? throw new AdapterError("找不到 Xray 出站节点配置。");
+        var supported = outbounds.OfType<JsonObject>()
+            .Where(o => o.Text("protocol").ToLowerInvariant() is "vless" or "vmess" or "trojan" or "shadowsocks")
+            .ToArray();
+        var match = supported.FirstOrDefault(o => o.Text("tag").Equals("proxy", StringComparison.OrdinalIgnoreCase))
+            ?? supported.FirstOrDefault()
+            ?? throw new AdapterError("未在 Xray 配置中找到受支持的代理出站节点。");
+        var outbound = OutboundFactory.CreateFromXray(match);
+        string protocol = outbound.Required("type");
+        string name = match.Text("tag");
+        if (name == "") name = "proxy";
+        string revision = Convert.ToHexString(HMACSHA256.HashData(RevisionKey,
+            Encoding.UTF8.GetBytes($"xray|{owner}|{port}|{name.Length}:{name}|{configDigest}")));
+        return new ProxySnapshot
+        {
+            Mode = "Xray",
+            Node = name.Equals("proxy", StringComparison.OrdinalIgnoreCase)
+                ? $"{protocol} · {outbound.Required("server")}" : name,
+            Port = port,
+            ApiPort = 0,
+            Outbound = outbound,
+            Revision = revision,
+            SelectionName = name,
+            UpstreamMode = "direct",
+            UpstreamProtocol = OutboundFactory.TransportProtocol(outbound),
+            UpstreamOwnerPid = owner
+        };
+    }
 
     static JsonObject ParseConfig(string text, bool mihomo) =>
         mihomo ? ConfigReader.Yaml(text) : ConfigReader.Json(text);
@@ -205,13 +511,17 @@ public static class ProxyAdapter
         try
         {
             var root = ParseConfig(text, IsMihomo(settings));
-            return Resolve(settings, text, root, live, proxies, Controller(root, settings).Port, 0);
+            var utf8 = Encoding.UTF8.GetBytes(text);
+            string digest;
+            try { digest = ConfigDigest(utf8); }
+            finally { CryptographicOperations.ZeroMemory(utf8); }
+            return Resolve(settings, digest, root, live, proxies, Controller(root, settings).Port, 0);
         }
         catch (AdapterError) { throw; }
         catch (Exception) { throw new AdapterError(ConfigError); }
     }
 
-    static ProxySnapshot Resolve(Settings settings, string text, JsonObject root, string live, string proxies,
+    static ProxySnapshot Resolve(Settings settings, string configDigest, JsonObject root, string live, string proxies,
         int apiPort, int owner)
     {
         var cfg = ConfigReader.Json(live);
@@ -244,15 +554,21 @@ public static class ProxyAdapter
             throw new AdapterError("无法唯一匹配当前节点。暂不支持仅由外部订阅提供的节点。");
         var outbound = OutboundFactory.Create(matches[0], mihomo);
         var protocol = outbound.Required("type");
-        var actual = active.Required("type").ToLowerInvariant();
-        if (actual != protocol && !(actual == "ss" && protocol == "shadowsocks"))
+        var actual = active.Required("type").ToLowerInvariant() switch
+        {
+            "ss" => "shadowsocks",
+            "hy2" => "hysteria2",
+            var other => other
+        };
+        if (actual != protocol)
             throw new AdapterError("运行中的节点类型与本机配置不匹配。");
         var revision = Convert.ToHexString(HMACSHA256.HashData(RevisionKey,
-            Encoding.UTF8.GetBytes($"{owner}|{mode}|{apiPort}|{port}|{name.Length}:{name}|{text}")));
+            Encoding.UTF8.GetBytes($"{owner}|{mode}|{apiPort}|{port}|{name.Length}:{name}|{configDigest}")));
         return new ProxySnapshot
         {
             Mode = mode, Node = !mihomo && name == "proxy" ? $"{protocol} · {outbound.Required("server")}" : name,
-            Port = port, ApiPort = apiPort, Outbound = outbound, Revision = revision, TunName = tunName, SelectionName = name
+            Port = port, ApiPort = apiPort, Outbound = outbound, Revision = revision, TunName = tunName, SelectionName = name,
+            UpstreamMode = "direct", UpstreamProtocol = OutboundFactory.TransportProtocol(outbound), UpstreamOwnerPid = owner
         };
     }
 
@@ -262,7 +578,7 @@ public static class ProxyAdapter
         if (string.IsNullOrWhiteSpace(start))
             throw new AdapterError("请指定要跟随的 Mihomo 策略组。");
         int port = cfg["mixed-port"] == null ? 0 : cfg.Port("mixed-port");
-        if (port == 0) port = cfg.Port("port");
+        if (port == 0) port = cfg["port"] == null ? 0 : cfg.Port("port");
         if (port == 0) throw new AdapterError("Mihomo 的 HTTP 和混合端口均未开启。");
         var tun = cfg["tun"] as JsonObject;
         if (settings.Tun && tun?.Flag("enable") != true)
@@ -272,18 +588,20 @@ public static class ProxyAdapter
 
     static (int, string, string) SingEntry(Settings settings, string mode, JsonObject root)
     {
-        var inbounds = root["inbounds"]?.AsArray().OfType<JsonObject>().ToArray() ?? [];
+        var inbounds = root["inbounds"] is JsonArray list ? list.OfType<JsonObject>().ToArray() : [];
         var proxy = inbounds.FirstOrDefault(i => i.Text("type") is "mixed" or "http" &&
-            i.Text("listen") is "127.0.0.1" or "0.0.0.0" or "localhost");
+            (i.Text("listen") is "127.0.0.1" or "0.0.0.0" or "::1" or "::" ||
+             i.Text("listen").Equals("localhost", StringComparison.OrdinalIgnoreCase)));
         if (proxy == null || proxy.Port("listen_port") == 0)
             throw new AdapterError("未找到 sing-box 本机 HTTP 或混合代理端口。");
         var tun = inbounds.FirstOrDefault(i => i.Text("type") == "tun");
         if (settings.Tun && tun == null) throw new AdapterError("配置中未开启 sing-box TUN。");
-        string start = root["route"]?["final"]?.GetValue<string>() ?? "";
+        string start = root["route"] is JsonObject route ? route.Text("final") : "";
         if (root["route"]?["rules"] is JsonArray rules)
         {
-            var rule = rules.OfType<JsonObject>().FirstOrDefault(
-                r => r.Text("clash_mode").Equals(mode, StringComparison.OrdinalIgnoreCase));
+            var rule = rules.OfType<JsonObject>().FirstOrDefault(r =>
+                r.Text("clash_mode").Equals(mode, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(r.Text("outbound")));
             if (rule != null) start = rule.Required("outbound");
         }
         if (string.IsNullOrWhiteSpace(start))
@@ -306,10 +624,12 @@ public static class ProxyAdapter
             {
                 case "selector": case "urltest": case "fallback":
                     name = entry.Required("now");
-                    if (entry["all"] is not JsonArray choices || !choices.Any(x => x?.GetValue<string>() == name))
+                    if (entry["all"] is not JsonArray choices ||
+                        !choices.Any(x => x is JsonValue v && v.TryGetValue<string>(out var s) && s == name))
                         throw new AdapterError("策略组当前选择与成员列表不一致。");
                     break;
                 case "shadowsocks": case "ss": case "vless": case "trojan":
+                case "vmess": case "hysteria2": case "hy2": case "tuic":
                     if (entry.Text("dialer-proxy") != "" || entry["alive"] != null && !entry.Flag("alive"))
                         throw new AdapterError("当前节点不可用或需要额外的上游代理。");
                     return name;

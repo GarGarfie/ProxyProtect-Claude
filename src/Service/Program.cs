@@ -6,6 +6,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using RouteProtect.Core;
 
@@ -14,13 +15,24 @@ namespace RouteProtect.Service;
 internal sealed class GuardService : ServiceBase
 {
     private readonly CancellationTokenSource stop = new();
+    private readonly object stateSync = new();
+    private readonly object codeCacheSync = new();
+    private readonly Dictionary<string, (long Ticks, long Length, bool Valid)> codeCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> appliedCodeDeny = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> appliedCodeAllow = new(StringComparer.OrdinalIgnoreCase);
     private Task? runner;
     private Task? packageMonitor;
     private WfpGuard? guard;
     private string app = "", owner = "";
+    private string? ownerProfile;
+    private string[] extraCodePaths = [];
+    private const string ParametersKey = @"SYSTEM\CurrentControlSet\Services\" + GuardProtocol.Service + @"\Parameters";
+    private const string RulesSuspendedValue = "RulesSuspended";
     private volatile bool approved, audit;
-    private volatile bool stale;
+    private volatile bool stale, suspended;
+    private volatile int claudeCodeAllowedCount, claudeCodeInvalidCount;
     private readonly HashSet<string> covered = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> initialVersions = new(StringComparer.OrdinalIgnoreCase);
     private static void Main(string[] args)
     {
         if (args is ["--uninstall-rules"]) { WfpGuard.Uninstall(); return; }
@@ -32,6 +44,26 @@ internal sealed class GuardService : ServiceBase
     {
         using var stream = File.OpenRead(file);
         return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
+    private static bool ReadSuspended()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(ParametersKey, writable: false);
+            return key?.GetValue(RulesSuspendedValue) is int v && v == 1;
+        }
+        catch { return false; } // Fail-closed: if unreadable, stay armed.
+    }
+
+    private static void WriteSuspended(bool value)
+    {
+        using var key = Registry.LocalMachine.CreateSubKey(ParametersKey, writable: true)
+            ?? throw new InvalidOperationException("Cannot open service parameters registry key.");
+        if (value)
+            key.SetValue(RulesSuspendedValue, 1, RegistryValueKind.DWord);
+        else
+            key.DeleteValue(RulesSuspendedValue, throwOnMissingValue: false);
     }
 
     protected override void OnStart(string[] args)
@@ -50,15 +82,49 @@ internal sealed class GuardService : ServiceBase
             app = Versions().FirstOrDefault() ?? throw new InvalidDataException("Claude is no longer installed.");
             stale = true;
         }
-        guard = new WfpGuard(app, GuardProtocol.Family, GuardProtocol.Worker);
-        guard.Install();
-        covered.Add(app);
-        foreach (var path in Versions()) Cover(path);
+        ownerProfile = ClaudeCode.ResolveUserProfile(owner);
+        var initialCode = ClaudeCode.Discover(ownerProfile);
+        List<string> denyCode = [], allowCode = [];
+        foreach (var item in initialCode)
+        {
+            denyCode.Add(item.Path);
+            if (item.SignatureValid) allowCode.Add(item.Path);
+            try
+            {
+                var fi = new FileInfo(item.Path);
+                if (fi.Exists) codeCache[item.Path] = (fi.LastWriteTimeUtc.Ticks, fi.Length, item.SignatureValid);
+            }
+            catch { }
+        }
+        appliedCodeDeny.UnionWith(denyCode);
+        appliedCodeAllow.UnionWith(allowCode);
+        claudeCodeAllowedCount = allowCode.Count;
+        claudeCodeInvalidCount = denyCode.Count - allowCode.Count;
+        guard = new WfpGuard(app, GuardProtocol.Family, GuardProtocol.Worker, denyCode, allowCode);
+        suspended = ReadSuspended();
+        initialVersions.Add(app);
+        if (suspended)
+        {
+            WfpGuard.Uninstall();
+            appliedCodeDeny.Clear();
+            appliedCodeAllow.Clear();
+            foreach (var path in Versions()) initialVersions.Add(path);
+        }
+        else
+        {
+            guard.Install();
+            covered.Add(app);
+            foreach (var path in Versions())
+            {
+                Cover(path);
+                initialVersions.Add(path);
+            }
+        }
         var hash = Hash(app);
         var mode = Read("release.mode");
         approved = !stale && mode == "verified:" + hash;
         audit = !stale && mode == "test:" + hash;
-        if (Hash(GuardProtocol.Worker) != GuardProtocol.WorkerHash || !guard.Check())
+        if (Hash(GuardProtocol.Worker) != GuardProtocol.WorkerHash || (!suspended && !guard.Check()))
             throw new InvalidDataException("Protection integrity check failed.");
         packageMonitor = Task.Run(MonitorPackages);
         runner = Task.Run(RunServer);
@@ -87,29 +153,136 @@ internal sealed class GuardService : ServiceBase
         covered.Add(path);
     }
 
+    private (List<string> Deny, List<string> Allow) ScanClaudeCode(string[]? extra = null)
+    {
+        string[] activeExtra;
+        lock (codeCacheSync)
+        {
+            if (extra is not null)
+                extraCodePaths = ClaudeCode.ParseExtraPaths(string.Join('\n', extra));
+            activeExtra = extraCodePaths;
+        }
+
+        var candidates = ClaudeCode.EnumerateCandidates(ownerProfile, activeExtra).Select(x => x.Path);
+        List<string> deny = [], allow = [];
+        foreach (var path in candidates)
+        {
+            FileInfo fi;
+            try
+            {
+                fi = new FileInfo(path);
+                if (!fi.Exists) continue;
+            }
+            catch { continue; }
+
+            long ticks = fi.LastWriteTimeUtc.Ticks;
+            long len = fi.Length;
+            bool valid = false;
+            bool hit = false;
+            lock (codeCacheSync)
+            {
+                if (codeCache.TryGetValue(path, out var cached) && cached.Ticks == ticks && cached.Length == len)
+                {
+                    valid = cached.Valid;
+                    hit = true;
+                }
+            }
+            if (!hit)
+            {
+                valid = ClaudeCode.VerifyAnthropicSignature(path).Valid;
+                try
+                {
+                    var after = new FileInfo(path);
+                    if (!after.Exists || after.LastWriteTimeUtc.Ticks != ticks || after.Length != len)
+                        valid = false;
+                    else
+                        lock (codeCacheSync) codeCache[path] = (ticks, len, valid);
+                }
+                catch { valid = false; }
+            }
+            deny.Add(path);
+            if (valid) allow.Add(path);
+        }
+        return (deny, allow);
+    }
+
+    private void ApplyClaudeCodeLocked(List<string> deny, List<string> allow)
+    {
+        if (suspended) return;
+        bool changed = !appliedCodeDeny.SetEquals(deny) || !appliedCodeAllow.SetEquals(allow);
+        if (changed)
+        {
+            guard!.UpdateClaudeCode(deny, allow);
+            appliedCodeDeny.Clear();
+            appliedCodeDeny.UnionWith(deny);
+            appliedCodeAllow.Clear();
+            appliedCodeAllow.UnionWith(allow);
+        }
+        claudeCodeAllowedCount = allow.Count;
+        claudeCodeInvalidCount = deny.Count - allow.Count;
+    }
+
+    private void RefreshClaudeCode(string[]? extra = null)
+    {
+        var (deny, allow) = ScanClaudeCode(extra);
+        lock (stateSync) ApplyClaudeCodeLocked(deny, allow);
+    }
+
     // The package SID is a second line of defence. Full-trust executables can
     // require new path filters. No assumption of atomicity with package deployment.
     private async Task MonitorPackages()
     {
+        int codeTicks = 0;
         while (!stop.IsCancellationRequested)
         {
             await Task.Delay(1000, stop.Token);
+            if (suspended) continue;
             try
             {
                 var files = Versions().ToArray();
-                if (!File.Exists(app) || files.Any(path => !covered.Contains(path)))
+                bool needsAction;
+                lock (stateSync)
                 {
-                    stale = true;
-                    approved = audit = false;
-                    guard!.Block();
-                    foreach (var file in files) Cover(file);
+                    if (suspended) continue;
+                    needsAction = !File.Exists(app) || files.Any(path => !covered.Contains(path));
+                    if (needsAction)
+                    {
+                        stale = true;
+                        approved = audit = false;
+                        guard!.Block();
+                    }
+                }
+                if (needsAction)
+                {
+                    foreach (var file in files)
+                    {
+                        lock (stateSync)
+                        {
+                            if (suspended) break;
+                            Cover(file);
+                        }
+                    }
                 }
             }
             catch
             {
-                stale = true;
-                approved = audit = false;
-                guard!.Block();
+                lock (stateSync)
+                {
+                    if (suspended) continue;
+                    stale = true;
+                    approved = audit = false;
+                    guard!.Block();
+                }
+            }
+            if (++codeTicks >= 3)
+            {
+                codeTicks = 0;
+                if (suspended) continue;
+                try { RefreshClaudeCode(); }
+                catch
+                {
+                    lock (stateSync) if (!suspended) guard!.Block();
+                }
             }
         }
     }
@@ -160,47 +333,157 @@ internal sealed class GuardService : ServiceBase
             catch (OperationCanceledException) { break; }
             finally
             {
-                try { guard!.Block(); }
+                try { lock (stateSync) guard!.Block(); }
                 catch (Exception ex) { Environment.FailFast("Could not revoke network access.", ex); }
             }
         }
     }
 
+    private bool ValidatePrepare(Request q, out string normalizedHost, out int upOwner)
+    {
+        normalizedHost = "";
+        upOwner = 0;
+        if (q.LocalPort is < 30000 or > 46000 || LocalPorts.Owner(q.LocalPort) != 0) return false;
+        switch (q.UpstreamMode)
+        {
+            case "direct":
+                if (q.UpstreamProtocol is not ("tcp" or "udp") || q.UpstreamPort is < 1 or > 65535 ||
+                    !IPAddress.TryParse(q.Host, out var ip) || !GuardProtocol.PublicIp(ip))
+                    return false;
+                normalizedHost = ip.ToString();
+                return true;
+            case "loopback":
+                if (q.Host != "127.0.0.1" || q.UpstreamPort is < 1 or > 65535 ||
+                    q.UpstreamPort == q.LocalPort || q.UpstreamProtocol != "tcp")
+                    return false;
+                int ownerPid = LocalPorts.Owner(q.UpstreamPort);
+                if (ownerPid <= 0 || ownerPid == Environment.ProcessId ||
+                    MatchesProcess(ownerPid, GuardProtocol.Worker) || MatchesProcess(ownerPid, app))
+                    return false;
+                normalizedHost = "127.0.0.1";
+                upOwner = ownerPid;
+                return true;
+            case "interface":
+                if (q.UpstreamProtocol != "tcp" || q.InterfaceLuid == 0 ||
+                    !WfpNative.IsVirtualInterfaceUp(q.InterfaceLuid))
+                    return false;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private bool UpstreamStillValid(Request p, int upOwner) => p.UpstreamMode switch
+    {
+        "direct" => true,
+        "loopback" => upOwner > 0 && LocalPorts.Owner(p.UpstreamPort) == upOwner &&
+            !MatchesProcess(upOwner, GuardProtocol.Worker) && !MatchesProcess(upOwner, app),
+        "interface" => p.InterfaceLuid != 0 && WfpNative.IsVirtualInterfaceUp(p.InterfaceLuid),
+        _ => false
+    };
+
     private async Task Serve(Stream pipe)
     {
         Request? pending = null;
-        int worker = 0;
+        int worker = 0, upstreamOwner = 0;
         while (!stop.IsCancellationRequested)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            deadline.CancelAfter(worker == 0 ? 10000 : 1000);
+            deadline.CancelAfter(worker == 0 ? 10000 : 2000);
             var q = await GuardProtocol.Read<Request>(pipe, deadline.Token);
-            Reply reply;
-            switch (q.Op)
+            (List<string> Deny, List<string> Allow)? refreshedCode = null;
+            if (q.Op == "Block")
             {
-                case "Block":
+                lock (stateSync)
+                {
                     guard!.Block();
-                    pending = null; worker = 0;
-                    reply = new(guard.Check(), approved ? "Ready" : audit ? "Audit" : "Unverified", app, approved);
-                    break;
-                case "Prepare" when (approved || audit) && pending is null && worker == 0 &&
-                    q.LocalPort is >= 30000 and <= 46000 && q.UpstreamPort is >= 1 and <= 65535 &&
-                    IPAddress.TryParse(q.Host, out var ip) && GuardProtocol.PublicIp(ip) && LocalPorts.Owner(q.LocalPort) == 0:
-                    guard!.SetAccess(q.LocalPort, [ip.ToString()], q.UpstreamPort, false);
-                    pending = q; reply = new(guard.Check(), "Prepared");
-                    break;
-                case "Enable" when !stale && worker == 0 && pending is not null && q.WorkerPid > 0 &&
-                    LocalPorts.Owner(pending.LocalPort) == q.WorkerPid && MatchesProcess(q.WorkerPid, GuardProtocol.Worker):
-                    guard!.SetAccess(pending.LocalPort, [pending.Host], pending.UpstreamPort, true);
-                    worker = q.WorkerPid; reply = new(guard.Check(), "Enabled");
-                    break;
-                case "Renew" when !stale && worker > 0 && pending is not null &&
-                    LocalPorts.Owner(pending.LocalPort) == worker && MatchesProcess(worker, GuardProtocol.Worker):
-                    reply = new(guard!.Check(), "Live");
-                    break;
-                default: return;
+                    pending = null; worker = 0; upstreamOwner = 0;
+                }
+                refreshedCode = ScanClaudeCode(q.ExtraClaudeCodePaths);
             }
-            if (!reply.Ok || (stale && q.Op != "Block")) { guard!.Block(); return; }
+            else if (q.Op == "Prepare" && pending is null && worker == 0)
+            {
+                refreshedCode = ScanClaudeCode(q.ExtraClaudeCodePaths);
+            }
+            Reply reply;
+            lock (stateSync)
+            {
+                switch (q.Op)
+                {
+                    case "Release":
+                        guard!.Release();
+                        covered.Clear();
+                        appliedCodeDeny.Clear();
+                        appliedCodeAllow.Clear();
+                        pending = null; worker = 0; upstreamOwner = 0;
+                        suspended = true;
+                        WriteSuspended(true);
+                        reply = new(true, "Released");
+                        break;
+                    case "Block":
+                        guard!.Block();
+                        pending = null; worker = 0; upstreamOwner = 0;
+                        bool rearm = suspended;
+                        bool ok = !rearm && guard.Check();
+                        if (!ok)
+                        {
+                            try
+                            {
+                                if (rearm) WriteSuspended(false);
+                                suspended = false;
+                                guard.Install();
+                                covered.Clear();
+                                covered.Add(app);
+                                var currentVersions = Versions().ToArray();
+                                if (!File.Exists(app) || currentVersions.Any(path => !initialVersions.Contains(path)))
+                                {
+                                    stale = true;
+                                    approved = audit = false;
+                                }
+                                foreach (var path in currentVersions) Cover(path);
+                                ok = guard.Check();
+                            }
+                            catch { ok = false; }
+                        }
+                        if (ok && refreshedCode is { } blockCode)
+                        {
+                            try { ApplyClaudeCodeLocked(blockCode.Deny, blockCode.Allow); }
+                            catch { ok = false; }
+                        }
+                        reply = new(ok, approved ? "Ready" : audit ? "Audit" : "Unverified", app, approved,
+                            claudeCodeAllowedCount, claudeCodeInvalidCount);
+                        break;
+                    case "Prepare" when !suspended && !stale && (approved || audit) && pending is null && worker == 0 &&
+                        ValidatePrepare(q, out var host, out var upOwner):
+                        if (refreshedCode is { } prepCode)
+                            ApplyClaudeCodeLocked(prepCode.Deny, prepCode.Allow);
+                        guard!.SetAccess(q.LocalPort, host.Length > 0 ? [host] : [], q.UpstreamPort, false,
+                            q.ProtectClaudeCode, q.UpstreamMode, q.UpstreamProtocol, q.InterfaceLuid);
+                        pending = q with { Host = host };
+                        upstreamOwner = upOwner;
+                        reply = new(guard.Check(), "Prepared",
+                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount);
+                        break;
+                    case "Enable" when !suspended && !stale && (approved || audit) && worker == 0 && pending is not null && q.WorkerPid > 0 &&
+                        q.WorkerPid != upstreamOwner &&
+                        LocalPorts.Owner(pending.LocalPort) == q.WorkerPid && MatchesProcess(q.WorkerPid, GuardProtocol.Worker) &&
+                        UpstreamStillValid(pending, upstreamOwner):
+                        guard!.SetAccess(pending.LocalPort, pending.Host.Length > 0 ? [pending.Host] : [], pending.UpstreamPort, true,
+                            pending.ProtectClaudeCode, pending.UpstreamMode, pending.UpstreamProtocol, pending.InterfaceLuid);
+                        worker = q.WorkerPid;
+                        reply = new(guard.Check(), "Enabled",
+                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount);
+                        break;
+                    case "Renew" when !suspended && !stale && (approved || audit) && worker > 0 && pending is not null &&
+                        LocalPorts.Owner(pending.LocalPort) == worker && MatchesProcess(worker, GuardProtocol.Worker) &&
+                        UpstreamStillValid(pending, upstreamOwner):
+                        reply = new(guard!.Check(), "Live",
+                            ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount);
+                        break;
+                    default: return;
+                }
+                if (!reply.Ok || (stale && q.Op is not ("Block" or "Release"))) { guard!.Block(); return; }
+            }
             await GuardProtocol.Write(pipe, reply, deadline.Token);
         }
     }

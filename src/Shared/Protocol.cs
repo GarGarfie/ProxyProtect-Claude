@@ -5,8 +5,11 @@ using System.Net.Sockets;
 
 namespace RouteProtect.Core;
 
-public sealed record Request(string Op, int LocalPort = 0, string Host = "", int UpstreamPort = 0, int WorkerPid = 0);
-public sealed record Reply(bool Ok, string Code, string ClaudePath = "", bool Approved = false);
+public sealed record Request(string Op, int LocalPort = 0, string Host = "", int UpstreamPort = 0, int WorkerPid = 0,
+    bool ProtectClaudeCode = true, string[]? ExtraClaudeCodePaths = null,
+    string UpstreamMode = "direct", string UpstreamProtocol = "tcp", ulong InterfaceLuid = 0);
+public sealed record Reply(bool Ok, string Code, string ClaudePath = "", bool Approved = false,
+    int ClaudeCodeAllowed = 0, int ClaudeCodeInvalid = 0);
 
 public static class GuardProtocol
 {
@@ -17,7 +20,7 @@ public static class GuardProtocol
     public static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "CC-RouteProtect");
     public static string Worker => Path.Combine(Home, "engine", "sing-box.exe");
 
-    // No proxy credentials, config contents or user-supplied executable paths cross this boundary.
+    // No proxy credentials or config contents cross this boundary; extra claude.exe paths are offline signature-verified.
     public static async Task Write<T>(Stream pipe, T value, CancellationToken token)
     {
         var msg = JsonSerializer.SerializeToUtf8Bytes(value);
@@ -48,7 +51,8 @@ public static class GuardProtocol
                 !(b[0] == 0x20 && b[1] == 1 && b[2] == 13 && b[3] == 184) && !(b[0] == 0x20 && b[1] == 2);
         return b[0] is > 0 and < 224 and not (10 or 127)
             && !(b[0] == 169 && b[1] == 254) && !(b[0] == 100 && b[1] is >= 64 and <= 127)
-            && !(b[0] == 172 && b[1] is >= 16 and <= 31) && !(b[0] == 192 && b[1] is 168 or 0)
+            && !(b[0] == 172 && b[1] is >= 16 and <= 31)
+            && !(b[0] == 192 && (b[1] == 168 || (b[1] == 0 && b[2] is 0 or 2) || (b[1] == 88 && b[2] == 99)))
             && !(b[0] == 198 && b[1] is 18 or 19) && !(b[0] == 198 && b[1] == 51 && b[2] == 100)
             && !(b[0] == 203 && b[1] == 0 && b[2] == 113);
     }

@@ -4,7 +4,7 @@
 param()
 . (Join-Path $PSScriptRoot 'CC-RouteProtect.Common.ps1')
 
-Write-Warning 'This installs a LocalSystem service and machine-wide WFP rules. Packaged Claude and its helpers will be blocked for all accounts until verified. Other applications keep their network settings.'
+Write-Warning 'This installs a LocalSystem service and persistent machine-wide WFP rules. Both packaged Claude Desktop (and its helpers) and discovered Claude Code (claude.exe) binaries will be blocked for all accounts until verified or uninstalled. Other applications keep their network settings.'
 Assert-RouteProtectClosed -AllowPortable
 Assert-RouteProtectPath $PSScriptRoot
 Assert-RouteProtectPath $rpProgramFiles
@@ -82,6 +82,28 @@ try {
     $link.WorkingDirectory = [IO.Path]::GetDirectoryName($rpApp)
     $link.Save()
     $createdShortcut = $true
+    try {
+        if (-not ('RouteProtectInstall.ShellNotify' -as [type])) {
+            Add-Type -Namespace 'RouteProtectInstall' -Name 'ShellNotify' -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'
+        }
+        [RouteProtectInstall.ShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+        $ie4uinit = [IO.Path]::Combine([Environment]::SystemDirectory, 'ie4uinit.exe')
+        if (Test-Path -LiteralPath $ie4uinit) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $ie4uinit
+            $psi.Arguments = '-show'
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            if ($null -ne $proc) {
+                try { [void]$proc.WaitForExit(3000) }
+                finally { $proc.Dispose() }
+            }
+        }
+    }
+    catch {
+        # Best-effort Shell icon cache refresh; never fail installation.
+    }
     Write-Host 'CC-RouteProtect installed. Access is pending. Validate in an isolated Windows VM before enabling this build.'
 }
 catch {

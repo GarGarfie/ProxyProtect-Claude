@@ -9,33 +9,85 @@ namespace RouteProtect.Service;
 internal sealed unsafe class WfpGuard : IDisposable
 {
     private readonly object sync = new();
-    private readonly WfpPolicy policy;
-    private readonly Rule[] baseline;
-    private readonly Engine persistent;
+    private readonly byte[] appId;
+    private readonly byte[] packageSid;
+    private readonly byte[] workerId;
+    private readonly byte[][] helperIds;
+    private readonly Dictionary<string, byte[]> seenCodeIds = new(StringComparer.OrdinalIgnoreCase);
+    private WfpPolicy policy;
+    private Rule[] baseline;
+    private Engine persistent;
     private Engine? lease;
     private Rule[] exceptions = [];
+    private (int LocalPort, string[] UpstreamIps, int UpstreamPort, bool AllowClaude, bool AllowClaudeCode,
+        string UpstreamMode, string UpstreamProtocol, ulong InterfaceLuid)? activeLease;
     private bool installed, disposed;
 
-    internal WfpGuard(string claudeExe, string packageFamily, string workerExe)
+    internal WfpGuard(string claudeExe, string packageFamily, string workerExe,
+        IEnumerable<string>? claudeCodeDenyPaths = null, IEnumerable<string>? claudeCodeAllowPaths = null)
     {
         CheckLayout();
-        var app = ApplicationId(claudeExe);
-        var worker = ApplicationId(workerExe);
-        var resources = Path.Combine(Path.GetDirectoryName(claudeExe)!, "resources");
+        appId = ApplicationId(claudeExe);
+        workerId = ApplicationId(workerExe);
+        var helperList = new List<byte[]>();
+        foreach (var helperPath in DiscoverPackageHelpers(claudeExe))
+        {
+            var id = ApplicationId(helperPath);
+            if (id.AsSpan().SequenceEqual(appId) || helperList.Any(existing => existing.AsSpan().SequenceEqual(id)))
+                continue;
+            helperList.Add(id);
+        }
+        helperIds = [.. helperList];
+        if (appId.AsSpan().SequenceEqual(workerId) || helperIds.Any(id => id.AsSpan().SequenceEqual(workerId)))
+            throw new InvalidOperationException("The dedicated worker must have its own program path.");
+        packageSid = PackageSid(packageFamily);
+        var allowIds = ResolveCodeIds(claudeCodeAllowPaths);
+        _ = ResolveCodeIds(claudeCodeDenyPaths);
+        policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowIds);
+        baseline = policy.Baseline();
+        persistent = new Engine(false);
+    }
+
+    internal static string[] DiscoverPackageHelpers(string claudeExe)
+    {
+        var appDir = Path.GetDirectoryName(claudeExe)!;
+        var parent = Directory.GetParent(appDir);
+        bool isMsixRoot = Path.GetFileName(appDir).Equals("app", StringComparison.OrdinalIgnoreCase) &&
+            parent is not null &&
+            (parent.Name.EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase) ||
+             File.Exists(Path.Combine(parent.FullName, "AppxManifest.xml")));
+        var scanRoot = isMsixRoot ? parent!.FullName : appDir;
+        if (!Directory.Exists(scanRoot)) return [];
+        var fullClaude = Path.GetFullPath(claudeExe);
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
             IgnoreInaccessible = false,
             AttributesToSkip = FileAttributes.ReparsePoint
         };
-        byte[][] helpers = Directory.Exists(resources)
-            ? Directory.EnumerateFiles(resources, "*.exe", options).Select(ApplicationId).ToArray()
-            : [];
-        if (app.AsSpan().SequenceEqual(worker) || helpers.Any(id => id.AsSpan().SequenceEqual(worker)))
-            throw new InvalidOperationException("The dedicated worker must have its own program path.");
-        policy = new WfpPolicy(app, PackageSid(packageFamily), worker, helpers);
-        baseline = policy.Baseline();
-        persistent = new Engine(false);
+        return Directory.EnumerateFiles(scanRoot, "*.exe", options)
+            .Where(path => !Path.GetFullPath(path).Equals(fullClaude, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private byte[][] ResolveCodeIds(IEnumerable<string>? paths)
+    {
+        if (paths is null) return [];
+        var result = new List<byte[]>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in paths)
+        {
+            if (string.IsNullOrWhiteSpace(raw) || !seen.Add(raw)) continue;
+            byte[] id;
+            try { id = ApplicationId(raw); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { continue; }
+            if (id.AsSpan().SequenceEqual(workerId))
+                throw new InvalidOperationException("The dedicated worker must have its own program path.");
+            seenCodeIds[raw] = id;
+            result.Add(id);
+        }
+        return [.. result];
     }
 
     internal void Install()
@@ -45,18 +97,62 @@ internal sealed unsafe class WfpGuard : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             Block();
             installed = false;
-            persistent.Transaction(() =>
+            try
             {
-                if (!HasSublayer(persistent)) AddSublayer(persistent);
-                foreach (var rule in baseline)
-                    if (!Exists(persistent, rule)) Add(persistent, rule);
-            });
+                ApplyBaseline();
+            }
+            catch (InvalidOperationException)
+            {
+                // Reopen the persistent engine handle once in case BFE restarted.
+                var fresh = new Engine(false);
+                persistent.Dispose();
+                persistent = fresh;
+                ApplyBaseline();
+            }
             installed = true;
             if (!Check()) throw new InvalidOperationException("Cannot verify WFP blocking policy.");
         }
     }
 
-    internal void SetAccess(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude)
+    private void ApplyBaseline()
+    {
+        persistent.Transaction(() =>
+        {
+            if (!HasSublayer(persistent)) AddSublayer(persistent);
+            foreach (var rule in baseline)
+                if (!Exists(persistent, rule)) Add(persistent, rule);
+        });
+    }
+
+    internal void UpdateClaudeCode(IEnumerable<string> denyPaths, IEnumerable<string> allowPaths)
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var allowIds = ResolveCodeIds(allowPaths);
+            _ = ResolveCodeIds(denyPaths);
+            policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowIds);
+            baseline = policy.Baseline();
+            if (!installed) return;
+            try
+            {
+                ApplyBaseline();
+                if (lease != null && activeLease is { AllowClaude: true } current)
+                    ApplyExceptions(current.LocalPort, current.UpstreamIps, current.UpstreamPort,
+                        current.AllowClaude, current.AllowClaudeCode,
+                        current.UpstreamMode, current.UpstreamProtocol, current.InterfaceLuid);
+                if (!Check()) throw new InvalidOperationException("WFP Claude Code policy verification failed.");
+            }
+            catch
+            {
+                Block();
+                throw;
+            }
+        }
+    }
+
+    internal void SetAccess(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude,
+        bool allowClaudeCode = true, string upstreamMode = "direct", string upstreamProtocol = "tcp", ulong interfaceLuid = 0)
     {
         lock (sync)
         {
@@ -64,16 +160,8 @@ internal sealed unsafe class WfpGuard : IDisposable
             try
             {
                 if (!Check()) throw new InvalidOperationException("WFP blocking policy not ready.");
-                var next = policy.Exceptions(localPort, upstreamIps, upstreamPort, allowClaude);
-                var engine = lease ??= new Engine(true);
-                // No transient bind window between staging the upstream and
-                // allowing the verified Claude.exe to use the local listener.
-                engine.Transaction(() =>
-                {
-                    foreach (var old in exceptions) Require(FwpmFilterDeleteByKey0(engine, old.Key));
-                    foreach (var rule in next) Add(engine, rule);
-                });
-                exceptions = next;
+                ApplyExceptions(localPort, upstreamIps, upstreamPort, allowClaude, allowClaudeCode,
+                    upstreamMode, upstreamProtocol, interfaceLuid);
                 if (!Check()) throw new InvalidOperationException("WFP exception verification failed.");
             }
             catch
@@ -84,18 +172,60 @@ internal sealed unsafe class WfpGuard : IDisposable
         }
     }
 
+    private void ApplyExceptions(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude, bool allowClaudeCode,
+        string upstreamMode, string upstreamProtocol, ulong interfaceLuid)
+    {
+        var next = policy.Exceptions(localPort, upstreamIps, upstreamPort, allowClaude, allowClaudeCode,
+            upstreamMode, upstreamProtocol, interfaceLuid);
+        var engine = lease ??= new Engine(true);
+        // No transient bind window between staging the upstream and
+        // allowing the verified Claude.exe to use the local listener.
+        engine.Transaction(() =>
+        {
+            foreach (var old in exceptions) Require(FwpmFilterDeleteByKey0(engine, old.Key));
+            foreach (var rule in next) Add(engine, rule);
+        });
+        exceptions = next;
+        activeLease = (localPort, [.. upstreamIps], upstreamPort, allowClaude, allowClaudeCode,
+            upstreamMode, upstreamProtocol, interfaceLuid);
+    }
+
     internal void Block()
     {
         lock (sync)
         {
             lease?.Dispose();
             lease = null;
+            activeLease = null;
             // Fail closed in the UI too. An RPC failure or surviving permit
             // must never result in a successful 'blocked' acknowledgement.
             foreach (var rule in exceptions)
                 if (Exists(persistent, rule))
                     throw new InvalidOperationException("A WFP lease did not expire.");
             exceptions = [];
+        }
+    }
+
+    internal void Release()
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            Block();
+            Uninstall();
+            bool stillPresent;
+            try
+            {
+                stillPresent = HasSublayer(persistent);
+            }
+            catch (InvalidOperationException)
+            {
+                using var fresh = new Engine(false);
+                stillPresent = HasSublayer(fresh);
+            }
+            if (stillPresent)
+                throw new InvalidOperationException("WFP blocking sublayer could not be removed.");
+            installed = false;
         }
     }
 
@@ -114,6 +244,8 @@ internal sealed unsafe class WfpGuard : IDisposable
             // A failed self-test must never leave a usable exception open.
             lease?.Dispose();
             lease = null;
+            activeLease = null;
+            exceptions = [];
             installed = false;
             return false;
         }
@@ -197,14 +329,15 @@ internal sealed unsafe class WfpGuard : IDisposable
     private static void Add(Engine engine, Rule rule)
     {
         // All native buffers are valid only during this synchronous RPC.
-        // The policy emits at most one blob, one SID and one IPv6 address
-        // per rule. Pin those managed arrays for the entire call.
+        // The policy emits at most one blob, one SID, one IPv6 address and one
+        // 64-bit integer per rule. Pin those managed/stack values for the entire call.
         fixed (char* label = Name)
         fixed (byte* identity = rule.Terms.FirstOrDefault(t => t.Type == BlobType).Bytes)
         fixed (byte* sid = rule.Terms.FirstOrDefault(t => t.Type == SidType).Bytes)
         fixed (byte* ip = rule.Terms.FirstOrDefault(t => t.Type == Array16).Bytes)
         {
             var weight = rule.Weight;
+            var num64 = rule.Terms.FirstOrDefault(t => t.Type == Uint64Type).Long;
             var blob = new Blob { Data = identity };
             Condition* conditions = stackalloc Condition[rule.Terms.Length];
             for (var i = 0; i < rule.Terms.Length; i++)
@@ -213,6 +346,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                 if (term.Type == BlobType) blob.Size = (uint)term.Bytes!.Length;
                 nuint data = term.Type switch
                 {
+                    Uint64Type => (nuint)(&num64),
                     BlobType => (nuint)(&blob),
                     SidType => (nuint)sid,
                     Array16 => (nuint)ip,
@@ -274,6 +408,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                     Uint8Type => (byte)data == term.Number,
                     Uint16Type => (ushort)data == term.Number,
                     Uint32Type => (uint)data == term.Number,
+                    Uint64Type => data != 0 && *(ulong*)data == term.Long,
                     BlobType => data != 0 && ((Blob*)data)->Size == term.Bytes!.Length &&
                         new ReadOnlySpan<byte>(((Blob*)data)->Data, term.Bytes.Length).SequenceEqual(term.Bytes),
                     SidType => data != 0 && ((byte*)data)[1] * 4 + 8 == term.Bytes!.Length &&

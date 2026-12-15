@@ -3,6 +3,8 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using RouteProtect.Core;
 using RouteProtect.Service;
@@ -14,6 +16,10 @@ static void Check(bool pass, string name)
 }
 WfpTests.Run();
 Console.WriteLine("PASS native WFP ABI, rule identities, port reservation and exact exceptions (offline)");
+ClaudeCodeCases.Run();
+Console.WriteLine("PASS Claude Code discovery, offline Anthropic signature checks, extra paths and protocol");
+UpdateCases.Run();
+Console.WriteLine("PASS SemVer comparison, GitHub release parsing, SHA-256 verification and Zip-Slip defense");
 AdapterCases.Run();
 Console.WriteLine("PASS v2rayN and Mihomo selections, DIRECT and ambiguous nodes, unsafe config, system proxy");
 await TrafficCases.Run();
@@ -103,12 +109,253 @@ runtime.Worker!.Dispose();
 Check(await Tick() == GuardState.Blocked && !channel.Enabled, "lost worker");
 runtime.Flapping = true;
 Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked && !channel.Enabled, "late selection changed");
+{
+    var exitEnv = new SimulatedEnvironment();
+    var exitGuard = new SimulatedGuard();
+    var querySettings = new Settings { QueryIp = true };
+    Queue<(string Ip, string Country)> lookups = new([("1.1.1.1", "US"), ("", ""), ("8.8.8.8", "JP")]);
+    exitEnv.NextLookup = () => lookups.Dequeue();
+    using var exitSession = new Session(exitGuard, exitEnv);
+    var s1 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
+    Check(s1.State == GuardState.Switching, "exit test startup");
+    var s2 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
+    Check(s2.State == GuardState.Protected && s2.Ip == "1.1.1.1" && s2.Country == "US", "initial exit lookup");
+    var s3 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
+    Check(s3.State == GuardState.Protected && s3.Ip == "1.1.1.1" && s3.Country == "US", "transient empty lookup erased lastExit");
+    var s4 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
+    Check(s4.State == GuardState.Protected && s4.Ip == "8.8.8.8" && s4.Country == "JP", "subsequent valid lookup did not update lastExit");
+    Check(lookups.Count == 0, "expected all lookups consumed");
+    exitEnv.Node = "B";
+    var s5 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
+    Check(s5.State == GuardState.Switching && s5.Ip == "" && s5.Country == "", "node switch did not clear lastExit");
+}
+{
+    int first = Session.PickPort();
+    Check(first is >= 30000 and <= 46000, "picked port out of range");
+    using var blocker = new TcpListener(IPAddress.Loopback, first) { ExclusiveAddressUse = true };
+    blocker.Start();
+    Check(!Session.CanBind(first), "occupied port reported bindable");
+    int second = Session.PickPort();
+    Check(second is >= 30000 and <= 46000 && second != first, "PickPort returned occupied or out-of-range port");
+
+    var portEnv = new SimulatedEnvironment();
+    var portGuard = new SimulatedGuard();
+    using var portSession = new Session(portGuard, portEnv);
+    int initialPort = portSession.View().Port;
+    Check(initialPort is >= 30000 and <= 46000, "initial session port out of range");
+    using var occupy = new TcpListener(IPAddress.Loopback, initialPort) { ExclusiveAddressUse = true };
+    occupy.Start();
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "port test startup");
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected, "port test connect");
+    int reassigned = portSession.View().Port;
+    Check(reassigned is >= 30000 and <= 46000 && reassigned != initialPort && portEnv.LastPort == reassigned, "session did not avoid occupied port");
+
+    portEnv.Running = true;
+    portEnv.Node = "B";
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "port stability switch");
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected, "port stability reconnect");
+    Check(portSession.View().Port == reassigned && portEnv.LastPort == reassigned, "port changed while Claude was running");
+
+    portEnv.Running = false;
+    portEnv.CodeRunning = true;
+    portEnv.Node = "D";
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "code port stability switch");
+    var codeStable = await portSession.Step(new(), false, true, true, _ => { }, default);
+    Check(codeStable.State == GuardState.Protected && codeStable.ClaudeCodeRunning &&
+        codeStable.TunnelPort == reassigned && portSession.View().Port == reassigned && portEnv.LastPort == reassigned,
+        "port changed while Claude Code was running");
+
+    portEnv.CodeRunning = false;
+    portEnv.FailStartOnce = true;
+    portEnv.Node = "C";
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "repick switch");
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Blocked, "simulated worker start failure");
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "repick re-observe");
+    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected, "repick recovery");
+    int repicked = portSession.View().Port;
+    Check(repicked is >= 30000 and <= 46000 && repicked != reassigned && portEnv.LastPort == repicked, "did not repick port after worker start failure");
+}
+{
+    int fixedPort = Session.PickPort();
+    var fixedEnv = new SimulatedEnvironment();
+    var fixedGuard = new SimulatedGuard { ClaudeCodeAllowed = 2, ClaudeCodeInvalid = 1 };
+    using var fixedSession = new Session(fixedGuard, fixedEnv);
+    var pinnedSettings = new Settings { FixedPort = fixedPort, ProtectClaudeCode = true };
+    Check((await fixedSession.Step(pinnedSettings, false, true, true, _ => { }, default)).State == GuardState.Switching, "fixed port startup");
+    var pinned = await fixedSession.Step(pinnedSettings, false, true, true, _ => { }, default);
+    Check(pinned.State == GuardState.Protected && pinned.TunnelPort == fixedPort &&
+        fixedSession.View().Port == fixedPort && fixedEnv.LastPort == fixedPort &&
+        pinned.ClaudeCodeAllowed == 2 && pinned.ClaudeCodeInvalid == 1 &&
+        fixedGuard.LastPrepare is { LocalPort: var pp, ProtectClaudeCode: true } && pp == fixedPort,
+        "fixed port was not honored");
+
+    await fixedSession.Halt("test");
+    using var occupyFixed = new TcpListener(IPAddress.Loopback, fixedPort) { ExclusiveAddressUse = true };
+    occupyFixed.Start();
+    Check((await fixedSession.Step(pinnedSettings, false, true, true, _ => { }, default)).State == GuardState.Switching, "occupied fixed port re-observe");
+    var blockedFixed = await fixedSession.Step(pinnedSettings, false, true, true, _ => { }, default);
+    Check(blockedFixed.State == GuardState.Blocked && !fixedGuard.Enabled &&
+        blockedFixed.Reason.Contains(fixedPort.ToString()) && fixedSession.View().Port == fixedPort,
+        "occupied fixed port must fail closed without switching port");
+
+    var invalidFixed = await fixedSession.Step(new Settings { FixedPort = 80 }, false, true, true, _ => { }, default);
+    Check(invalidFixed.State == GuardState.Blocked && !fixedGuard.Enabled, "invalid fixed port allowed");
+}
+{
+    var defaults = new Settings();
+    Check(defaults.BlockOnExit, "BlockOnExit should default to true");
+    var legacy = JsonSerializer.Deserialize<Settings>("""{"Client":"v2rayN","RetentionDays":7}""")!;
+    Check(legacy.BlockOnExit, "legacy settings JSON without BlockOnExit should default to true");
+    var disabledRoundTrip = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new Settings { BlockOnExit = false }))!;
+    Check(!disabledRoundTrip.BlockOnExit, "BlockOnExit=false round-trip failed");
+
+    var relEnv = new SimulatedEnvironment { ServiceOnline = true };
+    var relGuard = new SimulatedGuard();
+    using var relSession = new Session(relGuard, relEnv);
+    Check((await relSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "release test startup");
+    Check((await relSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected && relGuard.Enabled, "release test connect");
+    var activeWorker = relEnv.Worker!;
+    var released = await relSession.ReleaseAsync(default);
+    Check(released is { Ok: true, ServiceUnavailable: false } && !activeWorker.Healthy &&
+        relGuard.LastOp == "Release" && !relGuard.Connected && !relGuard.Enabled,
+        "ReleaseAsync must close tunnel and send Release");
+
+    var offlineEnv = new SimulatedEnvironment { ServiceOnline = false };
+    var offlineGuard = new SimulatedGuard();
+    using var offlineSession = new Session(offlineGuard, offlineEnv);
+    var offlineRel = await offlineSession.ReleaseAsync(default);
+    Check(offlineRel is { Ok: true, ServiceUnavailable: true } && offlineGuard.LastOp == "",
+        "ReleaseAsync without running service must report ServiceUnavailable");
+
+    var failEnv = new SimulatedEnvironment { ServiceOnline = true };
+    var failGuard = new SimulatedGuard { Available = false };
+    using var failSession = new Session(failGuard, failEnv);
+    var failRel = await failSession.ReleaseAsync(default);
+    Check(failRel is { Ok: false, ServiceUnavailable: false },
+        "ReleaseAsync when service fails must return Ok=false");
+}
+{
+    // Direct UDP node (Hysteria2) session transition
+    var udpEnv = new SimulatedEnvironment
+    {
+        SnapshotFactory = node => new ProxySnapshot
+        {
+            Node = node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = "udp-" + node,
+            UpstreamMode = "direct", UpstreamProtocol = "udp",
+            Outbound = new JsonObject
+            {
+                ["type"] = "hysteria2", ["server"] = "1.1.1.1", ["server_port"] = 443,
+                ["password"] = "fixture", ["tls"] = new JsonObject { ["enabled"] = true, ["server_name"] = "example.com" }
+            }
+        }
+    };
+    var udpGuard = new SimulatedGuard();
+    using var udpSession = new Session(udpGuard, udpEnv);
+    Check((await udpSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "udp startup");
+    var udpOk = await udpSession.Step(new(), false, true, true, _ => { }, default);
+    Check(udpOk.State == GuardState.Protected && udpGuard.Enabled && udpEnv.RouteCalls > 0 &&
+        udpGuard.LastPrepare is { UpstreamMode: "direct", UpstreamProtocol: "udp", Host: "1.1.1.1", UpstreamPort: 443 } &&
+        udpSession.View() is { UpstreamMode: "direct", UpstreamProtocol: "udp" },
+        "direct UDP session transition failed");
+
+    // Loopback (LocalProxy) session transition, auto-port collision avoidance, fixed-port conflict, and upstream drop
+    var loopGuard = new SimulatedGuard();
+    var loopEnv = new SimulatedEnvironment();
+    using var loopSession = new Session(loopGuard, loopEnv);
+    int collidingPort = loopSession.View().Port;
+    loopEnv.SnapshotFactory = node => new ProxySnapshot
+    {
+        Node = "HTTP · 127.0.0.1:" + collidingPort, Mode = "指定端口", Port = collidingPort, ApiPort = 0,
+        Revision = "loop-" + node, UpstreamMode = "loopback", UpstreamProtocol = "tcp", UpstreamOwnerPid = 999,
+        Outbound = new JsonObject { ["type"] = "http", ["server"] = "127.0.0.1", ["server_port"] = collidingPort }
+    };
+    var loopSettings = new Settings { Client = "LocalProxy", ProxyEndpoint = $"127.0.0.1:{collidingPort}" };
+    Check((await loopSession.Step(loopSettings, false, true, true, _ => { }, default)).State == GuardState.Switching, "loopback startup");
+    var loopReady = await loopSession.Step(loopSettings, false, true, true, _ => { }, default);
+    Check(loopReady.State == GuardState.Protected && loopGuard.Enabled && loopEnv.RouteCalls == 0 &&
+        loopEnv.LastPort != collidingPort &&
+        loopGuard.LastPrepare is { UpstreamMode: "loopback", UpstreamProtocol: "tcp", Host: "127.0.0.1", UpstreamPort: var lp, LocalPort: var localP } &&
+        lp == collidingPort && localP == loopEnv.LastPort &&
+        loopEnv.LastUpstreamMode == "loopback" &&
+        loopSession.View() is { UpstreamMode: "loopback", RemotePort: var vrp } && vrp == collidingPort,
+        "loopback session failed or did not avoid colliding port");
+    // Renew succeeds without calling Route
+    Check((await loopSession.Step(loopSettings, false, true, true, _ => { }, default)).State == GuardState.Protected &&
+        loopEnv.RouteCalls == 0, "loopback renew failed");
+    // Upstream drop fails closed immediately
+    loopEnv.VerifyFailure = "本机代理监听进程已退出或发生变化。";
+    var loopDrop = await loopSession.Step(loopSettings, false, true, true, _ => { }, default);
+    Check(loopDrop.State == GuardState.Blocked && !loopGuard.Enabled && !loopEnv.Worker!.Healthy,
+        "loopback upstream drop did not fail closed");
+    // Fixed port colliding with upstream proxy fails closed
+    loopEnv.VerifyFailure = null;
+    var collideFixedSettings = loopSettings with { FixedPort = collidingPort };
+    Check((await loopSession.Step(collideFixedSettings, false, true, true, _ => { }, default)).State == GuardState.Switching,
+        "loopback fixed collision re-observe");
+    var collideBlocked = await loopSession.Step(collideFixedSettings, false, true, true, _ => { }, default);
+    Check(collideBlocked.State == GuardState.Blocked && !loopGuard.Enabled &&
+        collideBlocked.Reason.Contains("不能与上级本地代理端口相同"),
+        "loopback colliding fixed port was not rejected");
+
+    // Interface (VpnInterface) session transition and fail-closed on VPN drop
+    const ulong sampleLuid = 0x0006008003000099UL;
+    var vpnGuard = new SimulatedGuard();
+    var vpnEnv = new SimulatedEnvironment
+    {
+        SnapshotFactory = node => new ProxySnapshot
+        {
+            Node = "VPN 网卡 · WireGuard", Mode = "VPN 网卡", Port = 0, ApiPort = 0, Revision = "vpn-" + node,
+            UpstreamMode = "interface", UpstreamProtocol = "tcp", InterfaceLuid = sampleLuid,
+            AdapterName = "WireGuard", WorkerLocalIps = ["10.8.0.2", "fd00::2"],
+            Outbound = new JsonObject { ["type"] = "direct", ["bind_interface"] = "WireGuard" }
+        }
+    };
+    using var vpnSession = new Session(vpnGuard, vpnEnv);
+    var vpnSettings = new Settings { Client = "VpnInterface", VpnAdapter = "WireGuard" };
+    Check((await vpnSession.Step(vpnSettings, false, true, true, _ => { }, default)).State == GuardState.Switching, "vpn startup");
+    var vpnReady = await vpnSession.Step(vpnSettings, false, true, true, _ => { }, default);
+    Check(vpnReady.State == GuardState.Protected && vpnGuard.Enabled && vpnEnv.RouteCalls == 0 &&
+        vpnGuard.LastPrepare is { UpstreamMode: "interface", UpstreamProtocol: "tcp", Host: "", UpstreamPort: 0, InterfaceLuid: sampleLuid } &&
+        vpnEnv.LastUpstreamMode == "interface" &&
+        vpnEnv.LastWorkerLocalIps is { Count: 2 } ips && ips.Contains(IPAddress.Parse("10.8.0.2")) &&
+        vpnSession.View() is { UpstreamMode: "interface", AdapterName: "WireGuard", WorkerLocalIps.Length: 2 },
+        "interface session transition failed");
+    Check((await vpnSession.Step(vpnSettings, false, true, true, _ => { }, default)).State == GuardState.Protected &&
+        vpnEnv.RouteCalls == 0, "interface renew failed");
+    vpnEnv.VerifyFailure = "所选 VPN 虚拟网卡已断开或不可用。";
+    var vpnDrop = await vpnSession.Step(vpnSettings, false, true, true, _ => { }, default);
+    Check(vpnDrop.State == GuardState.Blocked && !vpnGuard.Enabled && !vpnEnv.Worker!.Healthy,
+        "interface drop did not fail closed");
+}
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
 try
 {
     var store = new Storage(temp.FullName);
     Check(!store.Configured, "unexpected settings");
+    foreach (var clientType in new[] { "v2rayN", "Mihomo", "SingBox", "LocalProxy", "VpnInterface" })
+    {
+        var sampleSet = new Settings
+        {
+            Client = clientType,
+            ProxyEndpoint = clientType == "LocalProxy" ? "127.0.0.1:7890" : "",
+            ProxyProtocol = clientType == "LocalProxy" ? "socks" : "http",
+            VpnAdapter = clientType == "VpnInterface" ? "WireGuard" : ""
+        };
+        store.Save(sampleSet, false);
+        var loaded = store.Load();
+        Check(!loaded.Manual && loaded.Settings.Client == clientType &&
+            loaded.Settings.ProxyEndpoint == sampleSet.ProxyEndpoint &&
+            loaded.Settings.ProxyProtocol == sampleSet.ProxyProtocol &&
+            loaded.Settings.VpnAdapter == sampleSet.VpnAdapter,
+            "Storage round-trip failed for client " + clientType);
+    }
+    File.WriteAllText(Path.Combine(temp.FullName, "settings.json"),
+        """{"Settings":{"Client":"Mihomo","ConfigPath":"","Controller":"","Group":"","ProxyEndpoint":null,"ProxyProtocol":"bogus","VpnAdapter":null},"Manual":false}""");
+    var legacyLoaded = store.Load();
+    Check(!legacyLoaded.Manual && legacyLoaded.Settings.Client == "Mihomo" &&
+        legacyLoaded.Settings.ProxyEndpoint == "" && legacyLoaded.Settings.ProxyProtocol == "http" &&
+        legacyLoaded.Settings.VpnAdapter == "", "legacy/null settings coalescing failed");
     store.Save(new Settings { Group = "fixture-secret" }, true);
     Check(store.Load().Manual, "manual pause not persisted");
     store.Append(GuardState.Manual, "manual");
@@ -167,43 +414,82 @@ sealed class SimulatedGuard : IGuardChannel
     public string Mode = "Ready";
     public bool Connected { get; private set; }
     public bool Enabled, Available = true;
+    public int ClaudeCodeAllowed, ClaudeCodeInvalid;
+    public string LastOp = "";
+    public Request? LastPrepare;
     public Task<Reply> Send(Request req, CancellationToken token)
     {
         if (!Available) { Dispose(); throw new IOException(); }
         Connected = true;
-        if (req.Op == "Block") Enabled = false;
+        LastOp = req.Op;
+        if (req.Op is "Block" or "Release") Enabled = false;
+        if (req.Op == "Prepare") LastPrepare = req;
         if (req.Op == "Enable") Enabled = true;
-        return Task.FromResult(new Reply(true, Mode, "current", Mode == "Ready"));
+        return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, "current", Mode == "Ready", ClaudeCodeAllowed, ClaudeCodeInvalid));
     }
     public void Dispose() { Enabled = false; Connected = false; }
 }
 sealed class SimulatedEnvironment : SessionEnvironment
 {
     public bool SampleAvailable = true, UnsafeSample;
-    public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort)
-        => new(SampleAvailable, UnsafeSample, "未观测", "未观测");
+    public string LastUpstreamMode = "direct";
+    public IReadOnlyCollection<IPAddress>? LastWorkerLocalIps;
+    public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
+    {
+        LastUpstreamMode = upstreamMode;
+        LastWorkerLocalIps = workerLocalIps;
+        return new(SampleAvailable, UnsafeSample, "未观测", "未观测");
+    }
     public string Package = "current", Node = "A";
-    public bool Direct, Flapping;
+    public string? VerifyFailure;
+    public bool Direct, Flapping, Running, CodeRunning, FailStartOnce, ServiceOnline = true;
+    public int LastPort, RouteCalls;
+    public Func<string, ProxySnapshot>? SnapshotFactory;
+    public IReadOnlyList<ClaudeCodeBinary> DiscoveredCode = [];
+    public Func<(string Ip, string Country)>? NextLookup;
     public SimulatedTunnel? Worker;
     public override string CurrentPackage() => Package;
+    public override bool ClaudeRunning() => Running;
+    public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => CodeRunning;
+    public override bool ServiceRunning() => ServiceOnline;
+    public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => DiscoveredCode;
     public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token)
     {
         if (Direct) throw new AdapterError("direct");
         if (Flapping && Worker?.Healthy == true) Node = "D";
+        if (SnapshotFactory is not null) return Task.FromResult(SnapshotFactory(Node));
         return Task.FromResult(new ProxySnapshot { Node = Node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = Node,
             Outbound = new JsonObject { ["type"] = "shadowsocks", ["server"] = "1.1.1.1", ["server_port"] = 443 } });
     }
-    public override string Verify(Settings settings, ProxySnapshot snapshot) => "";
-    public override void Route(IPAddress address, string bind) { }
-    public override ITunnel CreateTunnel(int port) => Worker = new SimulatedTunnel(Node);
+    public override string Verify(Settings settings, ProxySnapshot snapshot)
+    {
+        if (VerifyFailure is not null) throw new AdapterError(VerifyFailure);
+        return snapshot.UpstreamMode == "interface" ? snapshot.AdapterName : "";
+    }
+    public override void Route(IPAddress address, string bind) => RouteCalls++;
+    public override ITunnel CreateTunnel(int port)
+    {
+        LastPort = port;
+        bool fail = FailStartOnce;
+        FailStartOnce = false;
+        return Worker = new SimulatedTunnel(Node, fail, NextLookup);
+    }
 }
-sealed class SimulatedTunnel(string node) : ITunnel
+sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string Ip, string Country)>? lookup = null) : ITunnel
 {
     public string Node => node;
     public int Pid => 123;
     public bool Healthy { get; private set; }
-    public Task Start(JsonObject config, CancellationToken token) { Healthy = true; return Task.CompletedTask; }
+    public Task Start(JsonObject config, CancellationToken token)
+    {
+        if (failStart) throw new AdapterError("worker start failed");
+        Healthy = true;
+        return Task.CompletedTask;
+    }
     public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
-    public Task<(string Ip, string Country)> Lookup() => throw new InvalidOperationException("IP query without consent");
+    public Task<(string Ip, string Country)> Lookup() =>
+        lookup is not null ? Task.FromResult(lookup()) : throw new InvalidOperationException("IP query without consent");
     public void Dispose() => Healthy = false;
 }

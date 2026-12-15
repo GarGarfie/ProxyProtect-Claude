@@ -6,20 +6,10 @@
     <SolidColorBrush x:Key="Edge" Color="#DBE4E8"/>
     <SolidColorBrush x:Key="Pane" Color="#F4F7F9"/>
 
-    <DrawingImage x:Key="Brand">
-        <DrawingImage.Drawing>
-            <DrawingGroup>
-                <GeometryDrawing Brush="#086E65" Geometry="M8,0 L24,0 Q32,0 32,8 L32,24 Q32,32 24,32 L8,32 Q0,32 0,24 L0,8 Q0,0 8,0 Z"/>
-                <GeometryDrawing Brush="#F2FFFD" Geometry="M16 4 Q20 7 26 8 L26 15 Q26 23 16 28 Q6 23 6 15 L6 8 Q12 7 16 4Z"/>
-                <GeometryDrawing Brush="#086E65" Geometry="M16,7 Q19,9 23,10 L23,15 Q23,21 16,25 Q9,21 9,15 L9,10 Q13,9 16,7 Z"/>
-                <GeometryDrawing Brush="#82EFE1" Geometry="M11,15.5 L13,13.5 L15,16 L20,11 L22,13 L15,20 Z"/>
-            </DrawingGroup>
-        </DrawingImage.Drawing>
-    </DrawingImage>
-
     <Geometry x:Key="GridIcon">M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z</Geometry>
     <Geometry x:Key="RouteIcon">M9 6 A3 3 0 1 1 3 6 A3 3 0 1 1 9 6 M21 18 A3 3 0 1 1 15 18 A3 3 0 1 1 21 18 M9 6 H18 A3 3 0 0 1 18 12 H6 A3 3 0 0 0 6 18 H15</Geometry>
     <Geometry x:Key="HealthIcon">M2,12 H7 L10,4 L14,20 L17,12 H22</Geometry>
+    <Geometry x:Key="ConnectionIcon">M10,13 A5,5 0 0 0 17.54,13.54 L20.54,10.54 A5,5 0 0 0 13.47,3.47 L11.75,5.18 M14,11 A5,5 0 0 0 6.46,10.46 L3.46,13.46 A5,5 0 0 0 10.53,20.53 L12.24,18.82</Geometry>
     <Geometry x:Key="ClockIcon">M3,11 A9,9 0 1 1 4,17 M3,5 V11 H9 M12,7 V12 L16,14</Geometry>
     <Geometry x:Key="SettingsIcon">M5,3 V13 M5,17 V21 M12,3 V7 M12,11 V21 M19,3 V12 M19,16 V21 M3,15 A2 2 0 1 1 7 15 A2 2 0 1 1 3 15 M10,9 A2 2 0 1 1 14 9 A2 2 0 1 1 10 9 M17,14 A2 2 0 1 1 21 14 A2 2 0 1 1 17 14</Geometry>
     <Geometry x:Key="RefreshIcon">M3,10 A9 9 0 0 1 20 8 L21 10 M21 4 V10 H15 M21 14 A9 9 0 0 1 4 16 L3 14 M3 20 V14 H9</Geometry>
@@ -114,7 +104,7 @@
         <Setter Property="Foreground" Value="#526477"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Margin" Value="0,2"/>
-        <Setter Property="Padding" Value="16,12"/>
+        <Setter Property="Padding" Value="16,10"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">

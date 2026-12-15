@@ -19,18 +19,109 @@ internal sealed record TrafficSample(bool Available, bool Unsafe, string Summary
 
 internal static class TrafficMonitor
 {
-    internal enum Role { Other, Claude, Helper, Worker, OldWorker }
+    internal enum Role { Other, Claude, ClaudeCode, Helper, Worker, OldWorker }
     internal readonly record struct Connection(Role Owner, int State, IPAddress Local, int LocalPort,
         IPAddress Remote, int RemotePort);
 
     // Capture is on the lease renewal path. No event-log, DNS, disk enumeration,
     // credential, HTTP or process-command-line queries are made on this path.
-    internal static TrafficSample Capture(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort)
+    internal static TrafficSample Capture(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        string adapterLabel = "", bool allowWorkerUdp = false)
+    {
+        bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
+        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode);
+        return connections is null ? Missing()
+            : Evaluate(connections, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+    }
+
+    internal static LiveStatusSnapshot Snapshot(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        string adapterLabel = "", bool allowWorkerUdp = false)
+    {
+        string endpoint = FormatEndpoint(upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel);
+        bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
+        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode);
+        if (connections is null)
+            return new(false, "无法核验程序路径或读取双栈连接表。", "IPv6 连接表未核实。", workerPid, port, endpoint, []);
+        return EvaluateSnapshot(connections, workerPid, port, upstream, upstreamPort,
+            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+    }
+
+    private static bool IsActive(int workerPid, int port, IPAddress? upstream, int upstreamPort,
+        string upstreamMode, IReadOnlyCollection<IPAddress>? workerLocalIps) => upstreamMode switch
+    {
+        "direct" => workerPid > 0 && port is > 0 and <= 65535 && upstream is not null && upstreamPort is > 0 and <= 65535,
+        "loopback" => workerPid > 0 && port is > 0 and <= 65535 && upstreamPort is > 0 and <= 65535 && upstreamPort != port,
+        "interface" => workerPid > 0 && port is > 0 and <= 65535 && workerLocalIps is { Count: > 0 },
+        _ => false
+    };
+
+    private static string FormatEndpoint(IPAddress? upstream, int upstreamPort, string upstreamMode,
+        IReadOnlyCollection<IPAddress>? workerLocalIps, string adapterLabel) => upstreamMode switch
+    {
+        "loopback" => upstreamPort > 0 ? $"127.0.0.1:{upstreamPort} (本地代理)" : "",
+        "interface" => !string.IsNullOrWhiteSpace(adapterLabel)
+            ? $"VPN 网卡 · {adapterLabel}"
+            : (workerLocalIps?.FirstOrDefault()?.ToString() ?? ""),
+        _ => upstream is not null && upstreamPort > 0 ? new IPEndPoint(upstream, upstreamPort).ToString() : ""
+    };
+
+    private static bool MatchesLocalIp(IPAddress local, IReadOnlyCollection<IPAddress>? allowed)
+    {
+        if (allowed is null || allowed.Count == 0 || local.IsIPv4MappedToIPv6 || local.IsIPv6LinkLocal)
+            return false;
+        foreach (var ip in allowed)
+        {
+            if (ip.Equals(local)) return true;
+            if (ip.AddressFamily == AddressFamily.InterNetworkV6 && local.AddressFamily == AddressFamily.InterNetworkV6 &&
+                ip.GetAddressBytes().AsSpan().SequenceEqual(local.GetAddressBytes()))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsWorkerOutboundAllowed(Connection row, IPAddress? upstream, int upstreamPort,
+        string upstreamMode, IReadOnlyCollection<IPAddress>? workerLocalIps, bool loop, out string verdict)
+    {
+        switch (upstreamMode)
+        {
+            case "direct":
+                if (upstream is not null && row.Remote.Equals(upstream) && row.RemotePort == upstreamPort)
+                {
+                    verdict = "上游节点";
+                    return true;
+                }
+                break;
+            case "loopback":
+                if (loop && row.RemotePort == upstreamPort)
+                {
+                    verdict = "上级代理";
+                    return true;
+                }
+                break;
+            case "interface":
+                if (!IPAddress.IsLoopback(row.Remote) && !row.Remote.IsIPv4MappedToIPv6 &&
+                    MatchesLocalIp(row.Local, workerLocalIps))
+                {
+                    verdict = "VPN 网卡";
+                    return true;
+                }
+                break;
+        }
+        verdict = "";
+        return false;
+    }
+
+    private static List<Connection>? ReadConnections(string claudePath, int workerPid, bool active,
+        IEnumerable<string>? allowedClaudeCode, IEnumerable<string>? blockedClaudeCode)
     {
         try
         {
-            if (!Path.IsPathFullyQualified(claudePath)) return Missing();
-            var scope = new Scope(claudePath, workerPid);
+            if (!Path.IsPathFullyQualified(claudePath)) return null;
+            var scope = new Scope(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
             var connections = new List<Connection>();
             var owners = new Dictionary<int, Role>();
             Role Identify(int pid)
@@ -38,7 +129,7 @@ internal static class TrafficMonitor
                 if (owners.TryGetValue(pid, out var role)) return role;
                 var image = Image(pid);
                 role = scope.Classify(image, pid);
-                if (pid == workerPid && (image is null || upstream != null && role != Role.Worker))
+                if (pid == workerPid && (image is null || active && role != Role.Worker))
                     role = Role.OldWorker;
                 return owners[pid] = role;
             }
@@ -52,23 +143,25 @@ internal static class TrafficMonitor
                 try
                 {
                     if (processes.Any(p => owners.TryGetValue(p.Id, out var role) &&
-                        role == Role.Other && Image(p.Id) == null)) return Missing();
+                        role == Role.Other && Image(p.Id) == null)) return null;
                 }
                 finally { foreach (var process in processes) process.Dispose(); }
             }
-            return Evaluate(connections, workerPid, port, upstream, upstreamPort);
+            return connections;
         }
-        catch { return Missing(); }
+        catch { return null; }
     }
 
     private static TrafficSample Missing() => new(false, false,
         "无法核验程序路径或读取双栈连接表。", "IPv6 连接表未核实。");
 
     internal static TrafficSample Evaluate(IEnumerable<Connection> rows, int workerPid,
-        int port, IPAddress? upstream, int upstreamPort)
+        int port, IPAddress? upstream, int upstreamPort,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        string adapterLabel = "", bool allowWorkerUdp = false)
     {
-        bool active = workerPid > 0 && port is > 0 and <= 65535 && upstream is not null && upstreamPort is > 0 and <= 65535;
-        int claude = 0, worker = 0, helper = 0, otherWorker = 0, otherApp = 0;
+        bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
+        int claude = 0, claudeCode = 0, worker = 0, helper = 0, otherWorker = 0, otherApp = 0;
         int open = 0, pending = 0, v6 = 0, v6Outside = 0;
         string? example = null;
         foreach (var row in rows)
@@ -83,10 +176,15 @@ internal static class TrafficMonitor
                 if (row.State == 5) claude++;
                 continue;
             }
+            if (active && row.Owner == Role.ClaudeCode && loop && row.RemotePort == port)
+            {
+                if (row.State == 5) claudeCode++;
+                continue;
+            }
             if (active && row.Owner == Role.Worker)
             {
                 if (loop && row.LocalPort == port) continue; // Inbound half of the worker's loopback proxy.
-                if (row.Remote.Equals(upstream) && row.RemotePort == upstreamPort)
+                if (IsWorkerOutboundAllowed(row, upstream, upstreamPort, upstreamMode, workerLocalIps, loop, out _))
                 {
                     if (row.State == 5) worker++;
                     continue;
@@ -94,11 +192,17 @@ internal static class TrafficMonitor
             }
 
             if (row.Owner == Role.Helper) helper++;
-            else if (row.Owner == Role.Claude) otherApp++;
+            else if (row.Owner is Role.Claude or Role.ClaudeCode) otherApp++;
             else otherWorker++;
             if (example == null || open == 0 && row.State == 5)
             {
-                string subject = row.Owner switch { Role.Claude => "Claude", Role.Helper => "辅助程序", _ => "专用代理" };
+                string subject = row.Owner switch
+                {
+                    Role.Claude => "Claude",
+                    Role.ClaudeCode => "Claude Code",
+                    Role.Helper => "辅助程序",
+                    _ => "专用代理"
+                };
                 string destination = IPAddress.IsLoopback(row.Remote) ? "本机回环" : ipv6 ? "外部 IPv6" : "外部 IPv4";
                 example = $"{subject} 至{destination} {new IPEndPoint(row.Remote, row.RemotePort)}。";
             }
@@ -108,33 +212,139 @@ internal static class TrafficMonitor
         }
 
         bool outside = open + pending > 0;
+        string workerSummary = worker <= 0 ? "" : upstreamMode switch
+        {
+            "loopback" => $"专用代理至上级代理 {worker} 条。",
+            "interface" => $"专用代理经 VPN 网卡 {worker} 条。",
+            _ => $"专用代理至节点 {worker} 条。"
+        };
         string summary = outside
             ? $"{(active ? "通道外" : "残留")} TCP 已建立 {open}，握手或关闭中 {pending}。{example}" +
                 (open + pending > 1 ? $"Claude {otherApp}，辅助程序 {helper}，专用代理 {otherWorker}。" : "")
-            : (claude > 0 ? $"Claude 至专用端口 {claude} 条。" : "未观测到 Claude 已建立的 TCP 连接。") +
-              (worker > 0 ? $"专用代理至节点 {worker} 条。" : "");
+            : (claude > 0 || claudeCode > 0
+                ? (claude > 0 ? $"Claude 至专用端口 {claude} 条。" : "") +
+                  (claudeCode > 0 ? $"Claude Code 至专用端口 {claudeCode} 条。" : "")
+                : "未观测到 Claude 已建立的 TCP 连接。") + workerSummary;
         string ipv6Detail = v6Outside > 0 ? $"检测到 {v6Outside} 条通道外或残留 IPv6 连接。"
-            : v6 == 0 ? "未观测到受保护进程的 IPv6 连接。" : $"观测到 {v6} 条专用代理至指定节点的 IPv6 连接。";
+            : v6 == 0 ? "未观测到受保护进程的 IPv6 连接。"
+            : upstreamMode == "interface"
+                ? $"观测到 {v6} 条专用代理经 VPN 网卡的 IPv6 连接。"
+                : $"观测到 {v6} 条专用代理至指定节点的 IPv6 连接。";
         return new(true, outside, summary, ipv6Detail)
         {
-            Observed = claude > 0 || otherApp > 0 || helper > 0,
+            Observed = claude > 0 || claudeCode > 0 || otherApp > 0 || helper > 0,
             IPv6Observed = v6 > 0,
             IPv6Unsafe = v6Outside > 0
         };
     }
 
-    internal static IReadOnlyList<Finding> Inspect(string claudePath, int workerPid, int port,
-        IPAddress? upstream, int upstreamPort, bool? nodeRequiresDns)
+    internal static LiveStatusSnapshot EvaluateSnapshot(IEnumerable<Connection> rows, int workerPid,
+        int port, IPAddress? upstream, int upstreamPort,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        string adapterLabel = "", bool allowWorkerUdp = false)
     {
-        var now = Capture(claudePath, workerPid, port, upstream, upstreamPort);
-        return TrafficAudit.Read(claudePath, workerPid, nodeRequiresDns, now);
+        var list = rows as IReadOnlyCollection<Connection> ?? rows.ToArray();
+        var sample = Evaluate(list, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+        bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
+        string endpoint = FormatEndpoint(upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel);
+        var items = new List<ConnectionRow>();
+        foreach (var row in list)
+        {
+            if (row.Owner == Role.Other || row.State is < 3 or > 10) continue;
+            bool loop = row.Local.Equals(IPAddress.Loopback) && row.Remote.Equals(IPAddress.Loopback);
+            bool isUnsafe;
+            string verdict;
+            if (active && row.Owner is Role.Claude or Role.ClaudeCode && loop && row.RemotePort == port)
+            {
+                isUnsafe = false;
+                verdict = "受控回环";
+            }
+            else if (active && row.Owner == Role.Worker && loop && row.LocalPort == port)
+            {
+                isUnsafe = false;
+                verdict = "回环监听";
+            }
+            else if (active && row.Owner == Role.Worker &&
+                IsWorkerOutboundAllowed(row, upstream, upstreamPort, upstreamMode, workerLocalIps, loop, out var outVerdict))
+            {
+                isUnsafe = false;
+                verdict = outVerdict;
+            }
+            else
+            {
+                isUnsafe = true;
+                verdict = active ? "通道外" : "残留连接";
+            }
+
+            string subject = row.Owner switch
+            {
+                Role.Claude => "Claude Desktop",
+                Role.ClaudeCode => "Claude Code",
+                Role.Helper => "辅助程序",
+                Role.Worker => "专用代理",
+                _ => "旧专用代理"
+            };
+            string family = row.Remote.AddressFamily == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
+            string tcpState = row.State switch
+            {
+                3 => "SYN_SENT",
+                4 => "SYN_RCVD",
+                5 => "ESTABLISHED",
+                6 => "FIN_WAIT1",
+                7 => "FIN_WAIT2",
+                8 => "CLOSE_WAIT",
+                9 => "CLOSING",
+                10 => "LAST_ACK",
+                _ => row.State.ToString()
+            };
+            items.Add(new ConnectionRow(
+                subject,
+                family,
+                new IPEndPoint(row.Local, row.LocalPort).ToString(),
+                new IPEndPoint(row.Remote, row.RemotePort).ToString(),
+                tcpState,
+                verdict,
+                isUnsafe));
+        }
+
+        var ordered = items
+            .OrderByDescending(r => r.Unsafe)
+            .ThenByDescending(r => r.TcpState == "ESTABLISHED")
+            .ThenBy(r => r.Subject, StringComparer.Ordinal)
+            .ThenBy(r => r.Remote, StringComparer.Ordinal)
+            .ToArray();
+        return new LiveStatusSnapshot(true, sample.Summary, sample.IPv6, workerPid, port, endpoint, ordered);
     }
 
-    internal sealed class Scope(string claudePath, int workerPid)
+    internal static IReadOnlyList<Finding> Inspect(string claudePath, int workerPid, int port,
+        IPAddress? upstream, int upstreamPort, bool? nodeRequiresDns,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        string adapterLabel = "", bool allowWorkerUdp = false)
+    {
+        var now = Capture(claudePath, workerPid, port, upstream, upstreamPort, allowedClaudeCode, blockedClaudeCode,
+            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+        return TrafficAudit.Read(claudePath, workerPid, nodeRequiresDns, now, allowedClaudeCode, blockedClaudeCode,
+            upstreamMode, allowWorkerUdp);
+    }
+
+    internal sealed class Scope(string claudePath, int workerPid,
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null)
     {
         private readonly string app = Path.GetDirectoryName(claudePath) ?? "";
         private readonly string worker = GuardProtocol.Worker;
         private readonly string? packages = Packages(claudePath);
+        private readonly HashSet<string>? allowedCode = ToSet(allowedClaudeCode);
+        private readonly HashSet<string>? blockedCode = ToSet(blockedClaudeCode);
+
+        private static HashSet<string>? ToSet(IEnumerable<string>? paths)
+        {
+            if (paths is null) return null;
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in paths)
+                if (!string.IsNullOrWhiteSpace(p)) set.Add(p);
+            return set.Count > 0 ? set : null;
+        }
 
         private static string? Packages(string path)
         {
@@ -151,6 +361,8 @@ internal static class TrafficMonitor
             const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
             if (path.Equals(worker, ignoreCase)) return workerPid > 0 && pid == workerPid ? Role.Worker : Role.OldWorker;
             if (path.Equals(claudePath, ignoreCase)) return Role.Claude;
+            if (blockedCode?.Contains(path) == true) return Role.Helper;
+            if (allowedCode?.Contains(path) == true) return Role.ClaudeCode;
             if (app.Length > 0 && path.StartsWith(app + @"\resources\", ignoreCase)) return Role.Helper;
             // Catch other executables in this MSIX package and a previous version
             // still running after an upgrade. Only the exact current main image may use the listener.

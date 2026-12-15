@@ -41,6 +41,73 @@ internal static class TrafficCases
         var empty = Active();
         Check(!empty.IPv6Observed && !empty.Unsafe && empty.Available, "empty snapshot");
 
+        var code = new Connection(Role.ClaudeCode, 5, loop, 32125, loop, 34122);
+        var codeOk = Active(code, inbound, outbound);
+        Check(codeOk is { Unsafe: false, Observed: true } && codeOk.Summary.Contains("Claude Code 至专用端口 1 条"),
+            "valid Claude Code loopback channel");
+        var codeWrongPort = Active(code with { RemotePort = 12345 });
+        Check(codeWrongPort.Unsafe && codeWrongPort.Summary.Contains("Claude Code"), "Claude Code wrong loopback port");
+        var codeExternal = Active(code with { Remote = node });
+        Check(codeExternal.Unsafe && codeExternal.Summary.Contains("Claude Code"), "Claude Code external connection");
+        Check(Evaluate([code], 0, 34122, null, 0).Unsafe, "Claude Code stale stream while closing");
+        Check(Active(code with { Owner = Role.Helper }).Unsafe, "invalid claude.exe classified as Helper must be unsafe");
+
+        var directApp = new Connection(Role.Claude, 5, IPAddress.Parse("10.0.0.2"), 45100, node, 443);
+        var helperSyn = new Connection(Role.Helper, 3, loop, 32126, loop, 34122);
+        var timeWait = app with { State = 11 };
+        var liveSnap = EvaluateSnapshot([app, code, inbound, outbound, directApp, helperSyn, timeWait], 123, 34122, node, 443);
+        Check(liveSnap.Available && liveSnap.WorkerPid == 123 && liveSnap.LocalPort == 34122 &&
+            liveSnap.UpstreamEndpoint == "192.0.2.13:443" && liveSnap.Rows.Count == 6, "live status snapshot metadata");
+        Check(liveSnap.Rows[0] is { Subject: "Claude Desktop", Verdict: "通道外", Unsafe: true, TcpState: "ESTABLISHED", Family: "IPv4" } &&
+            liveSnap.Rows[1] is { Subject: "辅助程序", Verdict: "通道外", Unsafe: true, TcpState: "SYN_SENT" },
+            "unsafe rows must be sorted first with ESTABLISHED before SYN_SENT");
+        Check(liveSnap.Rows.Any(r => r is { Subject: "Claude Desktop", Verdict: "受控回环", Unsafe: false }) &&
+            liveSnap.Rows.Any(r => r is { Subject: "Claude Code", Verdict: "受控回环", Unsafe: false }) &&
+            liveSnap.Rows.Any(r => r is { Subject: "专用代理", Verdict: "回环监听", Unsafe: false }) &&
+            liveSnap.Rows.Any(r => r is { Subject: "专用代理", Verdict: "上游节点", Unsafe: false }),
+            "authorized snapshot row verdicts");
+        var closingSnap = EvaluateSnapshot([app], 0, 34122, null, 0);
+        Check(closingSnap.UpstreamEndpoint == "" && closingSnap.Rows.Count == 1 &&
+            closingSnap.Rows[0] is { Verdict: "残留连接", Unsafe: true }, "closing snapshot verdict");
+        var missingSnap = Snapshot("", 0, 0, null, 0);
+        Check(!missingSnap.Available && missingSnap.Rows.Count == 0, "missing claude path snapshot");
+
+        // Loopback local proxy mode (Tier 2)
+        var workerToLocal = new Connection(Role.Worker, 5, loop, 45200, loop, 7890);
+        var loopEval = Evaluate([app, inbound, workerToLocal], 123, 34122, loop, 7890, "loopback");
+        Check(loopEval is { Unsafe: false, Observed: true } && loopEval.Summary.Contains("专用代理至上级代理 1 条"),
+            "valid loopback channel");
+        var loopSnap = EvaluateSnapshot([app, inbound, workerToLocal, outbound], 123, 34122, loop, 7890, "loopback");
+        Check(loopSnap.UpstreamEndpoint == "127.0.0.1:7890 (本地代理)" &&
+            loopSnap.Rows.Any(r => r is { Subject: "专用代理", Verdict: "上级代理", Unsafe: false }) &&
+            loopSnap.Rows.Any(r => r is { Subject: "专用代理", Verdict: "通道外", Unsafe: true }),
+            "loopback snapshot must allow upstream proxy and block external worker");
+        Check(Evaluate([workerToLocal with { RemotePort = 7891 }], 123, 34122, loop, 7890, "loopback").Unsafe,
+            "loopback wrong upstream port must be unsafe");
+        Check(Evaluate([workerToLocal], 123, 7890, loop, 7890, "loopback").Unsafe,
+            "loopback same local and upstream port must be inactive/unsafe");
+
+        // Virtual VPN interface mode (Tier 3)
+        IPAddress vpnV4 = IPAddress.Parse("10.8.0.2"), vpnV6 = IPAddress.Parse("fd00::2");
+        var workerViaVpnV4 = new Connection(Role.Worker, 5, vpnV4, 45300, node, 443);
+        var workerViaVpnV6 = new Connection(Role.Worker, 5, vpnV6, 45301, v6, 443);
+        var workerViaPhys = new Connection(Role.Worker, 5, IPAddress.Parse("192.168.1.50"), 45302, node, 443);
+        var ifaceEval = Evaluate([app, inbound, workerViaVpnV4, workerViaVpnV6], 123, 34122, null, 0,
+            "interface", [vpnV4, vpnV6], "WireGuard");
+        Check(ifaceEval is { Unsafe: false, Observed: true, IPv6Observed: true, IPv6Unsafe: false } &&
+            ifaceEval.Summary.Contains("专用代理经 VPN 网卡 2 条"),
+            "valid interface channel");
+        var ifaceSnap = EvaluateSnapshot([app, inbound, workerViaVpnV4, workerViaPhys], 123, 34122, null, 0,
+            "interface", [vpnV4, vpnV6], "WireGuard");
+        Check(ifaceSnap.UpstreamEndpoint == "VPN 网卡 · WireGuard" &&
+            ifaceSnap.Rows.Any(r => r is { Subject: "专用代理", Verdict: "VPN 网卡", Unsafe: false }) &&
+            ifaceSnap.Rows.Any(r => r is { Subject: "专用代理", Verdict: "通道外", Unsafe: true }),
+            "interface snapshot must allow VPN local IP and block physical NIC");
+        Check(Evaluate([workerToLocal], 123, 34122, null, 0, "interface", [vpnV4], "WireGuard").Unsafe,
+            "interface mode must reject worker loopback outbound");
+        Check(Evaluate([workerViaVpnV4], 123, 34122, null, 0, "interface", [], "WireGuard").Unsafe,
+            "interface mode without local IPs must be inactive/unsafe");
+
         var decoded = new List<Connection>();
         var bytes = new byte[60];
         bytes[0] = 1;
@@ -57,10 +124,14 @@ internal static class TrafficCases
         catch (InvalidDataException) { }
 
         const string path = @"C:\Program Files\WindowsApps\Claude_1.2.3.4_x64__pzs8sxrjxfjjc\app\Claude.exe";
-        var scope = new Scope(path, 123);
+        const string validCode = @"C:\Users\tester\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+        const string invalidCode = @"C:\Users\tester\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe";
+        var scope = new Scope(path, 123, [validCode], [invalidCode]);
         Check(scope.Classify(path.Replace("1.2.3.4", "1.0.1.2"), 18) == Role.Helper, "old MSIX path");
         Check(scope.Classify(path.Replace("Claude.exe", @"resources\helper.exe"), 18) == Role.Helper, "helper path");
         Check(scope.Classify(@"C:\test\Claude.exe", 18) == Role.Other, "name-only match");
+        Check(scope.Classify(validCode, 19) == Role.ClaudeCode, "valid Claude Code role");
+        Check(scope.Classify(invalidCode, 20) == Role.Helper, "invalid Claude Code classified as Helper");
         Check(scope.Classify(GuardProtocol.Worker, 123) == Role.Worker &&
             scope.Classify(GuardProtocol.Worker, 125) == Role.OldWorker, "worker identity");
 
@@ -94,6 +165,34 @@ internal static class TrafficCases
         var details = string.Join(' ', audit.Results(true, empty).Select(f => f.Detail));
         Check(!details.Contains(path) && !details.Contains("api.anthropic.com") && !details.Contains(node.ToString()),
             "report privacy");
+
+        var codeAudit = new TrafficAudit(path, 123, [validCode], [invalidCode]);
+        codeAudit.Consume(Event(5152, ("Direction", "%%14593"), ("Application", validCode),
+            ("ProcessID", "321"), ("Protocol", "6"), ("DestAddress", node.ToString())), (_, _) => validCode);
+        Check(codeAudit.Results(true, empty).Single(item => item.Id == "02").Detail.Contains("拦截 1"),
+            "Claude Code external TCP audit not tracked");
+
+        var udpAudit = new TrafficAudit(path, 123, [validCode], [invalidCode], allowWorkerUdp: true);
+        udpAudit.Consume(Event(5156, ("Direction", "%%14593"), ("Application", GuardProtocol.Worker),
+            ("ProcessID", "123"), ("Protocol", "17"), ("DestAddress", node.ToString())), (_, _) => GuardProtocol.Worker);
+        udpAudit.Consume(Event(42, ("PID", "123"), ("daddr", node.ToString()), ("dport", "443")),
+            (pid, _) => pid == 123 ? GuardProtocol.Worker : null);
+        Check(udpAudit.Results(false, empty, "direct").Single(item => item.Id == "07").Level == "未知",
+            "expected worker UDP for Hysteria2/TUIC must not trigger anomaly");
+        Check(udpAudit.Results(null, empty, "interface").Single(item => item.Id == "05").Detail.Contains("DoH"),
+            "interface check 05 must mention DoH");
+        Check(udpAudit.Results(false, empty, "loopback").Single(item => item.Id == "05").Detail.Contains("上级本地代理"),
+            "loopback check 05 must mention upstream local proxy");
+        udpAudit.Consume(Event(5152, ("Direction", "%%14593"), ("Application", GuardProtocol.Worker),
+            ("ProcessID", "123"), ("Protocol", "17"), ("DestAddress", node.ToString())), (_, _) => GuardProtocol.Worker);
+        Check(udpAudit.Results(false, empty, "direct").Single(item => item.Id == "07") is { Level: "提醒" } deniedWorkerUdp &&
+            deniedWorkerUdp.Detail.Contains("拦截 1"),
+            "denied worker UDP must still be audited");
+        udpAudit.Consume(Event(42, ("PID", "555"), ("daddr", node.ToString()), ("dport", "443")),
+            (pid, _) => pid == 555 ? validCode : null);
+        Check(udpAudit.Results(false, empty, "direct").Single(item => item.Id == "07") is { Level: "异常" } codeUdp &&
+            codeUdp.Detail.Contains("外发 1"),
+            "Claude Code UDP must still trigger anomaly when allowWorkerUdp is true");
 
         // Exercise the real IP Helper table and owner lookup without a single non-loopback request.
         using var listener = new TcpListener(loop, 0);

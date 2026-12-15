@@ -16,6 +16,7 @@ internal sealed class Tunnel(int port) : ITunnel
     private readonly CancellationTokenSource lifetime = new();
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
+    public string Location => Details.LastLocation;
     public int Pid => core?.Id ?? 0;
     public bool Healthy
     {
@@ -30,21 +31,68 @@ internal sealed class Tunnel(int port) : ITunnel
         }
     }
 
-    public static JsonObject Configuration(ProxySnapshot snapshot, IPAddress address, int localPort, string bind)
+    public static JsonObject Configuration(ProxySnapshot snapshot, IPAddress? address, int localPort, string bind)
     {
         var proxy = (JsonObject)snapshot.Outbound.DeepClone();
-        if (proxy["type"]?.ToString() is not ("shadowsocks" or "vless" or "trojan") || !GuardProtocol.PublicIp(address))
-            throw new AdapterError("不支持该节点类型或地址。");
         proxy["tag"] = "proxy";
+        var inbound = new JsonObject
+        {
+            ["type"] = "http", ["listen"] = "127.0.0.1", ["listen_port"] = localPort
+        };
+
+        if (snapshot.UpstreamMode == "loopback")
+        {
+            string type = proxy["type"]?.ToString() ?? "";
+            string server = proxy["server"]?.ToString() ?? "";
+            int upstreamPort = proxy["server_port"] is JsonValue pv && pv.TryGetValue<int>(out int p) ? p : 0;
+            if (type is not ("http" or "socks") || server != "127.0.0.1" ||
+                upstreamPort is < 1 or > 65535 || upstreamPort == localPort)
+                throw new AdapterError("本机上游代理配置无效。");
+            return new JsonObject
+            {
+                ["log"] = new JsonObject { ["disabled"] = true },
+                ["inbounds"] = new JsonArray(inbound),
+                ["outbounds"] = new JsonArray(proxy),
+                ["route"] = new JsonObject { ["final"] = "proxy" }
+            };
+        }
+
+        if (snapshot.UpstreamMode == "interface")
+        {
+            string type = proxy["type"]?.ToString() ?? "";
+            string iface = proxy["bind_interface"]?.ToString() ?? "";
+            if (type != "direct" || string.IsNullOrWhiteSpace(iface))
+                throw new AdapterError("VPN 虚拟网卡出站配置无效。");
+            return new JsonObject
+            {
+                ["log"] = new JsonObject { ["disabled"] = true },
+                ["dns"] = new JsonObject
+                {
+                    ["servers"] = new JsonArray(
+                        new JsonObject { ["type"] = "https", ["tag"] = "doh-cf", ["server"] = "1.1.1.1", ["detour"] = "proxy" },
+                        new JsonObject { ["type"] = "https", ["tag"] = "doh-google", ["server"] = "8.8.8.8", ["detour"] = "proxy" }
+                    ),
+                    ["final"] = "doh-cf"
+                },
+                ["inbounds"] = new JsonArray(inbound),
+                ["outbounds"] = new JsonArray(proxy),
+                ["route"] = new JsonObject
+                {
+                    ["final"] = "proxy",
+                    ["default_domain_resolver"] = "doh-cf"
+                }
+            };
+        }
+
+        if (proxy["type"]?.ToString() is not ("shadowsocks" or "vless" or "trojan" or "vmess" or "hysteria2" or "tuic") ||
+            address is null || !GuardProtocol.PublicIp(address))
+            throw new AdapterError("不支持该节点类型或地址。");
         proxy["server"] = address.ToString();
         if (bind != "") proxy["bind_interface"] = bind;
         return new JsonObject
         {
             ["log"] = new JsonObject { ["disabled"] = true },
-            ["inbounds"] = new JsonArray(new JsonObject
-            {
-                ["type"] = "http", ["listen"] = "127.0.0.1", ["listen_port"] = localPort
-            }),
+            ["inbounds"] = new JsonArray(inbound),
             ["outbounds"] = new JsonArray(proxy),
             ["route"] = new JsonObject { ["final"] = "proxy" }
         };
@@ -52,11 +100,20 @@ internal sealed class Tunnel(int port) : ITunnel
 
     public static async Task<IPAddress> Resolve(ProxySnapshot snapshot, CancellationToken token)
     {
+        if (snapshot.UpstreamMode == "loopback") return IPAddress.Loopback;
         var host = snapshot.Outbound["server"]!.GetValue<string>();
         var ips = IPAddress.TryParse(host, out var parsed) ? [parsed] : await Dns.GetHostAddressesAsync(host, token);
         return ips.Where(GuardProtocol.PublicIp).OrderBy(a => a.AddressFamily != AddressFamily.InterNetwork)
             .FirstOrDefault() ?? throw new AdapterError("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。");
     }
+
+    internal static async Task<IPAddress?> ResolveUpstream(ProxySnapshot snapshot, CancellationToken token) =>
+        snapshot.UpstreamMode switch
+        {
+            "loopback" => IPAddress.Loopback,
+            "interface" => null,
+            _ => await Resolve(snapshot, token)
+        };
 
     public async Task Start(JsonObject config, CancellationToken token)
     {
@@ -154,6 +211,9 @@ internal sealed class Tunnel(int port) : ITunnel
                 !GuardProtocol.PublicIp(ip) || !Healthy) return ("", "");
             var code = json?["country"]?.ToString() ?? "";
             if (code.Length != 2 || !code.All(char.IsAsciiLetterUpper)) return ("", "");
+            try { await Details.ResolveLocation(ip, code, client, lifetime.Token); }
+            catch { }
+            if (!Healthy) return ("", "");
             return (ip.ToString(), code);
         }
         catch { return ("", ""); }
