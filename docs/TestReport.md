@@ -1,5 +1,11 @@
 # ProxyProtect-Claude 测试报告
 
+## 2026-12-16 v1.0.5（修复卸载/重装 Claude Code 后明细列表残留与刷新状态联动）
+
+- **自动同步 `claude.exe` 逐项明细列表**：在 `MainWindow.Update` 中监听 `ClaudeCodeAllowed` / `ClaudeCodeInvalid` 计数变化并加入防循环计数追踪（`_syncedCodeCounts`）与排队复扫标记（`_pendingCodeRefresh`），卸载、新增或重新签名任意 `claude.exe` 后，「仪表盘 → 受保护组件状态」与「设置 → Claude Code / CLI 保护」中的逐项列表会立即同步更新，且在列表归零时正确清空。
+- **「刷新状态」完整重扫**：点击「受保护组件状态」右上角「刷新状态」同时触发实时连接与 `claude.exe` 签名明细重扫。
+- **构建与验证**：`ProxyProtect-Claude.slnx` Release 严格构建 0 错误 0 警告，`ISCC.exe` 0 错误 0 警告编译安装程序，自动化测试全部通过。
+
 ## 2026-12-16 v1.0.4（本地 MCP 定向代理、子进程外连分级风控、精细验签错误码与折叠指引）
 
 - **本地 MCP 定向代理（`McpProxyManager`）**：自动发现 Claude Desktop 与 Claude Code（`~/.claude.json`）中的 `mcpServers` 配置（脱敏展示命令摘要，绝不泄露密钥），在「设置 → 本地 MCP 定向代理」支持按服务逐项勾选启用专用回环代理（按需自动分配固定端口、端口变更自动同步、支持单条取消与「全部还原」无损恢复原有 `NO_PROXY` 等配置，默认不修改任何 MCP）。

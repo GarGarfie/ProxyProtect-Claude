@@ -80,6 +80,10 @@ public partial class MainWindow : Window
     private bool _busy;
     private bool _blocking;
     private bool _discoveringCode;
+    private bool _pendingCodeRefresh;
+    private bool _pendingCodeNotify;
+    private IReadOnlyList<ClaudeCodeBinary> _claudeCodeBinaries = Array.Empty<ClaudeCodeBinary>();
+    private (int Allowed, int Invalid)? _syncedCodeCounts;
     private bool _refreshingAdapters;
     private bool _cleaningOrphans;
     private bool _cleaningDesktop;
@@ -592,6 +596,20 @@ public partial class MainWindow : Window
             RefreshConnections();
         else
             UpdateConnectionOverview(next, null);
+        if (_controller is not null && !_exiting && Saved.ProtectClaudeCode)
+        {
+            var nextCodeCounts = (next.ClaudeCodeAllowed, next.ClaudeCodeInvalid);
+            int shownValid = _claudeCodeBinaries.Count(b => b.SignatureValid);
+            int shownInvalid = _claudeCodeBinaries.Count - shownValid;
+            bool countsChanged = next.ClaudeCodeAllowed != previous.ClaudeCodeAllowed ||
+                next.ClaudeCodeInvalid != previous.ClaudeCodeInvalid;
+            bool diverged = shownValid != next.ClaudeCodeAllowed || shownInvalid != next.ClaudeCodeInvalid;
+            if ((countsChanged || diverged) && _syncedCodeCounts != nextCodeCounts)
+            {
+                _syncedCodeCounts = nextCodeCounts;
+                RefreshClaudeCodeSummary();
+            }
+        }
         if (_controller is not null && !_exiting && next.TunnelOk && !_autoCheckedOk &&
             !_tunnelRetryScheduled && Saved.AutoCheckUpdates && !_updating)
         {
@@ -1833,7 +1851,14 @@ public partial class MainWindow : Window
 
     private void RenderClaudeCodeList(IReadOnlyList<ClaudeCodeBinary> discovered)
     {
+        _claudeCodeBinaries = discovered;
         ClaudeCodeSummary.Text = FormatClaudeCodeSummary(discovered);
+        if (discovered.Count == 0)
+        {
+            ClaudeCodeList.ItemsSource = ConnClaudeCodeList.ItemsSource = null;
+            ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = Visibility.Collapsed;
+            return;
+        }
         int validCount = discovered.Count(b => b.SignatureValid);
         var items = discovered
             .OrderBy(b => b.SignatureValid ? 1 : 0)
@@ -1859,22 +1884,33 @@ public partial class MainWindow : Window
             ClaudeCodeList.ItemsSource = items;
         if (ConnClaudeCodeList.ItemsSource is not ClaudeCodeRowItem[] prevConn || !prevConn.SequenceEqual(items))
             ConnClaudeCodeList.ItemsSource = items;
-        var vis = items.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = vis;
+        ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = Visibility.Visible;
     }
 
-    private void RefreshClaudeCodeClicked(object sender, RoutedEventArgs e) => RefreshClaudeCodeSummary(notify: true);
+    private void RefreshClaudeCodeClicked(object sender, RoutedEventArgs e)
+    {
+        _syncedCodeCounts = null;
+        RefreshClaudeCodeSummary(notify: true);
+    }
 
     private async void RefreshClaudeCodeSummary(bool notify = false)
     {
         if (_controller is null)
         {
+            _claudeCodeBinaries = Array.Empty<ClaudeCodeBinary>();
+            _syncedCodeCounts = null;
             ClaudeCodeSummary.Text = "离线预览模式：启动保护服务后将自动扫描本机 claude.exe 并离线校验 Anthropic 官方签名。";
             ClaudeCodeList.ItemsSource = ConnClaudeCodeList.ItemsSource = null;
             ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = Visibility.Collapsed;
             return;
         }
-        if (_discoveringCode || _exiting) return;
+        if (_exiting) return;
+        if (_discoveringCode)
+        {
+            _pendingCodeRefresh = true;
+            _pendingCodeNotify |= notify;
+            return;
+        }
         var controller = _controller;
         _discoveringCode = true;
         if (string.IsNullOrWhiteSpace(ClaudeCodeSummary.Text))
@@ -1885,6 +1921,8 @@ public partial class MainWindow : Window
             var discovered = await Task.Run(controller.DiscoverClaudeCode);
             if (_exiting) return;
             RenderClaudeCodeList(discovered);
+            int valid = discovered.Count(b => b.SignatureValid);
+            _syncedCodeCounts ??= (valid, discovered.Count - valid);
             if (notify) Notify("已刷新 Claude Code 识别结果。");
         }
         catch (Exception)
@@ -1898,7 +1936,17 @@ public partial class MainWindow : Window
         finally
         {
             _discoveringCode = false;
-            if (!_exiting) UpdateActions();
+            if (!_exiting)
+            {
+                UpdateActions();
+                if (_pendingCodeRefresh)
+                {
+                    bool replayNotify = _pendingCodeNotify;
+                    _pendingCodeRefresh = false;
+                    _pendingCodeNotify = false;
+                    RefreshClaudeCodeSummary(notify: replayNotify);
+                }
+            }
         }
     }
 
@@ -2181,6 +2229,7 @@ public partial class MainWindow : Window
                     lastResult = await _controller.SaveAsync(target);
                     if (refreshCode && !_exiting)
                     {
+                        _syncedCodeCounts = null;
                         RefreshClaudeCodeSummary();
                         RefreshMcpServers();
                     }
@@ -2562,8 +2611,10 @@ public partial class MainWindow : Window
 
     private void RefreshConnectionsClicked(object sender, RoutedEventArgs e)
     {
+        _syncedCodeCounts = null;
         RefreshConnections();
-        if (_controller is not null) Notify("已刷新连接状态。");
+        RefreshClaudeCodeSummary();
+        if (_controller is not null) Notify("已刷新连接与组件状态。");
     }
 
     private void RefreshConnections()
