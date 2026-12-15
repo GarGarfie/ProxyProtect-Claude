@@ -95,7 +95,7 @@ Contributions of any kind are welcome—bug reports, feature ideas, code improve
 
 ## License
 
-ProxyProtect-Claude's own source code is licensed under the [MIT License](LICENSE). Bundled third-party components (including `sing-box` under GPL-3.0, the .NET runtime, and others) remain under their respective licenses; see [docs/ThirdParty.md](docs/ThirdParty.md) and the [licenses/](licenses/) directory.
+ProxyProtect-Claude's own source code is licensed under the [MIT License](LICENSE). Bundled third-party components remain under their respective licenses; see [docs/ThirdParty.md](docs/ThirdParty.md) and the [licenses/](licenses/) directory.
 
 ## Star History
 

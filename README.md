@@ -95,7 +95,7 @@
 
 ## 许可证
 
-ProxyProtect-Claude 自身源代码采用 [MIT 许可证](LICENSE)。随发行包附带的第三方组件（包括以 GPL-3.0 许可的 `sing-box`、.NET 运行时等）继续遵循各自原有许可证，详见 [docs/ThirdParty.md](docs/ThirdParty.md) 与 [licenses/](licenses/) 目录。
+ProxyProtect-Claude 自身源代码采用 [MIT 许可证](LICENSE)。随发行包附带的第三方组件遵循各自原有许可证，详见 [docs/ThirdParty.md](docs/ThirdParty.md) 与 [licenses/](licenses/) 目录。
 
 ## Star 走势
 
