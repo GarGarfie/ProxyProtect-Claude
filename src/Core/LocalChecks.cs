@@ -245,12 +245,16 @@ internal static class LocalChecks
                         var cowork = ProcessHygiene.InspectCoworkVm(settings.Tun);
                         var policy = DesktopProxyPolicy.Inspect();
                         var wsl = CliIntegration.InspectWsl2(settings.Tun);
-                        bool hasError = (hygiene.AnyRunning && !hygiene.AllProtected) || childAlerts.Length > 0;
-                        bool hasWarn = hygiene.OrphanCount > 0 || cowork.RiskWarning || policy.ExternalConflict || wsl.ProxyWarning;
-                        string hLevel = hasError ? "异常" : hasWarn ? "提醒" : "通过";
+                        int highRiskChildren = childAlerts.Count(a => a.HighRisk);
+                        bool hasError = hygiene.AnyRunning && !hygiene.AllProtected;
+                        bool hasWarn = highRiskChildren > 0 || hygiene.OrphanCount > 0 || cowork.RiskWarning || policy.ExternalConflict || wsl.ProxyWarning;
+                        bool hasInfo = childAlerts.Length > 0 && highRiskChildren == 0;
+                        string hLevel = hasError ? "异常" : hasWarn ? "提醒" : hasInfo ? "信息" : "通过";
                         string childSummary = childAlerts.Length == 0
                             ? "未发现 Claude 子进程或 MCP 工具直连外部 TCP。"
-                            : $"检测到 {childAlerts.Length} 条 Claude 子进程/MCP 工具外网 TCP 连接（示例：{childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}）。";
+                            : highRiskChildren > 0
+                                ? $"检测到 {highRiskChildren} 条高危 Claude 子进程外网 TCP 连接（总计 {childAlerts.Length} 条，示例：{childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}，{childAlerts[0].RiskReason}）。"
+                                : $"检测到 {childAlerts.Length} 条第三方 MCP/子进程外网 TCP 连接（示例：{childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}；第三方服务外连一般不影响 Anthropic 封号）。";
                         finding = new(id, hLevel,
                             $"{hygiene.Summary} {childSummary} {cowork.Summary} {policy.Detail} {wsl.Detail}",
                             "进程参数、子进程连接、Cowork VM、注册表策略与 WSL2");

@@ -177,7 +177,7 @@ internal static class DiagnosticCases
             Expect(results.Where(r => CheckCatalog.Remote(r.Id)).All(r => r.Level=="未知" && r.Detail.Contains("跳过")), "attempted network without tunnel");
             Expect(results.Single(r => r.Id == "01").Level == "通过","fault scenarios");
             Expect(results.Single(r => r.Id == "25") is { Level: "未知" } r25 && r25.Detail.Contains("跳过"), "check 25 attempted network without tunnel");
-            Expect(results.Single(r => r.Id == "26").Level is "通过" or "提醒" or "异常", "check 26 missing or unexpected level");
+            Expect(results.Single(r => r.Id == "26").Level is "通过" or "信息" or "提醒" or "异常", "check 26 missing or unexpected level");
             Expect(results.Single(r => r.Id == "27") is { Level: "未知" } r27 && r27.Detail.Contains("跳过"), "check 27 attempted network without tunnel");
             string report = controller.Report();
             using var json = JsonDocument.Parse(report);

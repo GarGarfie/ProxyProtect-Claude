@@ -13,7 +13,7 @@
 <p align="center">保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡，检测到代理中断、切为直连或网卡断开时暂停 Claude 联网。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.3"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.3"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.4"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.4"></a>
 </p>
 
 <p align="center">
@@ -27,19 +27,19 @@
 <p align="center"><strong>v1.0.0 已完成 Windows 11 x64 真机 <code>pktmon</code> 内核抓包防漏验收（详见 <a href="docs/TestReport.md">测试报告</a>）。未安装保护服务时仅提供诊断；每台主机安装后仍需按 <a href="docs/Verification.md">验证指南</a> 针对本机 <code>Claude.exe</code> SHA-256 本地签署 <code>Verified</code>。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-Setup-1.0.3-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-Setup-1.0.4-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-Setup-1.0.3-win-x64.exe.sha256">安装程序 SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-1.0.3-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-1.0.3-win-x64.zip.sha256">SHA-256</a>） ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.3">发行说明</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-Setup-1.0.4-win-x64.exe.sha256">安装程序 SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-1.0.4-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-1.0.4-win-x64.zip.sha256">SHA-256</a>） ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.4">发行说明</a> ·
   <a href="docs/TestReport.md">测试报告</a>
 </p>
 
 ## 快速开始
 
 1. **安装或便携运行**。
-   - **推荐（一键安装程序）**：下载并运行 `ProxyProtect-Claude-Setup-1.0.3-win-x64.exe`（核对 `.sha256`；因未购买商业代码签名证书，Windows SmartScreen 首次提示时请先校验哈希再点「更多信息 → 仍要运行」）。安装向导会自动部署 `C:\Program Files\ProxyProtect-Claude`、注册 `ProxyProtectClaude` 保护服务并在覆盖升级且 `Claude.exe` SHA-256 未变时自动保留已签署的 `Verified` 状态，后续也可在 Windows「设置 → 应用」中标准卸载。
-   - **便携版（仅诊断 / 手动安装）**：完整解压 `ProxyProtect-Claude-1.0.3-win-x64.zip`，打开 `app` 文件夹中的 `ProxyProtect-Claude.exe`（无需另装 .NET）；首页会直接提供「一键安装保护服务」入口。
+   - **推荐（一键安装程序）**：下载并运行 `ProxyProtect-Claude-Setup-1.0.4-win-x64.exe`（核对 `.sha256`；因未购买商业代码签名证书，Windows SmartScreen 首次提示时请先校验哈希再点「更多信息 → 仍要运行」）。安装向导会自动部署 `C:\Program Files\ProxyProtect-Claude`、注册 `ProxyProtectClaude` 保护服务并在覆盖升级且 `Claude.exe` SHA-256 未变时自动保留已签署的 `Verified` 状态，后续也可在 Windows「设置 → 应用」中标准卸载。
+   - **便携版（仅诊断 / 手动安装）**：完整解压 `ProxyProtect-Claude-1.0.4-win-x64.zip`，打开 `app` 文件夹中的 `ProxyProtect-Claude.exe`（无需另装 .NET）；首页会直接提供「一键安装保护服务」入口。
 2. **选择代理**。在「代理管理」中从 5 种接入模式任选一种（v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理或通用 VPN 虚拟网卡），核对配置后保存。「设置」页中的全部开关与输入项均即时自动保存生效，无需额外点击「保存设置」。
 3. **立即自检**。点击「立即自检」，查看代理冲突和当前节点的检测结果。自检会读取本机配置和回环控制接口。
 
@@ -114,7 +114,7 @@ ProxyProtect-Claude 支持对 **Claude Code / CLI（`claude.exe`）** 进行全�
 1. **受管 CLI 启动器与双重 Hook 门禁（推荐）**：运行 `.\ppc.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时清空 `NO_PROXY` 并自动注入 `HTTP_PROXY` / `HTTPS_PROXY` 及 7 项官方防漏/禁遥测环境变量）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）与 **`~/.claude/settings.json` 双重 Hook 门禁**（`SessionStart` + `UserPromptSubmit`，`--install-hook` / `--hook-gate`，通道异常时在启动会话或提交提示词前毫秒级拦阻）。
 2. **可选固定回环端口（`30000–46000`）、IDE 防漏环境同步与生态规则导出**：可在「设置」指定固定监听端口、一键同步 **VS Code / Cursor / JetBrains IDE 插件防漏环境变量**（`--install-ide-env` / `--uninstall-ide-env`）、复制 `~/.claude/settings.json` 代理 `env` 片段、导出 12 项 **Claude 生态全域名代理规则**（Clash / sing-box / v2rayN，`--rules`），并通过「设置」或 `--wsl-check` / `--env-audit` 检查 WSL2 与环境变量污染风险。
 
-**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内，但「仪表盘」的「运行环境与防漏风险」与检查项 `26` 会持续审计 Claude 派生子进程的外网 TCP 连接并提示 Cowork VM WinNAT 风险。
+**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内，但「仪表盘」的「运行环境与防漏风险」与检查项 `26` 会对派生子进程与 MCP 外连进行分级审计（区分**高危外连**——浏览器子进程或直连 Anthropic/Cloudflare 网段——与常规**第三方外连**）并提示 Cowork VM WinNAT 风险；需要经专用通道出海的本地 MCP 还可在「设置 → 本地 MCP 定向代理」中按服务逐项启用定向代理（支持无损还原，默认不改动任何 MCP）。
 
 ## 运行逻辑
 

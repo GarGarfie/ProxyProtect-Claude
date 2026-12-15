@@ -40,7 +40,18 @@ public partial class MainWindow : Window
     private enum BadgeTone { Ok, Error, Warn, Info, Muted }
     private sealed record ConnRowItem(string Subject, string Family, string Endpoint, string TcpState, string Verdict, string Fill, string Ink);
     private sealed record DropRowItem(string Time, string Subject, string Protocol, string Target, string Reason);
-    private sealed record ChildRowItem(string ProcessName, string PidText, string ParentRole, string Remote);
+    private sealed record ChildRowItem(
+        string ProcessName, string PidText, string ParentRole, string Remote,
+        string BadgeText, string BadgeFill, string BadgeInk, string CardFill, string CardBorder,
+        string TextInk, string RiskReason, string ReasonInk, Visibility ReasonVisibility);
+    private sealed record McpRowItem(
+        string Source, string ConfigPath, string Name, string CommandSummary,
+        bool ProxyEnabled, bool CanToggle, string SourceFill, string SourceInk,
+        string CardFill, string CardBorder, Visibility SuggestedVisibility,
+        Visibility ProxyBadgeVisibility, string ProxyBadgeText)
+    {
+        public string AccessibleName => $"{Name}（{Source}）定向代理";
+    }
     private sealed record ClaudeCodeRowItem(
         string Path, string Title, string BadgeText, string Detail, Visibility DetailVisibility,
         string CardFill, string CardBorder, string BadgeFill, string BadgeInk,
@@ -74,12 +85,15 @@ public partial class MainWindow : Window
     private bool _cleaningDesktop;
     private bool _refreshingCli;
     private bool _togglingCli;
+    private bool _refreshingMcp;
+    private bool _togglingMcp;
     private bool _updating;
     private bool _autoCheckedOk;
     private bool _tunnelRetryScheduled;
     private string? _notifiedUpdateVersion;
     private UpdateCheckResult? _pendingUpdate;
     private IntegrationStatus? _cliIntegration;
+    private IReadOnlyList<McpServerEntry> _mcpServers = Array.Empty<McpServerEntry>();
     private DesktopCleanupReport? _lastCleanupInspect;
     private Forms.NotifyIcon? _tray;
     private Forms.ToolStripMenuItem? _trayLaunch;
@@ -135,7 +149,11 @@ public partial class MainWindow : Window
         }
         Update(_state);
         RefreshClaudeCodeSummary();
-        if (controller is null) ApplyOfflineCliIntegration();
+        if (controller is null)
+        {
+            ApplyOfflineCliIntegration();
+            ApplyOfflineMcpServers();
+        }
         if (controller is not null && Saved.AutoCheckUpdates)
             _autoUpdateTimer.Start();
     }
@@ -300,6 +318,7 @@ public partial class MainWindow : Window
         {
             RefreshClaudeCodeSummary();
             RefreshCliIntegration();
+            RefreshMcpServers();
         }
         SyncDiagnosticTimer();
         Viewport.ScrollToHome();
@@ -448,6 +467,15 @@ public partial class MainWindow : Window
     private static string Display(string? value, string fallback = "待检测")
         => string.IsNullOrWhiteSpace(value) ? fallback : value;
 
+    private static string FormatUtcOffset(DateTime local)
+    {
+        var offset = TimeZoneInfo.Local.GetUtcOffset(local);
+        string sign = offset >= TimeSpan.Zero ? "+" : "-";
+        return offset.Minutes == 0
+            ? $"UTC{sign}{Math.Abs(offset.Hours)}"
+            : $"UTC{sign}{Math.Abs(offset.Hours)}:{Math.Abs(offset.Minutes):00}";
+    }
+
     private static GuardState Verified(Dashboard d)
     {
         if (!d.RulesOk) return GuardState.Unknown;
@@ -488,8 +516,17 @@ public partial class MainWindow : Window
         LocalProxy.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
             : Saved.FixedPort is >= 30000 and <= 46000 ? $"固定 127.0.0.1:{Saved.FixedPort}（未就绪）"
             : "未就绪";
-        LastCheck.Text = next.CheckedAt?.ToLocalTime().ToString("MM-dd  HH:mm:ss") ?? "尚未检测";
+        if (next.CheckedAt is DateTime checkedAt)
+        {
+            var local = checkedAt.ToLocalTime();
+            LastCheck.Text = $"{local:MM-dd HH:mm:ss} {FormatUtcOffset(local)}";
+        }
+        else
+        {
+            LastCheck.Text = "尚未检测";
+        }
         Connection.Text = Display(next.Connection, "未观测");
+        UpdateHeroGuide(current, next);
         ServiceSetupCard.Visibility = next.RulesOk ? Visibility.Collapsed : Visibility.Visible;
         ServiceRunningBadge.Visibility = next.RulesOk ? Visibility.Visible : Visibility.Collapsed;
         bool showHygiene = !string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0;
@@ -517,9 +554,9 @@ public partial class MainWindow : Window
             riskMessages.Add(next.MitmWarning);
             highRisk = true;
         }
-        if (next.ChildLeakCount > 0)
+        if (next.HighRiskChildLeakCount > 0)
         {
-            riskMessages.Add($"发现 {next.ChildLeakCount} 个 Claude 派生子进程直连外网，请查看下方「运行环境与防漏风险」。");
+            riskMessages.Add($"发现 {next.HighRiskChildLeakCount} 个高危 Claude 派生子进程直连外网，请查看下方「运行环境与防漏风险」。");
             highRisk = true;
         }
         if (!string.IsNullOrWhiteSpace(next.IpStabilityAlert))
@@ -677,6 +714,11 @@ public partial class MainWindow : Window
             ? "连接保护服务后可清理残留 Claude 辅助进程。"
             : "安全结束残留的 Claude Desktop 孤儿辅助进程";
         RefreshCliIntegrationButton.IsEnabled = _controller is not null && !_busy && !_refreshingCli && !_togglingCli;
+        RefreshMcpButton.IsEnabled = _controller is not null && !_busy && !_refreshingMcp && !_togglingMcp;
+        RestoreAllMcpButton.IsEnabled = _controller is not null && !_busy && !_refreshingMcp && !_togglingMcp && _mcpServers.Any(m => m.ProxyEnabled);
+        RestoreAllMcpButton.ToolTip = _controller is null ? "连接保护服务后可管理本地 MCP 定向代理。"
+            : _mcpServers.Any(m => m.ProxyEnabled) ? "无损还原所有由本工具启用定向代理的 MCP 配置"
+            : "当前尚未对任何本地 MCP 启用定向代理。";
         bool cliToggleReady = _controller is not null && !_busy && !_refreshingCli && !_togglingCli && _cliIntegration is not null;
         PsIntegrationButton.IsEnabled = HookIntegrationButton.IsEnabled = IdeEnvButton.IsEnabled = cliToggleReady;
         PsIntegrationButton.ToolTip = _controller is null ? "连接保护服务后可管理 PowerShell 集成。"
@@ -710,12 +752,96 @@ public partial class MainWindow : Window
         RouteAction.IsEnabled = !(_busy && !Block.IsEnabled);
     }
 
+    private void UpdateHeroGuide(GuardState current, Dashboard next)
+    {
+        if (current is not (GuardState.Audit or GuardState.Blocked))
+        {
+            if (HeroGuideBar.Visibility == Visibility.Visible)
+                HeroGuideToggle.IsChecked = false;
+            HeroGuideBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+        string reason = next.Reason ?? "";
+        if (current == GuardState.Audit)
+        {
+            HeroGuideBar.Background = WarnFill;
+            HeroGuideBar.BorderBrush = WarnBorder;
+            HeroGuideHint.Foreground = WarnInk;
+            HeroGuideHint.Text = "当前处于「保护未验证」测试状态（橙色）";
+            HeroGuideText.Text = "原因：当前安装的 Claude Desktop 版本尚未完成本机抓包验收（常见于首次安装服务，或 Claude Desktop 自动更新到新版本）。橙色状态仅供隔离环境抓包测试使用；请点击下方「查看验证指南」完成验收后再正常使用。";
+            HeroGuideProxyBtn.Visibility = Visibility.Collapsed;
+            HeroGuideSettingsBtn.Visibility = Visibility.Visible;
+            HeroGuideDocBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            bool exitPolicyBlock = reason.Contains("禁区", StringComparison.Ordinal) ||
+                reason.Contains("不支持", StringComparison.Ordinal) ||
+                reason.Contains("白名单", StringComparison.Ordinal) ||
+                reason.Contains("锁定", StringComparison.Ordinal) ||
+                reason.Contains("出口", StringComparison.Ordinal) ||
+                reason.Contains("熔断", StringComparison.Ordinal);
+            HeroGuideBar.Background = ErrorFill;
+            HeroGuideBar.BorderBrush = ErrorBorder;
+            HeroGuideHint.Foreground = ErrorInk;
+            if (exitPolicyBlock)
+            {
+                HeroGuideHint.Text = "出口风控已触发自动熔断阻断（红色）";
+                HeroGuideText.Text = "原因：当前代理出口地区进入不支持区域，或偏离您设置的允许国家/锁定出口 IP 策略，WFP 已自动阻断 Claude 联网以保护账号安全。请在代理客户端切换到合规的住宅/ISP 节点，或在「设置 → 出口风控与自动熔断」中调整规则。";
+                HeroGuideProxyBtn.Visibility = Visibility.Visible;
+                HeroGuideSettingsBtn.Visibility = Visibility.Visible;
+                HeroGuideDocBtn.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                HeroGuideHint.Text = "上游代理暂不可达，已保持防漏阻断（红色）";
+                HeroGuideText.Text = "原因：未能连接到代理客户端配置的节点、本地代理端口或 VPN 虚拟网卡，WFP 已自动切断 Claude 出网以防止宿主机直连泄露。请检查代理客户端是否运行并选中可用节点，或在「代理管理」中核对配置文件/端口设置。";
+                HeroGuideProxyBtn.Visibility = Visibility.Visible;
+                HeroGuideSettingsBtn.Visibility = Visibility.Collapsed;
+                HeroGuideDocBtn.Visibility = Visibility.Collapsed;
+            }
+        }
+        HeroGuideBar.Visibility = Visibility.Visible;
+    }
+
     private void RenderIp()
     {
         bool live = Verified(_state) is GuardState.Protected or GuardState.Audit;
         Country.Text = !live ? "未连接" : Display(LocationFormatter.CountryName(_state.Country), "查询中…");
         Ip.Text = !live ? "—" :
             IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : "查询中…";
+        if (live)
+        {
+            var metaParts = new List<string>(2);
+            if (!string.IsNullOrWhiteSpace(_state.Location))
+                metaParts.Add(_state.Location.Trim());
+            string asnPart = _state.Asn > 0 && !string.IsNullOrWhiteSpace(_state.AsnOrg)
+                ? $"AS{_state.Asn} {_state.AsnOrg.Trim()}"
+                : _state.Asn > 0 ? $"AS{_state.Asn}"
+                : !string.IsNullOrWhiteSpace(_state.AsnOrg) ? _state.AsnOrg.Trim()
+                : "";
+            if (asnPart.Length > 0) metaParts.Add(asnPart);
+            if (metaParts.Count > 0)
+            {
+                IpMetaText.Text = string.Join(" · ", metaParts);
+                IpMetaText.Visibility = Visibility.Visible;
+            }
+            else if (Ip.Text == "查询中…")
+            {
+                IpMetaText.Text = "正在查询归属信息…";
+                IpMetaText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                IpMetaText.Text = "";
+                IpMetaText.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            IpMetaText.Text = "";
+            IpMetaText.Visibility = Visibility.Collapsed;
+        }
         if (live && !string.IsNullOrWhiteSpace(_state.AsnTier))
         {
             AsnTierText.Text = $"网络属性：{_state.AsnTier}";
@@ -1357,6 +1483,208 @@ public partial class MainWindow : Window
         });
     }
 
+    private void JumpToCliIntegrationClicked(object sender, RoutedEventArgs e)
+    {
+        if (_exiting) return;
+        bool alreadyOnSettings = SettingsNav.IsChecked == true;
+        SettingsNav.IsChecked = true;
+        if (alreadyOnSettings) RefreshCliIntegration();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_exiting || SettingsPage.Visibility != Visibility.Visible) return;
+            CliIntegrationSection.UpdateLayout();
+            double relativeTop = CliIntegrationSection.TranslatePoint(new Point(0, 0), Viewport).Y;
+            double targetOffset = Math.Max(0, Viewport.VerticalOffset + relativeTop - 16);
+            Viewport.ScrollToVerticalOffset(targetOffset);
+            PulseHighlight(ClaudeCodeCard);
+        });
+    }
+
+    private void JumpToMcpProxyClicked(object sender, RoutedEventArgs e)
+    {
+        if (_exiting) return;
+        bool alreadyOnSettings = SettingsNav.IsChecked == true;
+        SettingsNav.IsChecked = true;
+        if (alreadyOnSettings) RefreshMcpServers();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_exiting || SettingsPage.Visibility != Visibility.Visible) return;
+            McpProxyCard.UpdateLayout();
+            double relativeTop = McpProxyCard.TranslatePoint(new Point(0, 0), Viewport).Y;
+            double targetOffset = Math.Max(0, Viewport.VerticalOffset + relativeTop - 12);
+            Viewport.ScrollToVerticalOffset(targetOffset);
+            PulseHighlight(McpProxyCard);
+        });
+    }
+
+    private void ApplyOfflineMcpServers()
+    {
+        _mcpServers = Array.Empty<McpServerEntry>();
+        McpSummaryText.Text = "离线预览模式：连接保护服务后将自动扫描 Claude Desktop 与 ~/.claude.json 中的本地 MCP 服务列表，并支持按需勾选定向代理与无损还原。";
+        McpServerList.ItemsSource = null;
+        McpServerList.Visibility = Visibility.Collapsed;
+    }
+
+    private void RenderMcpServerList(IReadOnlyList<McpServerEntry> entries, bool interactive = true)
+    {
+        _mcpServers = entries;
+        if (entries.Count == 0)
+        {
+            McpSummaryText.Text = "未在 Claude Desktop 配置或 ~/.claude.json 中发现 mcpServers 配置。新增本地 MCP 后点击「刷新列表」即可按需配置定向代理。";
+            McpServerList.ItemsSource = null;
+            McpServerList.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int enabledCount = entries.Count(e => e.ProxyEnabled);
+        McpSummaryText.Text = enabledCount > 0
+            ? $"共发现 {entries.Count} 个本地 MCP 服务：已为 {enabledCount} 个启用定向代理，其余保持原样不改动。"
+            : $"共发现 {entries.Count} 个本地 MCP 服务：当前全部保持原样（未注入代理）。仅需为要经专用通道出海的 MCP 勾选。";
+        bool canToggle = interactive && _controller is not null && !_busy && !_togglingMcp && !_refreshingMcp;
+        var rows = entries.Select(e =>
+        {
+            bool isDesktop = e.Source.Contains("Desktop", StringComparison.OrdinalIgnoreCase);
+            string portLabel = ExtractProxyHostPort(e.CurrentProxyUrl);
+            return new McpRowItem(
+                e.Source, e.ConfigPath, e.Name,
+                Display(e.CommandSummary, "（未识别启动命令）"),
+                e.ProxyEnabled, canToggle,
+                isDesktop ? "#EBF5F3" : "#E5F0FE",
+                isDesktop ? "#0F6152" : "#215684",
+                e.ProxyEnabled ? "#F4FAF8" : "#F8FAFB",
+                e.ProxyEnabled ? "#BDE2D8" : "#E3ECEE",
+                e.SuggestedRemote ? Visibility.Visible : Visibility.Collapsed,
+                e.ProxyEnabled && portLabel.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
+                portLabel);
+        }).ToArray();
+        if (McpServerList.ItemsSource is not McpRowItem[] prev || !prev.SequenceEqual(rows))
+            McpServerList.ItemsSource = rows;
+        McpServerList.Visibility = Visibility.Visible;
+    }
+
+    private static string ExtractProxyHostPort(string? proxyUrl)
+    {
+        if (string.IsNullOrWhiteSpace(proxyUrl)) return "";
+        if (Uri.TryCreate(proxyUrl.Trim(), UriKind.Absolute, out var uri) && uri.Port > 0)
+            return $"{uri.Host}:{uri.Port}";
+        return proxyUrl.Trim();
+    }
+
+    private void RefreshMcpClicked(object sender, RoutedEventArgs e) => RefreshMcpServers(notify: true);
+
+    private async void RefreshMcpServers(bool notify = false)
+    {
+        if (_controller is null)
+        {
+            ApplyOfflineMcpServers();
+            return;
+        }
+        if (_refreshingMcp || _exiting) return;
+        var controller = _controller;
+        _refreshingMcp = true;
+        if (string.IsNullOrWhiteSpace(McpSummaryText.Text))
+            McpSummaryText.Text = "正在扫描 Claude Desktop 与 Claude Code 的本地 MCP 服务列表…";
+        UpdateActions();
+        try
+        {
+            var entries = await Task.Run(controller.DiscoverMcpServers);
+            if (_exiting) return;
+            RenderMcpServerList(entries);
+            if (notify) Notify($"已刷新本地 MCP 列表（共 {entries.Count} 个）。");
+        }
+        catch (Exception)
+        {
+            if (!_exiting)
+            {
+                McpSummaryText.Text = "读取本地 MCP 配置失败，请检查配置文件权限后重试。";
+                if (notify) Notify("刷新本地 MCP 列表失败。");
+            }
+        }
+        finally
+        {
+            _refreshingMcp = false;
+            if (!_exiting)
+            {
+                RenderMcpServerList(_mcpServers);
+                UpdateActions();
+            }
+        }
+    }
+
+    private async void McpProxyToggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: McpRowItem row } || _controller is null || _togglingMcp || _refreshingMcp || _busy || _exiting)
+            return;
+        bool enable = !row.ProxyEnabled;
+        var controller = _controller;
+        _togglingMcp = true;
+        RenderMcpServerList(_mcpServers);
+        UpdateActions();
+        try
+        {
+            var res = await controller.ToggleMcpServerProxyAsync(row.ConfigPath, row.Name, enable);
+            if (_exiting) return;
+            if (res.AssignedFixedPort is int assignedPort and >= 30000 and <= 46000)
+            {
+                bool prevLoading = _loading;
+                _loading = true;
+                try { FixedPortBox.Text = assignedPort.ToString(); }
+                finally { _loading = prevLoading; }
+            }
+            var entries = await Task.Run(controller.DiscoverMcpServers);
+            if (_exiting) return;
+            RenderMcpServerList(entries);
+            Notify(res.Message);
+        }
+        catch (Exception)
+        {
+            if (!_exiting) Notify(enable ? "启用本地 MCP 定向代理失败。" : "关闭本地 MCP 定向代理失败。");
+        }
+        finally
+        {
+            _togglingMcp = false;
+            if (!_exiting)
+            {
+                RenderMcpServerList(_mcpServers);
+                UpdateActions();
+            }
+        }
+    }
+
+    private async void RestoreAllMcpClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _togglingMcp || _refreshingMcp || _busy || _exiting) return;
+        if (MessageBox.Show(this,
+            "将无损还原所有由 ProxyProtect-Claude 启用定向代理的 MCP 环境变量配置（保留您原有的其他环境变量与非代理 MCP）。修改后重启 Claude 客户端生效。\n\n确认全部还原？",
+            "还原全部 MCP 代理配置", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+        var controller = _controller;
+        _togglingMcp = true;
+        RenderMcpServerList(_mcpServers);
+        UpdateActions();
+        try
+        {
+            var res = await Task.Run(controller.RestoreAllMcpProxies);
+            if (_exiting) return;
+            var entries = await Task.Run(controller.DiscoverMcpServers);
+            if (_exiting) return;
+            RenderMcpServerList(entries);
+            Notify(res.Message);
+        }
+        catch (Exception)
+        {
+            if (!_exiting) Notify("还原本地 MCP 代理配置失败，请检查文件权限后重试。");
+        }
+        finally
+        {
+            _togglingMcp = false;
+            if (!_exiting)
+            {
+                RenderMcpServerList(_mcpServers);
+                UpdateActions();
+            }
+        }
+    }
+
     private void OpenClaudeCodeFolderClicked(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string rawPath } || string.IsNullOrWhiteSpace(rawPath)) return;
@@ -1416,17 +1744,28 @@ public partial class MainWindow : Window
     {
         string detail = binary.Detail ?? "";
         string cause =
-            detail.Contains("损坏", StringComparison.Ordinal) ||
-            detail.Contains("无效", StringComparison.Ordinal) ||
-            detail.Contains("哈希", StringComparison.Ordinal)
+            detail.Contains("校验期间发生变化", StringComparison.Ordinal)
+                ? "该文件在签名校验期间发生变化（可能正在更新或被其他进程写入），请待写入完成后点击右上角「刷新状态」复检；目前已被单独阻断"
+            : detail.Contains("吊销", StringComparison.Ordinal) ||
+              detail.Contains("明确拒绝", StringComparison.Ordinal)
+                ? "该文件的签名证书已被吊销或被系统策略明确拒绝，存在安全风险，已被单独阻断"
+            : detail.Contains("过期", StringComparison.Ordinal) ||
+              detail.Contains("不受系统信任", StringComparison.Ordinal)
+                ? "该文件的签名证书已过期或未被当前 Windows 证书信任链认可，建议升级到官方最新版，目前已被单独阻断"
+            : detail.Contains("哈希不匹配", StringComparison.Ordinal) ||
+              detail.Contains("损坏", StringComparison.Ordinal) ||
+              detail.Contains("无效", StringComparison.Ordinal) ||
+              detail.Contains("哈希", StringComparison.Ordinal)
                 ? "该文件未通过签名完整性校验（常见于旧版下载/写入受损、旧包签名瑕疵或曾被修改），已被单独阻断"
-            : detail.Contains("Anthropic", StringComparison.OrdinalIgnoreCase) ||
-              detail.Contains("签发", StringComparison.Ordinal) ||
-              detail.Contains("签名者", StringComparison.Ordinal)
-                ? "该文件并非由 Anthropic, PBC 官方签发，已被单独阻断"
-            : detail.Contains("无签名", StringComparison.Ordinal) ||
+            : detail.Contains("未包含有效的数字签名", StringComparison.Ordinal) ||
+              detail.Contains("无签名", StringComparison.Ordinal) ||
               detail.Contains("未签名", StringComparison.Ordinal)
                 ? "该文件未包含有效数字签名，已被单独阻断"
+            : detail.Contains("Anthropic", StringComparison.OrdinalIgnoreCase) ||
+              detail.Contains("签发", StringComparison.Ordinal) ||
+              detail.Contains("签名者", StringComparison.Ordinal) ||
+              detail.Contains("非 Claude", StringComparison.OrdinalIgnoreCase)
+                ? "该文件并非由 Anthropic, PBC 官方签发，已被单独阻断"
             : "该文件未通过 Windows 官方签名校验，已被单独阻断";
         string suffix = validCount > 0 ? "；其余已验签副本不受影响。" : "，请先修复或重装官方版本。";
         string explanation = "为什么会阻断：为防止伪造或受损的同名 claude.exe 绕过防漏规则，仅放行通过 Anthropic, PBC 官方数字签名且文件完整的副本。" + cause + suffix;
@@ -1831,7 +2170,11 @@ public partial class MainWindow : Window
                     bool refreshCode = _queuedRefreshCode;
                     _queuedRefreshCode = false;
                     lastResult = await _controller.SaveAsync(target);
-                    if (refreshCode && !_exiting) RefreshClaudeCodeSummary();
+                    if (refreshCode && !_exiting)
+                    {
+                        RefreshClaudeCodeSummary();
+                        RefreshMcpServers();
+                    }
                 }
             }
             finally
@@ -2278,18 +2621,43 @@ public partial class MainWindow : Window
             DropEventList.ItemsSource = drops;
         NoDrops.Visibility = drops.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var childItems = (snapshot.ChildAlerts ?? Array.Empty<ChildConnectionAlert>()).Select(c =>
-            new ChildRowItem(Display(c.ProcessName, "未知进程"), $"PID {c.Pid}", Display(c.ParentRole, "派生进程"),
-                c.RemotePort > 0 ? $"{Display(c.RemoteAddress, "-")}:{c.RemotePort}" : Display(c.RemoteAddress, "-"))
-        ).ToArray();
+        var childAlerts = snapshot.ChildAlerts ?? Array.Empty<ChildConnectionAlert>();
+        var childItems = childAlerts.Select(c =>
+        {
+            string remote = c.RemotePort > 0 ? $"{Display(c.RemoteAddress, "-")}:{c.RemotePort}" : Display(c.RemoteAddress, "-");
+            string reason = (c.RiskReason ?? "").Trim();
+            if (c.HighRisk)
+                return new ChildRowItem(
+                    Display(c.ProcessName, "未知进程"), $"PID {c.Pid}", Display(c.ParentRole, "派生进程"), remote,
+                    "高危外连", "#FEE2DD", "#A82E22", "#FEF2F0", "#F4C7BF", "#9D3026",
+                    reason, "#8E3328", string.IsNullOrEmpty(reason) ? Visibility.Collapsed : Visibility.Visible);
+            return new ChildRowItem(
+                Display(c.ProcessName, "未知进程"), $"PID {c.Pid}", Display(c.ParentRole, "派生进程"), remote,
+                "第三方外连", "#E5F0FE", "#215684", "#F4F8FC", "#D4E4F5", "#1F4B73",
+                reason, "#4A647A", string.IsNullOrEmpty(reason) ? Visibility.Collapsed : Visibility.Visible);
+        }).ToArray();
         if (ChildLeakList.ItemsSource is not ChildRowItem[] prevChildren || !prevChildren.SequenceEqual(childItems))
             ChildLeakList.ItemsSource = childItems;
+        int highRiskCount = childAlerts.Count(c => c.HighRisk);
         bool hasChildLeaks = childItems.Length > 0;
         ChildLeakOkBanner.Visibility = hasChildLeaks ? Visibility.Collapsed : Visibility.Visible;
         ChildLeakList.Visibility = hasChildLeaks ? Visibility.Visible : Visibility.Collapsed;
-        SetBadge(ChildLeakBadge, ChildLeakBadgeText,
-            hasChildLeaks ? $"发现 {childItems.Length} 个派生外网" : "未发现派生外网",
-            hasChildLeaks ? BadgeTone.Error : BadgeTone.Ok);
+        SetGuideToggleVisibility(ChildLeakGuideToggle, hasChildLeaks);
+        if (highRiskCount > 0)
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText,
+                highRiskCount == childItems.Length ? $"发现 {highRiskCount} 个高危外连" : $"高危 {highRiskCount} / 共 {childItems.Length} 个",
+                BadgeTone.Error);
+        else if (hasChildLeaks)
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText, $"第三方外连 {childItems.Length} 个", BadgeTone.Info);
+        else
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText, "未发现派生外网", BadgeTone.Ok);
+    }
+
+    private static void SetGuideToggleVisibility(System.Windows.Controls.Primitives.ToggleButton toggle, bool visible)
+    {
+        if (!visible && toggle.Visibility == Visibility.Visible)
+            toggle.IsChecked = false;
+        toggle.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateConnectionOverview(Dashboard next, LiveStatusSnapshot? liveSnapshot)
@@ -2409,10 +2777,17 @@ public partial class MainWindow : Window
 
         if (liveSnapshot is null)
         {
-            bool childLeak = next.ChildLeakCount > 0;
-            SetBadge(ChildLeakBadge, ChildLeakBadgeText,
-                childLeak ? $"发现 {next.ChildLeakCount} 个派生外网" : "未发现派生外网",
-                childLeak ? BadgeTone.Error : BadgeTone.Ok);
+            if (next.HighRiskChildLeakCount > 0)
+                SetBadge(ChildLeakBadge, ChildLeakBadgeText,
+                    next.ChildLeakCount > next.HighRiskChildLeakCount
+                        ? $"高危 {next.HighRiskChildLeakCount} / 共 {next.ChildLeakCount} 个"
+                        : $"发现 {next.HighRiskChildLeakCount} 个高危外连",
+                    BadgeTone.Error);
+            else if (next.ChildLeakCount > 0)
+                SetBadge(ChildLeakBadge, ChildLeakBadgeText, $"第三方外连 {next.ChildLeakCount} 个", BadgeTone.Info);
+            else
+                SetBadge(ChildLeakBadge, ChildLeakBadgeText, "未发现派生外网", BadgeTone.Ok);
+            SetGuideToggleVisibility(ChildLeakGuideToggle, next.ChildLeakCount > 0);
         }
 
         bool coworkRunning = liveSnapshot?.CoworkVmRunning ?? next.CoworkVmWarning;
@@ -2424,6 +2799,7 @@ public partial class MainWindow : Window
             coworkWarn ? BadgeTone.Warn : coworkRunning ? BadgeTone.Info : BadgeTone.Muted);
         EnvCoworkDetail.Text = coworkDetail;
         EnvCoworkDetail.Foreground = coworkWarn ? WarnInk : (Brush)FindResource("Secondary");
+        SetGuideToggleVisibility(CoworkGuideToggle, coworkRunning || coworkWarn);
 
         bool policyActive = liveSnapshot?.DesktopPolicyActive ?? next.DesktopPolicyActive;
         string policyDetail = Display(liveSnapshot?.DesktopPolicyDetail,
@@ -2450,6 +2826,7 @@ public partial class MainWindow : Window
         EnvStabilityDetail.Text = stabilitySummary;
         EnvStabilityDetail.Foreground = stabTone == BadgeTone.Error ? ErrorInk
             : stabTone == BadgeTone.Warn ? WarnInk : (Brush)FindResource("Secondary");
+        SetGuideToggleVisibility(StabilityGuideToggle, stabTone is BadgeTone.Warn or BadgeTone.Error or BadgeTone.Info);
 
         string envSummary = Display(liveSnapshot?.EnvPollutionSummary, "等待检测 Claude Code 环境变量污染状态。");
         var (envLabel, envTone) = _controller is null || envSummary.Contains("离线预览", StringComparison.Ordinal) || envSummary.Contains("等待检测", StringComparison.Ordinal)
@@ -2460,6 +2837,7 @@ public partial class MainWindow : Window
         SetBadge(EnvPollutionBadge, EnvPollutionBadgeText, envLabel, envTone);
         EnvPollutionDetail.Text = envSummary;
         EnvPollutionDetail.Foreground = envTone == BadgeTone.Warn ? WarnInk : (Brush)FindResource("Secondary");
+        SetGuideToggleVisibility(PollutionGuideToggle, envTone == BadgeTone.Warn);
     }
 
     private void RefreshHistory()
@@ -2469,9 +2847,10 @@ public partial class MainWindow : Window
             var logs = _controller?.Logs ?? Array.Empty<LogEntry>();
             if (History.ItemsSource is not LogEntry[] previous || !previous.SequenceEqual(logs))
                 History.ItemsSource = logs.ToArray();
+            string tz = FormatUtcOffset(DateTime.Now);
             HistoryHint.Text = Saved.RetentionDays == 0
-                ? $"永不按时间清理（最多 500 条），共 {logs.Count} 条。新记录包含完整出口 IP。"
-                : $"保留 {Saved.RetentionDays} 天，共 {logs.Count} 条。新记录包含完整出口 IP。";
+                ? $"永不按时间清理（最多 500 条），共 {logs.Count} 条。新记录包含完整出口 IP，本机时区：{tz}。"
+                : $"保留 {Saved.RetentionDays} 天，共 {logs.Count} 条。新记录包含完整出口 IP，本机时区：{tz}。";
             ClearLogs.IsEnabled = ExportLogs.IsEnabled = logs.Count > 0;
             NoLogs.Text = "暂无保护记录";
             NoLogs.Visibility = logs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -2543,6 +2922,74 @@ public partial class MainWindow : Window
             ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.1.0", "v1.1.0",
                 "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0", "", "",
                 "发现新版本 v1.1.0，点击「立即更新」将下载校验并自动更新。"), userInitiated: true);
+        }
+        else if (string.Equals(tab, "0-v104", StringComparison.OrdinalIgnoreCase))
+        {
+            _tabs[0].IsChecked = true;
+            Update(_state with
+            {
+                State = GuardState.Protected,
+                Reason = "当前由专用代理通道保护，已确认阻断规则与版本验收。",
+                Mode = "系统代理",
+                Node = "Demo-Residential-Node",
+                Country = "JP",
+                Ip = "198.51.100.42",
+                CheckedAt = DateTime.UtcNow,
+                RulesOk = true,
+                TunnelOk = true,
+                ProcessOk = true,
+                TunnelPort = 34567,
+                Location = "日本 · 东京",
+                AsnTier = ExitPolicy.TierResidentialIsp,
+                Asn = 64512,
+                AsnOrg = "Example ISP",
+                ClaudeCodeAllowed = 4,
+                ClaudeCodeInvalid = 1,
+                ChildLeakCount = 2,
+                HighRiskChildLeakCount = 1
+            });
+            ChildLeakList.ItemsSource = new ChildRowItem[]
+            {
+                new("chrome.exe", "PID 14208", "MCP 浏览器", "160.79.104.10:443", "高危外连", "#FEE2DD", "#A82E22", "#FEF2F0", "#F4C7BF", "#9D3026",
+                    "浏览器子进程直连外网，若在其中打开 claude.ai 会暴露宿主机 IP", "#8E3328", Visibility.Visible),
+                new("node.exe", "PID 18924", "MCP 工具", "140.82.121.4:443", "第三方外连", "#E5F0FE", "#215684", "#F4F8FC", "#D4E4F5", "#1F4B73",
+                    "第三方服务外连（一般不影响 Anthropic 封号；如需加速出海可为其启用定向 MCP 代理）", "#4A647A", Visibility.Visible)
+            };
+            ChildLeakOkBanner.Visibility = Visibility.Collapsed;
+            ChildLeakList.Visibility = Visibility.Visible;
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText, "高危 1 / 共 2 个", BadgeTone.Error);
+            SetGuideToggleVisibility(ChildLeakGuideToggle, true);
+            ChildLeakGuideToggle.IsChecked = true;
+            SetBadge(EnvCoworkBadge, EnvCoworkBadgeText, "运行中", BadgeTone.Info);
+            EnvCoworkDetail.Text = "CoworkVMService 后台服务待命中。";
+            SetGuideToggleVisibility(CoworkGuideToggle, true);
+        }
+        else if (string.Equals(tab, "0-audit", StringComparison.OrdinalIgnoreCase))
+        {
+            _tabs[0].IsChecked = true;
+            Update(_state with
+            {
+                State = GuardState.Audit,
+                Reason = "当前 Claude Desktop 版本尚未完成抓包验收，仅限隔离测试。",
+                RulesOk = true,
+                TunnelOk = true,
+                ProcessOk = false,
+                TunnelPort = 34567
+            });
+            HeroGuideToggle.IsChecked = true;
+        }
+        else if (string.Equals(tab, "4-mcp", StringComparison.OrdinalIgnoreCase))
+        {
+            _tabs[4].IsChecked = true;
+            Update(_state with { State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 34567 });
+            RenderMcpServerList(
+            [
+                new("Claude Desktop", @"C:\Users\Demo\AppData\Roaming\Claude\claude_desktop_config.json", "playwright", "npx -y @playwright/mcp@latest", true, "http://127.0.0.1:34567", true),
+                new("Claude Code", @"C:\Users\Demo\.claude.json", "fetch", "uvx mcp-server-fetch", false, "", true),
+                new("Claude Desktop", @"C:\Users\Demo\AppData\Roaming\Claude\claude_desktop_config.json", "filesystem", "npx -y @modelcontextprotocol/server-filesystem", false, "", false)
+            ], interactive: false);
+            McpProxyCard.BorderBrush = HighlightBorderBrush;
+            McpProxyCard.BorderThickness = new Thickness(1.6);
         }
         else if (string.Equals(tab, "0-invalid", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(tab, "0-highlight", StringComparison.OrdinalIgnoreCase) ||

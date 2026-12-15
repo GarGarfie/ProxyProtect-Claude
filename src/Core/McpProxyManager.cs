@@ -1,0 +1,702 @@
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Unicode;
+
+namespace RouteProtect.Core;
+
+public sealed record McpServerEntry(
+    string Source,
+    string ConfigPath,
+    string Name,
+    string CommandSummary,
+    bool ProxyEnabled,
+    string CurrentProxyUrl,
+    bool SuggestedRemote);
+
+public sealed record McpProxyActionResult(
+    bool Ok,
+    string Message,
+    int? AssignedFixedPort = null);
+
+public static class McpProxyManager
+{
+    private const int MaxConfigBytes = 4 * 1024 * 1024;
+    private const string NoProxyDefault = "localhost,127.0.0.1,::1";
+    private const string BackupSuffix = ".ppc-mcp-bak";
+
+    private static readonly object Sync = new();
+
+    private static readonly string[] ManagedKeys =
+    [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "NODE_USE_ENV_PROXY"
+    ];
+
+    private static readonly string[] RemoteHintKeywords =
+    [
+        "playwright", "puppeteer", "browser", "chrome", "fetch", "web", "search",
+        "github", "notion", "linear", "slack", "google", "tavily", "exa",
+        "firecrawl", "brave", "perplexity"
+    ];
+
+    private static readonly HashSet<string> SecretArgFlags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "--api-key", "--apikey", "--token", "--access-token", "--auth-token",
+        "--secret", "--password", "--passwd", "--pwd", "--auth", "--bearer",
+        "--key", "-k", "-p", "--cookie", "--header", "-H", "--authorization"
+    };
+
+    private static readonly string[] SecretKeyHints =
+    [
+        "key", "token", "secret", "pass", "pwd", "auth", "cookie", "credential", "bearer", "jwt", "pat"
+    ];
+
+    private static readonly string[] SecretValuePrefixes =
+    [
+        "sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "xoxa-",
+        "AIza", "AKIA", "ASIA", "eyJ", "Bearer ", "Basic ", "ntn_", "secret_", "lin_api_", "tvly-", "fc-"
+    ];
+
+    private static readonly JsonDocumentOptions StrictJson = new()
+    {
+        CommentHandling = JsonCommentHandling.Disallow,
+        AllowTrailingCommas = false
+    };
+
+    private static readonly JsonSerializerOptions JsonFormat = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.Create(
+            UnicodeRanges.BasicLatin,
+            UnicodeRanges.CjkUnifiedIdeographs,
+            UnicodeRanges.CjkSymbolsandPunctuation,
+            UnicodeRanges.HalfwidthandFullwidthForms,
+            UnicodeRanges.GeneralPunctuation)
+    };
+
+    private sealed class ManagedStateFile
+    {
+        public Dictionary<string, ManagedEntry> Managed { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class ManagedEntry
+    {
+        public string ConfigPath { get; set; } = "";
+        public string ServerName { get; set; } = "";
+        public int Port { get; set; }
+        public bool EnvExisted { get; set; }
+        public Dictionary<string, string?> OriginalEnv { get; set; } = new(StringComparer.Ordinal);
+    }
+
+    private static string DefaultStatePath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "ProxyProtect-Claude",
+        "mcp-proxy-state.json");
+
+    private static IReadOnlyList<(string Source, string Path)> DefaultConfigSources()
+    {
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+        var candidates = new List<(string Source, string Path)>();
+        if (!string.IsNullOrWhiteSpace(roaming))
+            candidates.Add(("Claude Desktop", Path.Combine(roaming, "Claude", "claude_desktop_config.json")));
+        if (!string.IsNullOrWhiteSpace(local))
+        {
+            candidates.Add(("Claude Desktop", Path.Combine(local, "Claude-Data", "claude_desktop_config.json")));
+            candidates.Add(("Claude Desktop", Path.Combine(local, "Claude-Data", "claude_pzs8sxrjxfjjc", "claude_desktop_config.json")));
+            candidates.Add(("Claude Desktop", Path.Combine(local, "Packages", GuardProtocol.Family, "LocalCache", "Roaming", "Claude", "claude_desktop_config.json")));
+        }
+        if (!string.IsNullOrWhiteSpace(profile))
+            candidates.Add(("Claude Code", Path.Combine(profile, ".claude.json")));
+
+        var dedup = new List<(string Source, string Path)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (source, rawPath) in candidates)
+        {
+            try
+            {
+                string full = Path.GetFullPath(rawPath);
+                if (seen.Add(full)) dedup.Add((source, full));
+            }
+            catch { }
+        }
+        return dedup;
+    }
+
+    public static IReadOnlyList<McpServerEntry> Discover() =>
+        DiscoverAt(DefaultConfigSources(), DefaultStatePath());
+
+    internal static IReadOnlyList<McpServerEntry> DiscoverAt(
+        IReadOnlyList<(string Source, string Path)> configSources,
+        string stateFilePath)
+    {
+        var results = new List<McpServerEntry>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ManagedStateFile state;
+        lock (Sync)
+            state = LoadState(stateFilePath);
+
+        foreach (var (source, rawPath) in configSources)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) continue;
+            string fullPath;
+            try { fullPath = Path.GetFullPath(rawPath); }
+            catch { continue; }
+            if (!seenPaths.Add(fullPath)) continue;
+            if (!ClaudeCode.IsSafeLocalFile(fullPath)) continue;
+
+            JsonObject? root = TryReadJsonObject(fullPath);
+            if (root?["mcpServers"] is not JsonObject servers) continue;
+
+            foreach (var kv in servers)
+            {
+                string name = (kv.Key ?? "").Trim();
+                if (name.Length == 0 || kv.Value is not JsonObject serverObj) continue;
+
+                string summary = BuildCommandSummary(serverObj, out bool remoteHint);
+                bool suggestedRemote = remoteHint || ContainsRemoteHint(name);
+
+                string currentProxy = "";
+                if (serverObj["env"] is JsonObject envObj)
+                {
+                    currentProxy = (envObj["HTTPS_PROXY"]?.ToString()
+                        ?? envObj["https_proxy"]?.ToString()
+                        ?? envObj["HTTP_PROXY"]?.ToString()
+                        ?? envObj["ALL_PROXY"]?.ToString()
+                        ?? "").Trim();
+                }
+
+                bool managed = state.Managed.ContainsKey(StateKey(fullPath, name));
+                bool proxyEnabled = managed || IsLoopbackTunnelProxyUrl(currentProxy);
+
+                results.Add(new McpServerEntry(
+                    source,
+                    fullPath,
+                    name,
+                    summary,
+                    proxyEnabled,
+                    currentProxy,
+                    suggestedRemote));
+            }
+        }
+
+        return results
+            .OrderByDescending(e => e.ProxyEnabled)
+            .ThenByDescending(e => e.SuggestedRemote)
+            .ThenBy(e => e.Source, StringComparer.Ordinal)
+            .ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public static McpProxyActionResult SetServerProxy(string configPath, string serverName, bool enable, int port)
+    {
+        var allowed = DefaultConfigSources().Select(s => s.Path).ToArray();
+        return SetServerProxyAt(configPath, serverName, enable, port, DefaultStatePath(), allowed);
+    }
+
+    internal static McpProxyActionResult SetServerProxyAt(
+        string configPath,
+        string serverName,
+        bool enable,
+        int port,
+        string stateFilePath,
+        IReadOnlyList<string>? allowedConfigPaths = null)
+    {
+        if (string.IsNullOrWhiteSpace(serverName))
+            return new(false, "MCP 服务名称不能为空。");
+        if (enable && port is < 30000 or > 46000)
+            return new(false, "专用通道端口必须位于 30000-46000 之间。");
+        if (!CliIntegration.IsSafeWriteTarget(configPath, out string fullConfigPath) ||
+            !ClaudeCode.IsSafeLocalFile(fullConfigPath))
+            return new(false, "MCP 配置文件不存在、不受信任或包含符号链接，已拒绝修改。");
+        if (allowedConfigPaths is not null &&
+            !allowedConfigPaths.Any(p => p.Equals(fullConfigPath, StringComparison.OrdinalIgnoreCase)))
+            return new(false, "目标路径不在受信任的 Claude MCP 配置文件列表中，已拒绝修改。");
+
+        lock (Sync)
+        {
+            return SetServerProxyLocked(fullConfigPath, serverName.Trim(), enable, port, stateFilePath);
+        }
+    }
+
+    public static McpProxyActionResult SyncManagedPort(int newPort) =>
+        SyncManagedPortAt(newPort, DefaultStatePath());
+
+    internal static McpProxyActionResult SyncManagedPortAt(int newPort, string stateFilePath)
+    {
+        if (newPort is < 30000 or > 46000)
+            return new(false, "专用通道端口必须位于 30000-46000 之间。");
+
+        lock (Sync)
+        {
+            if (!File.Exists(stateFilePath))
+                return new(true, "当前无已启用的定向 MCP 代理。");
+
+            var state = LoadState(stateFilePath);
+            if (state.Managed.Count == 0)
+                return new(true, "当前无已启用的定向 MCP 代理。");
+
+            int updated = 0, failed = 0;
+            foreach (var entry in state.Managed.Values.ToArray())
+            {
+                if (entry.Port == newPort) continue;
+                if (!ClaudeCode.IsSafeLocalFile(entry.ConfigPath)) continue;
+                var res = SetServerProxyLocked(entry.ConfigPath, entry.ServerName, enable: true, newPort, stateFilePath);
+                if (res.Ok) updated++;
+                else failed++;
+            }
+
+            if (failed > 0 && updated == 0)
+                return new(false, $"未能同步更新定向 MCP 代理端口（{failed} 项失败）。");
+            return new(true, updated > 0
+                ? $"已同步更新 {updated} 个 MCP 服务的定向代理端口至 127.0.0.1:{newPort}。"
+                : "所有已启用的定向 MCP 代理端口均为最新。");
+        }
+    }
+
+    public static McpProxyActionResult RestoreAll() =>
+        RestoreAllAt(DefaultStatePath());
+
+    internal static McpProxyActionResult RestoreAllAt(string stateFilePath)
+    {
+        lock (Sync)
+        {
+            if (!File.Exists(stateFilePath))
+                return new(true, "当前无需要还原的定向 MCP 代理。");
+
+            var state = LoadState(stateFilePath);
+            if (state.Managed.Count == 0)
+                return new(true, "当前无需要还原的定向 MCP 代理。");
+
+            int restored = 0, failed = 0;
+            foreach (var (key, entry) in state.Managed.ToArray())
+            {
+                if (!File.Exists(entry.ConfigPath))
+                {
+                    var latest = LoadState(stateFilePath);
+                    if (latest.Managed.Remove(key))
+                        TrySaveState(stateFilePath, latest);
+                    restored++;
+                    continue;
+                }
+
+                var res = SetServerProxyLocked(entry.ConfigPath, entry.ServerName, enable: false, 0, stateFilePath);
+                if (res.Ok) restored++;
+                else failed++;
+            }
+
+            if (failed > 0)
+                return new(false, $"已还原 {restored} 个 MCP 服务，{failed} 个未能还原，请检查配置文件权限与格式。");
+            return new(true, $"已还原全部 {restored} 个 MCP 服务的定向代理配置，重启对应 Claude 客户端后生效。");
+        }
+    }
+
+    private static McpProxyActionResult SetServerProxyLocked(
+        string fullConfigPath,
+        string serverName,
+        bool enable,
+        int port,
+        string stateFilePath)
+    {
+        if (!TryReadStrictJsonObject(fullConfigPath, out var root, out string readErr))
+            return new(false, readErr);
+
+        if (root["mcpServers"] is not JsonObject servers ||
+            servers[serverName] is not JsonObject serverObj)
+            return new(false, $"未在配置中找到 MCP 服务「{serverName}」。");
+
+        if (serverObj["env"] is not null && serverObj["env"] is not JsonObject)
+            return new(false, $"MCP 服务「{serverName}」的 env 字段结构异常，已中止修改以避免覆盖配置。");
+
+        var state = LoadState(stateFilePath);
+        string key = StateKey(fullConfigPath, serverName);
+
+        if (enable)
+        {
+            if (!EnsureOneTimeBackup(fullConfigPath))
+                return new(false, "无法安全创建 .ppc-mcp-bak 原始备份文件，已中止修改。");
+
+            var existingEnv = serverObj["env"] as JsonObject;
+            if (!state.Managed.TryGetValue(key, out var managedEntry))
+            {
+                var orig = new Dictionary<string, string?>(StringComparer.Ordinal);
+                foreach (var k in ManagedKeys)
+                    orig[k] = existingEnv is not null && existingEnv.ContainsKey(k) ? existingEnv[k]?.ToString() : null;
+                managedEntry = new ManagedEntry
+                {
+                    ConfigPath = fullConfigPath,
+                    ServerName = serverName,
+                    Port = port,
+                    EnvExisted = existingEnv is not null,
+                    OriginalEnv = orig
+                };
+            }
+            else
+            {
+                managedEntry.Port = port;
+            }
+
+            if (existingEnv is null)
+            {
+                existingEnv = new JsonObject();
+                serverObj["env"] = existingEnv;
+            }
+
+            string proxyUrl = $"http://127.0.0.1:{port}";
+            existingEnv["HTTP_PROXY"] = proxyUrl;
+            existingEnv["HTTPS_PROXY"] = proxyUrl;
+            existingEnv["ALL_PROXY"] = proxyUrl;
+            existingEnv["NO_PROXY"] = NoProxyDefault;
+            existingEnv["NODE_USE_ENV_PROXY"] = "1";
+
+            try
+            {
+                WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
+                state.Managed[key] = managedEntry;
+                if (!TrySaveState(stateFilePath, state))
+                    return new(false, "已写入 MCP 配置，但保存管理状态文件失败。");
+                return new(true, $"已为 MCP「{serverName}」启用定向代理（127.0.0.1:{port}），重启对应 Claude 客户端后生效。");
+            }
+            catch
+            {
+                return new(false, "写入 MCP 配置文件失败，请检查文件权限或是否被占用。");
+            }
+        }
+        else
+        {
+            var envObj = serverObj["env"] as JsonObject;
+            bool changed = false;
+
+            if (state.Managed.TryGetValue(key, out var managedEntry))
+            {
+                if (envObj is not null)
+                {
+                    foreach (var k in ManagedKeys)
+                    {
+                        if (managedEntry.OriginalEnv.TryGetValue(k, out var origVal) && origVal is not null)
+                        {
+                            if (!string.Equals(envObj[k]?.ToString(), origVal, StringComparison.Ordinal))
+                            {
+                                envObj[k] = origVal;
+                                changed = true;
+                            }
+                        }
+                        else if (envObj.Remove(k))
+                        {
+                            changed = true;
+                        }
+                    }
+
+                    if (!managedEntry.EnvExisted && envObj.Count == 0)
+                    {
+                        serverObj.Remove("env");
+                        changed = true;
+                    }
+                }
+
+                try
+                {
+                    if (changed)
+                        WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
+                    state.Managed.Remove(key);
+                    TrySaveState(stateFilePath, state);
+                    return new(true, $"已还原 MCP「{serverName}」的代理配置，重启对应 Claude 客户端后生效。");
+                }
+                catch
+                {
+                    return new(false, "还原 MCP 配置文件失败，请检查文件权限。");
+                }
+            }
+
+            if (envObj is not null)
+            {
+                foreach (var k in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy" })
+                {
+                    if (IsLoopbackTunnelProxyUrl(envObj[k]?.ToString()) && envObj.Remove(k))
+                        changed = true;
+                }
+                if (string.Equals(envObj["NO_PROXY"]?.ToString(), NoProxyDefault, StringComparison.OrdinalIgnoreCase) &&
+                    envObj.Remove("NO_PROXY"))
+                    changed = true;
+                if (string.Equals(envObj["NODE_USE_ENV_PROXY"]?.ToString(), "1", StringComparison.Ordinal) &&
+                    envObj.Remove("NODE_USE_ENV_PROXY"))
+                    changed = true;
+                if (changed && envObj.Count == 0)
+                    serverObj.Remove("env");
+            }
+
+            if (!changed)
+                return new(true, $"MCP「{serverName}」当前未配置本工具定向代理。");
+
+            try
+            {
+                WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
+                return new(true, $"已清理 MCP「{serverName}」的本地代理配置，重启对应 Claude 客户端后生效。");
+            }
+            catch
+            {
+                return new(false, "更新 MCP 配置文件失败，请检查文件权限。");
+            }
+        }
+    }
+
+    private static string StateKey(string fullConfigPath, string serverName) =>
+        fullConfigPath.ToLowerInvariant() + "\0" + serverName;
+
+    private static ManagedStateFile LoadState(string stateFilePath)
+    {
+        try
+        {
+            if (!ClaudeCode.IsSafeLocalFile(stateFilePath))
+                return new ManagedStateFile();
+            var info = new FileInfo(stateFilePath);
+            if (info.Length is <= 0 or > MaxConfigBytes)
+                return new ManagedStateFile();
+            var loaded = JsonSerializer.Deserialize<ManagedStateFile>(File.ReadAllBytes(stateFilePath));
+            return loaded is not null ? loaded : new ManagedStateFile();
+        }
+        catch
+        {
+            return new ManagedStateFile();
+        }
+    }
+
+    private static bool TrySaveState(string stateFilePath, ManagedStateFile state)
+    {
+        try
+        {
+            if (!CliIntegration.IsSafeWriteTarget(stateFilePath, out string fullStatePath))
+                return false;
+            string json = JsonSerializer.Serialize(state, JsonFormat) + "\n";
+            WriteFileAtomic(fullStatePath, json);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool EnsureOneTimeBackup(string fullConfigPath)
+    {
+        string backupPath = fullConfigPath + BackupSuffix;
+        if (File.Exists(backupPath)) return true;
+        if (!CliIntegration.IsSafeWriteTarget(backupPath, out string fullBackup)) return false;
+        try
+        {
+            File.Copy(fullConfigPath, fullBackup, overwrite: false);
+            return true;
+        }
+        catch (IOException) when (File.Exists(fullBackup))
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static JsonObject? TryReadJsonObject(string fullPath)
+    {
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (info.Length is <= 0 or > MaxConfigBytes) return null;
+            string raw = File.ReadAllText(fullPath, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return JsonNode.Parse(raw, null, StrictJson) as JsonObject;
+        }
+        catch { return null; }
+    }
+
+    private static bool TryReadStrictJsonObject(string fullPath, out JsonObject root, out string error)
+    {
+        root = new JsonObject();
+        error = "";
+        try
+        {
+            var info = new FileInfo(fullPath);
+            if (info.Length > MaxConfigBytes)
+            {
+                error = "现有 MCP 配置文件过大，已中止修改。";
+                return false;
+            }
+            string raw = File.ReadAllText(fullPath, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                error = "现有 MCP 配置文件为空。";
+                return false;
+            }
+            if (JsonNode.Parse(raw, null, StrictJson) is not JsonObject obj)
+            {
+                error = "现有 MCP 配置文件根节点不是有效的 JSON 对象，已中止修改。";
+                return false;
+            }
+            root = obj;
+            return true;
+        }
+        catch (JsonException)
+        {
+            error = "现有 MCP 配置文件 JSON 格式无效，已中止修改以避免损坏配置。";
+            return false;
+        }
+        catch
+        {
+            error = "无法读取现有 MCP 配置文件，已中止修改。";
+            return false;
+        }
+    }
+
+    private static void WriteFileAtomic(string fullPath, string content)
+    {
+        string? dir = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(dir))
+            throw new IOException("Invalid target directory.");
+        Directory.CreateDirectory(dir);
+        if (!CliIntegration.IsSafeWriteTarget(fullPath, out _))
+            throw new UnauthorizedAccessException("Reparse point detected.");
+
+        string tmpPath = fullPath + ".ppc-tmp-" + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            byte[] data = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+            using (var fs = new FileStream(tmpPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(flushToDisk: true);
+            }
+            File.Move(tmpPath, fullPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
+        }
+    }
+
+    internal static string BuildCommandSummary(JsonObject serverObj, out bool remoteHint)
+    {
+        remoteHint = false;
+        string rawCmd = (serverObj["command"]?.ToString() ?? "").Trim();
+        if (rawCmd.Length == 0)
+        {
+            string rawUrl = (serverObj["url"]?.ToString() ?? "").Trim();
+            if (rawUrl.Length > 0 && Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri))
+            {
+                if (!uri.IsLoopback && !uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                    remoteHint = true;
+                string safeUrl = $"{uri.Scheme}://{uri.Host}{(uri.IsDefaultPort ? "" : ":" + uri.Port)}{uri.AbsolutePath}";
+                return Truncate(safeUrl, 120);
+            }
+            return "未指定启动命令";
+        }
+
+        string displayCmd = rawCmd.Contains('\\') || rawCmd.Contains('/')
+            ? Path.GetFileName(rawCmd)
+            : rawCmd;
+        if (ContainsRemoteHint(rawCmd)) remoteHint = true;
+
+        var parts = new List<string>(3) { Truncate(displayCmd, 48) };
+        if (serverObj["args"] is JsonArray argsArr)
+        {
+            bool skipNext = false;
+            int added = 0;
+            foreach (var node in argsArr)
+            {
+                string rawArg = (node?.ToString() ?? "").Trim();
+                if (rawArg.Length == 0) continue;
+
+                if (skipNext)
+                {
+                    skipNext = false;
+                    continue;
+                }
+                if (SecretArgFlags.Contains(rawArg))
+                {
+                    skipNext = true;
+                    continue;
+                }
+
+                string? safeArg = SanitizeArg(rawArg);
+                if (safeArg is null) continue;
+                if (ContainsRemoteHint(safeArg)) remoteHint = true;
+
+                if (added < 2)
+                {
+                    parts.Add(Truncate(safeArg, 48));
+                    added++;
+                }
+            }
+        }
+
+        return Truncate(string.Join(' ', parts), 120);
+    }
+
+    private static string? SanitizeArg(string arg)
+    {
+        foreach (var prefix in SecretValuePrefixes)
+        {
+            if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return null;
+        }
+
+        if (arg.Contains("://", StringComparison.Ordinal) && Uri.TryCreate(arg, UriKind.Absolute, out var directUri))
+        {
+            if (!string.IsNullOrEmpty(directUri.UserInfo) || !string.IsNullOrEmpty(directUri.Query))
+                return $"{directUri.Scheme}://{directUri.Host}{(directUri.IsDefaultPort ? "" : ":" + directUri.Port)}{directUri.AbsolutePath}";
+            return arg;
+        }
+
+        int eq = arg.IndexOf('=');
+        if (eq > 0)
+        {
+            string lhs = arg[..eq];
+            foreach (var hint in SecretKeyHints)
+            {
+                if (lhs.Contains(hint, StringComparison.OrdinalIgnoreCase))
+                    return lhs + "=***";
+            }
+            string rhs = arg[(eq + 1)..];
+            foreach (var prefix in SecretValuePrefixes)
+            {
+                if (rhs.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return lhs + "=***";
+            }
+            if (rhs.Contains("://", StringComparison.Ordinal) && Uri.TryCreate(rhs, UriKind.Absolute, out var rhsUri) &&
+                (!string.IsNullOrEmpty(rhsUri.UserInfo) || !string.IsNullOrEmpty(rhsUri.Query)))
+            {
+                return $"{lhs}={rhsUri.Scheme}://{rhsUri.Host}{(rhsUri.IsDefaultPort ? "" : ":" + rhsUri.Port)}{rhsUri.AbsolutePath}";
+            }
+        }
+
+        return arg;
+    }
+
+    private static bool ContainsRemoteHint(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (var kw in RemoteHintKeywords)
+            if (text.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    private static bool IsLoopbackTunnelProxyUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        const string prefix = "http://127.0.0.1:";
+        if (!value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        return int.TryParse(value[prefix.Length..], out int port) && port is >= 30000 and <= 46000;
+    }
+
+    private static string Truncate(string text, int maxLen) =>
+        text.Length <= maxLen ? text : text[..(maxLen - 1)] + "…";
+}

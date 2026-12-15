@@ -84,6 +84,7 @@ public sealed partial class DesktopController
                 try { discovered = CachedClaudeCode(Settings.ClaudeCodePaths); }
                 catch { }
                 var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));
+                int highRiskChildCount = childAlerts.Count(a => a.HighRisk);
                 var cowork = CachedCoworkVm(Settings.Tun);
                 var desktopPolicy = CachedDesktopPolicy();
                 return value with
@@ -92,6 +93,7 @@ public sealed partial class DesktopController
                     OrphanCount = hygiene.OrphanCount,
                     IpStabilityAlert = ipStabilityAlert,
                     ChildLeakCount = childAlerts.Length,
+                    HighRiskChildLeakCount = highRiskChildCount,
                     CoworkVmWarning = cowork.RiskWarning,
                     DesktopPolicyActive = value.DesktopPolicyActive || desktopPolicy.Active
                 };

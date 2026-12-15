@@ -8,6 +8,38 @@
         TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <Style x:Key="GuideToggle" TargetType="ToggleButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Pill" Background="#F6F9FA" BorderBrush="#D6E2E7" BorderThickness="1" CornerRadius="6" Padding="8,3">
+                            <TextBlock x:Name="Label" Text="原因与处理 ▾" FontSize="11.5" FontWeight="SemiBold" Foreground="#2D586B" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Label" Property="Text" Value="收起说明 ▴"/>
+                                <Setter TargetName="Pill" Property="Background" Value="#E7F4F1"/>
+                                <Setter TargetName="Pill" Property="BorderBrush" Value="#B4DBD2"/>
+                                <Setter TargetName="Label" Property="Foreground" Value="#0A6252"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Pill" Property="Background" Value="#EBF2F5"/>
+                                <Setter TargetName="Pill" Property="BorderBrush" Value="#BACBD3"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Pill" Property="Background" Value="#DFEAF0"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Pill" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <DataTemplate x:Key="CheckTemplate">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Border Height="18" Width="18" CornerRadius="9" Background="{Binding Fill}">
@@ -232,6 +264,47 @@
                                 </StackPanel>
                             </Grid>
                         </Grid>
+                        <Border x:Name="HeroGuideBar" Visibility="Collapsed" Background="#FFF8EE" BorderBrush="#EED2A5" BorderThickness="1" CornerRadius="10" Padding="14,8" Margin="0,0,0,12">
+                            <StackPanel>
+                                <DockPanel>
+                                    <ToggleButton x:Name="HeroGuideToggle" DockPanel.Dock="Right" IsChecked="False" Cursor="Hand" MinHeight="0" Padding="0" Margin="10,0,0,0" VerticalAlignment="Center"
+                                                  AutomationProperties.Name="展开或收起当前状态原因与处理建议">
+                                        <ToggleButton.Template>
+                                            <ControlTemplate TargetType="ToggleButton">
+                                                <Border x:Name="Pill" Background="White" BorderBrush="#E5C088" BorderThickness="1" CornerRadius="6" Padding="9,3">
+                                                    <TextBlock x:Name="Label" Text="查看原因与处理建议 ▾" FontSize="12" FontWeight="SemiBold" Foreground="#7A430D" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsChecked" Value="True">
+                                                        <Setter TargetName="Label" Property="Text" Value="收起建议 ▴"/>
+                                                        <Setter TargetName="Pill" Property="Background" Value="#FFF1D7"/>
+                                                        <Setter TargetName="Pill" Property="BorderBrush" Value="#D8AA65"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Pill" Property="Background" Value="#FFF3DD"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsKeyboardFocused" Value="True">
+                                                        <Setter TargetName="Pill" Property="BorderBrush" Value="#9A5311"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </ToggleButton.Template>
+                                    </ToggleButton>
+                                    <TextBlock x:Name="HeroGuideHint" FontSize="12.5" FontWeight="SemiBold" Foreground="#7A430D" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                </DockPanel>
+                                <Border Visibility="{Binding IsChecked, ElementName=HeroGuideToggle, Converter={StaticResource BoolToVis}}"
+                                        Background="White" BorderBrush="#F1DCB7" BorderThickness="1" CornerRadius="7" Padding="11,9" Margin="0,8,0,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="HeroGuideText" FontSize="12.5" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="19"/>
+                                        <WrapPanel Margin="0,6,0,0">
+                                            <Button x:Name="HeroGuideProxyBtn" Style="{StaticResource Link}" Content="打开代理管理" Click="ProxyClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
+                                            <Button x:Name="HeroGuideSettingsBtn" Style="{StaticResource Link}" Content="打开设置" Click="SettingsClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
+                                            <Button x:Name="HeroGuideDocBtn" Style="{StaticResource Link}" Content="查看验证指南" Click="GuideClicked" Padding="0,2" MinHeight="24"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
                         <Border x:Name="ServiceSetupCard" Visibility="Collapsed" Background="#F0F8F6" BorderBrush="#BFE1D9" BorderThickness="1" CornerRadius="12" Padding="18,11" Margin="0,0,0,12">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
@@ -295,10 +368,11 @@
                                     <StackPanel Margin="0,10,0,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="出口 IP"/>
                                         <TextBlock x:Name="Ip" Style="{StaticResource Field}" TextWrapping="Wrap" TextTrimming="None"/>
+                                        <TextBlock x:Name="IpMetaText" Style="{StaticResource Caption}" Margin="0,2,16,0" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
                                     <StackPanel Margin="0,10,0,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="最近检测"/>
-                                        <TextBlock x:Name="LastCheck" Style="{StaticResource Field}"/>
+                                        <TextBlock x:Name="LastCheck" Style="{StaticResource Field}" TextWrapping="Wrap" TextTrimming="None"/>
                                     </StackPanel>
                                 </UniformGrid>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,9,0,5"/>
@@ -468,39 +542,65 @@
                                     </Border>
                                     <TextBlock Style="{StaticResource Title}" Text="运行环境与防漏风险" VerticalAlignment="Center"/>
                                 </DockPanel>
-                                <TextBlock Text="派生子进程外网连接" FontWeight="SemiBold" FontSize="13.5" Margin="0,2,0,6"/>
+                                <DockPanel Margin="0,2,0,6">
+                                    <ToggleButton x:Name="ChildLeakGuideToggle" DockPanel.Dock="Right" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起子进程与 MCP 外连说明"/>
+                                    <TextBlock Text="子进程与 MCP 外连" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                </DockPanel>
                                 <Border x:Name="ChildLeakOkBanner" Background="#DCF6EE" CornerRadius="8" Padding="11,8" Margin="0,0,0,10">
                                     <TextBlock Text="未发现 Claude 派生子进程直连外网。" FontSize="12.5" FontWeight="SemiBold" Foreground="#066A55"/>
                                 </Border>
-                                <ItemsControl x:Name="ChildLeakList" Visibility="Collapsed" Margin="0,0,0,10">
+                                <ItemsControl x:Name="ChildLeakList" Visibility="Collapsed" Margin="0,0,0,8">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Border Background="#FEEAE7" CornerRadius="7" Padding="10,7" Margin="0,0,0,6">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="136"/>
-                                                        <ColumnDefinition Width="82"/>
-                                                        <ColumnDefinition Width="132"/>
-                                                        <ColumnDefinition/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding ProcessName}" FontWeight="SemiBold" FontSize="12.5" Foreground="#9D3026" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ProcessName}" Margin="0,0,6,0"/>
-                                                    <TextBlock Grid.Column="1" Text="{Binding PidText}" FontFamily="Consolas" FontSize="12" Foreground="#9D3026" VerticalAlignment="Center"/>
-                                                    <TextBlock Grid.Column="2" Text="{Binding ParentRole}" FontSize="12" Foreground="#78410A" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ParentRole}" Margin="0,0,8,0"/>
-                                                    <TextBlock Grid.Column="3" Text="{Binding Remote}" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="#9D3026" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Remote}"/>
-                                                </Grid>
+                                            <Border Background="{Binding CardFill}" BorderBrush="{Binding CardBorder}" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,0,0,6">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="120"/>
+                                                            <ColumnDefinition Width="72"/>
+                                                            <ColumnDefinition Width="106"/>
+                                                            <ColumnDefinition/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Border Background="{Binding BadgeFill}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeInk}" FontSize="11" FontWeight="SemiBold"/>
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Text="{Binding ProcessName}" FontWeight="SemiBold" FontSize="12.5" Foreground="{Binding TextInk}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ProcessName}" Margin="0,0,6,0"/>
+                                                        <TextBlock Grid.Column="2" Text="{Binding PidText}" FontFamily="Consolas" FontSize="12" Foreground="{Binding TextInk}" VerticalAlignment="Center"/>
+                                                        <TextBlock Grid.Column="3" Text="{Binding ParentRole}" FontSize="12" Foreground="{StaticResource Secondary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding ParentRole}" Margin="0,0,8,0"/>
+                                                        <TextBlock Grid.Column="4" Text="{Binding Remote}" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{Binding TextInk}" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Remote}"/>
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding RiskReason}" Visibility="{Binding ReasonVisibility}" FontSize="11.5" Foreground="{Binding ReasonInk}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                                </StackPanel>
                                             </Border>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                <Border Visibility="{Binding IsChecked, ElementName=ChildLeakGuideToggle, Converter={StaticResource BoolToVis}}"
+                                        Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+                                    <StackPanel>
+                                        <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18"
+                                                   Text="为什么分层显示：普通第三方本地 MCP 或开发工具外连（如 GitHub、文档 API 等）通常不会引发 Anthropic 封号；仅直连 Anthropic / Cloudflare 网段，或未走代理的浏览器自动化子进程存在暴露宿主机 IP 风险。如需为特定 MCP 开启经专用通道出海，可按需配置定向代理："/>
+                                        <Button Style="{StaticResource Link}" Content="配置定向 MCP 代理 →" Click="JumpToMcpProxyClicked" HorizontalAlignment="Left" Padding="0,3" MinHeight="24" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="Cowork VM 状态" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
-                                        <Border x:Name="EnvCoworkBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock x:Name="EnvCoworkBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="Cowork VM 状态" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <Border x:Name="EnvCoworkBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <TextBlock x:Name="EnvCoworkBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                            </Border>
+                                            <TextBlock x:Name="EnvCoworkDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
+                                            <ToggleButton x:Name="CoworkGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起 Cowork VM 说明"/>
+                                        </Grid>
+                                        <Border Visibility="{Binding IsChecked, ElementName=CoworkGuideToggle, Converter={StaticResource BoolToVis}}"
+                                                Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
+                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18"
+                                                       Text="说明：CoworkVMService 仅处于后台待命且未使用 Cowork 任务时，不会产生直连外网流量；若实际启动 Cowork Linux 虚拟机，宿主机 WFP 仅能约束宿主机侧进程（含 cowork-svc.exe），虚拟机内部出网需在代理客户端开启全局 TUN 模式以保持同出口 IP。"/>
                                         </Border>
-                                        <TextBlock x:Name="EnvCoworkDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
-                                    </Grid>
+                                    </StackPanel>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                     <Grid>
@@ -513,24 +613,43 @@
                                     </Grid>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="出口 IP 稳定度" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
-                                        <Border x:Name="EnvStabilityBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock x:Name="EnvStabilityBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="出口 IP 稳定度" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <Border x:Name="EnvStabilityBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <TextBlock x:Name="EnvStabilityBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                            </Border>
+                                            <TextBlock x:Name="EnvStabilityDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
+                                            <ToggleButton x:Name="StabilityGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起出口 IP 稳定度说明"/>
+                                        </Grid>
+                                        <Border Visibility="{Binding IsChecked, ElementName=StabilityGuideToggle, Converter={StaticResource BoolToVis}}"
+                                                Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
+                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18"
+                                                       Text="建议：48 小时或 30 天内跨地区、多 IP 频繁跳动容易触发账号风控。建议在代理客户端固定使用 1–2 个稳定的住宅/ISP 节点，尽量避免在会话中途切换国家，并可在「设置 → 出口风控与自动熔断」中限定允许地区或锁定出口 IP。"/>
                                         </Border>
-                                        <TextBlock x:Name="EnvStabilityDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
-                                    </Grid>
+                                    </StackPanel>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9,0,2">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="环境变量污染检测" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
-                                        <Border x:Name="EnvPollutionBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                            <TextBlock x:Name="EnvPollutionBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="环境变量污染检测" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <Border x:Name="EnvPollutionBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                <TextBlock x:Name="EnvPollutionBadgeText" FontSize="12" FontWeight="SemiBold"/>
+                                            </Border>
+                                            <TextBlock x:Name="EnvPollutionDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
+                                            <ToggleButton x:Name="PollutionGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起环境变量污染说明"/>
+                                        </Grid>
+                                        <Border Visibility="{Binding IsChecked, ElementName=PollutionGuideToggle, Converter={StaticResource BoolToVis}}"
+                                                Background="#FFF9F7" BorderBrush="#F3D8D1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
+                                            <StackPanel>
+                                                <TextBlock FontSize="12" Foreground="#6E3A30" TextWrapping="Wrap" LineHeight="18"
+                                                           Text="处理建议：系统中残留的 ANTHROPIC_BASE_URL、外部 HTTP_PROXY 或覆盖受保护域名的 NO_PROXY 可能导致 Claude Code 偏离专用通道或触发异常校验。请检查 Windows 用户环境变量及 ~/.claude/settings.json，或前往 CLI 集成同步防漏环境。"/>
+                                                <Button Style="{StaticResource Link}" Content="前往 CLI 集成 →" Click="JumpToCliIntegrationClicked" HorizontalAlignment="Left" Padding="0,3" MinHeight="24" Margin="0,4,0,0"/>
+                                            </StackPanel>
                                         </Border>
-                                        <TextBlock x:Name="EnvPollutionDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,0,0"/>
-                                    </Grid>
+                                    </StackPanel>
                                 </Border>
                             </StackPanel>
                         </Border>
@@ -815,7 +934,7 @@
                                 </TextBox>
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" Text="终端推荐运行 .\ppc.exe claude [参数]；若使用 Claude Desktop 内置 Code 或编辑器扩展，建议设置固定端口后复制配置写入 ~/.claude/settings.json。"/>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,16,0,14"/>
-                                <DockPanel Margin="0,0,0,10">
+                                <DockPanel x:Name="CliIntegrationSection" Margin="0,0,0,10">
                                     <Button x:Name="RefreshCliIntegrationButton" DockPanel.Dock="Right" Style="{StaticResource Link}" Padding="8,4" Content="刷新集成状态" Click="RefreshCliIntegrationClicked" VerticalAlignment="Center"/>
                                     <TextBlock Text="CLI / Shell 快捷集成" FontWeight="SemiBold" FontSize="14.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
                                 </DockPanel>
@@ -902,6 +1021,53 @@
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="McpProxyCard" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="RefreshMcpButton" Style="{StaticResource Link}" Padding="8,4" Content="刷新列表" Click="RefreshMcpClicked" Margin="0,0,2,0" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="RestoreAllMcpButton" Style="{StaticResource Link}" Padding="8,4" Content="全部还原" Click="RestoreAllMcpClicked" ToolTipService.ShowOnDisabled="True"/>
+                                    </StackPanel>
+                                    <TextBlock Text="本地 MCP 定向代理" Style="{StaticResource Title}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,8,0,12"
+                                           Text="默认不改动任何 MCP。仅对需要访问海外服务或担心暴露宿主机 IP 的 MCP（如浏览器自动化、网页抓取）勾选定向代理；纯本地文件/数据库类 MCP 保持不勾选即可。修改后重启对应 Claude 客户端生效。"/>
+                                <Border Background="#F4F8F9" CornerRadius="8" Padding="12,9">
+                                    <TextBlock x:Name="McpSummaryText" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap"/>
+                                </Border>
+                                <ItemsControl x:Name="McpServerList" Margin="0,10,0,0" Visibility="Collapsed">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{Binding CardFill}" BorderBrush="{Binding CardBorder}" BorderThickness="1" CornerRadius="8" Padding="12,9" Margin="0,0,0,8">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <CheckBox IsChecked="{Binding ProxyEnabled, Mode=OneWay}" IsEnabled="{Binding CanToggle}" Tag="{Binding}" Click="McpProxyToggled" VerticalAlignment="Top" Margin="0,2,10,0" AutomationProperties.Name="{Binding AccessibleName}"/>
+                                                    <StackPanel Grid.Column="1">
+                                                        <WrapPanel>
+                                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" Margin="0,0,8,2"/>
+                                                            <Border Background="{Binding SourceFill}" CornerRadius="5" Padding="7,2" Margin="0,0,6,2" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Source}" Foreground="{Binding SourceInk}" FontSize="11.5" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                            <Border Visibility="{Binding SuggestedVisibility}" Background="#FFF1D7" CornerRadius="5" Padding="7,2" Margin="0,0,6,2" VerticalAlignment="Center">
+                                                                <TextBlock Text="按需推荐" Foreground="#80460B" FontSize="11.5" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                            <Border Visibility="{Binding ProxyBadgeVisibility}" Background="#DCF6EE" CornerRadius="5" Padding="7,2" Margin="0,0,0,2" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding ProxyBadgeText}" Foreground="#066A55" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                        </WrapPanel>
+                                                        <TextBlock Text="{Binding CommandSummary}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                                        <TextBlock Text="{Binding ConfigPath}" FontFamily="Consolas" FontSize="11" Foreground="#7A8F9B" TextTrimming="CharacterEllipsis" ToolTip="{Binding ConfigPath}" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource Card}">

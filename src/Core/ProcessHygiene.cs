@@ -10,7 +10,8 @@ namespace RouteProtect.Core;
 
 public sealed record HygieneReport(bool AnyRunning, bool AllProtected, int RootCount, int OrphanCount, string Summary);
 public sealed record OrphanProcess(int Pid, string Name, string Path, DateTime StartTimeUtc);
-public sealed record ChildConnectionAlert(int Pid, string ProcessName, int ParentPid, string ParentRole, string RemoteAddress, int RemotePort);
+public sealed record ChildConnectionAlert(int Pid, string ProcessName, int ParentPid, string ParentRole,
+    string RemoteAddress, int RemotePort, bool HighRisk = false, string RiskReason = "");
 public sealed record CoworkVmStatus(bool ServiceInstalled, bool ServiceRunning, bool VmBundlesPresent, bool RiskWarning, string Summary);
 
 public static class ProcessHygiene
@@ -59,6 +60,55 @@ public static class ProcessHygiene
         "claude-ssh-",
         "claude-make-data-folder"
     ];
+
+    private static readonly HashSet<string> BrowserProcessNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome.exe",
+        "msedge.exe",
+        "chromium.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "headless_shell.exe"
+    };
+
+    private static readonly string[] AnthropicCloudflareCidrs =
+    [
+        "160.79.104.0/23",
+        "104.16.0.0/13",
+        "104.24.0.0/14",
+        "172.64.0.0/13",
+        "162.158.0.0/15",
+        "131.0.72.0/22",
+        "188.114.96.0/22",
+        "190.93.240.0/20",
+        "197.234.240.0/22",
+        "198.41.128.0/17",
+        "2606:4700::/32",
+        "2607:6bc0::/48"
+    ];
+
+    internal static (bool HighRisk, string Reason) ClassifyChildExternalConnection(string processName, IPAddress remote)
+    {
+        string name = Path.GetFileName(processName ?? "").Trim();
+        if (BrowserProcessNames.Contains(name) ||
+            name.Contains("playwright", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("puppeteer", StringComparison.OrdinalIgnoreCase))
+        {
+            return (true, "浏览器子进程直连外网，若在其中打开 claude.ai 会暴露宿主机 IP");
+        }
+
+        IPAddress normalized = remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote;
+        string ipText = normalized.ToString();
+        foreach (var cidr in AnthropicCloudflareCidrs)
+        {
+            if (ExitPolicy.MatchesIpOrCidr(ipText, cidr))
+                return (true, "子进程直连 Anthropic / Cloudflare 网段，存在暴露宿主机 IP 风险");
+        }
+
+        return (false, "第三方服务外连（一般不影响 Anthropic 封号；如需加速出海可为其启用定向 MCP 代理）");
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct UnicodeString
@@ -803,11 +853,13 @@ public static class ProcessHygiene
             string procName = !string.IsNullOrWhiteSpace(info.Node.ImagePath)
                 ? Path.GetFileName(info.Node.ImagePath)
                 : info.Node.ExeName;
-            alerts.Add(new ChildConnectionAlert(row.Pid, procName, info.Node.ParentPid, info.ParentRole, remoteText, row.RemotePort));
+            var (highRisk, riskReason) = ClassifyChildExternalConnection(procName, remote);
+            alerts.Add(new ChildConnectionAlert(row.Pid, procName, info.Node.ParentPid, info.ParentRole, remoteText, row.RemotePort, highRisk, riskReason));
         }
 
         return alerts
-            .OrderBy(a => a.ParentRole, StringComparer.Ordinal)
+            .OrderByDescending(a => a.HighRisk)
+            .ThenBy(a => a.ParentRole, StringComparer.Ordinal)
             .ThenBy(a => a.ProcessName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(a => a.Pid)
             .ThenBy(a => a.RemotePort)

@@ -275,6 +275,8 @@ internal sealed class Session : IDisposable
         int invalidCode = baseline is { Ok: true } ? baseline.ClaudeCodeInvalid : discoveredCode.Count(b => !b.SignatureValid);
         string asn = tunnel?.LastAsn ?? "", org = tunnel?.LastOrg ?? "";
         string asnTier = Live && (asn.Length > 0 || org.Length > 0) ? ExitPolicy.ClassifyAsn(asn, org) : "";
+        int asnNum = Live ? ParseAsnNumber(asn) : 0;
+        string asnOrg = Live ? org : "";
         string mitmWarning = Live ? (tunnel?.MitmWarning ?? "") : "";
         string http403Alert = Live && tunnel?.LastClaudeStatusCode == 403
             ? "警告：claude.ai 返回 HTTP 403，当前出口 IP 可能已被 Anthropic/Cloudflare 限制访问，建议尽快更换节点。"
@@ -294,11 +296,23 @@ internal sealed class Session : IDisposable
             BootGuardActive = bootGuardActive,
             EventsSubscribed = eventsSubscribed,
             AsnTier = asnTier,
+            Asn = asnNum,
+            AsnOrg = asnOrg,
             DesktopPolicyActive = Live && desktopPolicyActive,
             MitmWarning = mitmWarning,
             NodeKey = candidate is null ? "" : EnvironmentStamp.Node(candidate),
             RouteKey = candidate?.Revision ?? ""
         };
+    }
+
+    private static int ParseAsnNumber(string? asn)
+    {
+        if (string.IsNullOrWhiteSpace(asn)) return 0;
+        ReadOnlySpan<char> span = asn.AsSpan().Trim();
+        if (span.StartsWith("AS", StringComparison.OrdinalIgnoreCase))
+            span = span[2..].TrimStart();
+        return int.TryParse(span, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int num) && num > 0
+            ? num : 0;
     }
 
     private void RefreshCodeCache(Settings settings, string[] extraPaths)

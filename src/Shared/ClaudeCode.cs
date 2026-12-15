@@ -148,6 +148,16 @@ public static class ClaudeCode
         File.Exists(full) && NoReparsePointsInChain(full) &&
         VerifyAnthropicSignature(full).Valid;
 
+    internal static string DescribeTrustFailure(int status) => status switch
+    {
+        unchecked((int)0x80096010) => "文件内容与签名哈希不匹配（可能下载受损或被改动）",
+        unchecked((int)0x800B0100) => "未包含有效的数字签名",
+        unchecked((int)0x800B0101) or unchecked((int)0x800B0109) or unchecked((int)0x800B010A) => "签名证书已过期或不受系统信任",
+        unchecked((int)0x800B010C) => "签名证书已被吊销",
+        unchecked((int)0x800B0111) => "签名证书已被系统明确拒绝",
+        _ => "签名无效或文件已损坏"
+    };
+
     public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(string exePath)
     {
         string version = "";
@@ -215,7 +225,7 @@ public static class ClaudeCode
                 int status = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
                 if (status != 0)
                 {
-                    result = (false, version, "签名无效或文件已损坏");
+                    result = (false, version, DescribeTrustFailure(status));
                 }
                 else
                 {

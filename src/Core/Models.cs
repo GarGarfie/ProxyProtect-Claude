@@ -19,8 +19,11 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public bool BootGuardActive { get; init; }
     public bool EventsSubscribed { get; init; }
     public string AsnTier { get; init; } = "";
+    public int Asn { get; init; }
+    public string AsnOrg { get; init; } = "";
     public string IpStabilityAlert { get; init; } = "";
     public int ChildLeakCount { get; init; }
+    public int HighRiskChildLeakCount { get; init; }
     public bool CoworkVmWarning { get; init; }
     public bool DesktopPolicyActive { get; init; }
     public string MitmWarning { get; init; } = "";

@@ -28,6 +28,7 @@ public static class UpgradeCases
         TestDesktopCleanup();
         TestTunnelTraceParsing();
         TestLocationFormatterAndSigCache();
+        TestMcpProxyManager();
     }
 
     private static void TestExitPolicy()
@@ -337,9 +338,32 @@ public static class UpgradeCases
         };
         var childAlerts = ProcessHygiene.EvaluateChildConnections(tree, conns, desktopExe, [codeExe], workerExe);
         Check(childAlerts.Length == 2 &&
-            childAlerts.Any(a => a.Pid == 1011 && a.ParentRole == "Claude Desktop" && a.RemotePort == 443) &&
-            childAlerts.Any(a => a.Pid == 2010 && a.ParentRole == "Claude Code" && a.RemotePort == 443),
+            childAlerts.Any(a => a.Pid == 1011 && a.ParentRole == "Claude Desktop" && a.RemotePort == 443 && !a.HighRisk) &&
+            childAlerts.Any(a => a.Pid == 2010 && a.ParentRole == "Claude Code" && a.RemotePort == 443 && !a.HighRisk),
             "EvaluateChildConnections missed or misclassified child external TCP");
+
+        // Tiered child/MCP risk classification & HighRisk-first ordering
+        var browserRisk = ProcessHygiene.ClassifyChildExternalConnection("msedge.exe", IPAddress.Parse("93.184.216.34"));
+        Check(browserRisk.HighRisk && browserRisk.Reason.Contains("浏览器"), "msedge browser child must be HighRisk");
+        var pwRisk = ProcessHygiene.ClassifyChildExternalConnection("playwright-mcp.exe", IPAddress.Parse("93.184.216.34"));
+        Check(pwRisk.HighRisk && pwRisk.Reason.Contains("浏览器"), "playwright child must be HighRisk");
+        var anthropicRisk = ProcessHygiene.ClassifyChildExternalConnection("node.exe", IPAddress.Parse("160.79.104.10"));
+        Check(anthropicRisk.HighRisk && anthropicRisk.Reason.Contains("Anthropic"), "160.79.104.0/23 must be HighRisk");
+        var cfV4Risk = ProcessHygiene.ClassifyChildExternalConnection("python.exe", IPAddress.Parse("104.18.32.7"));
+        Check(cfV4Risk.HighRisk && cfV4Risk.Reason.Contains("Cloudflare"), "104.16.0.0/13 must be HighRisk");
+        var cfV6Risk = ProcessHygiene.ClassifyChildExternalConnection("node.exe", IPAddress.Parse("2606:4700::1111"));
+        Check(cfV6Risk.HighRisk && cfV6Risk.Reason.Contains("Cloudflare"), "2606:4700::/32 must be HighRisk");
+        var thirdParty = ProcessHygiene.ClassifyChildExternalConnection("node.exe", IPAddress.Parse("140.82.112.4"));
+        Check(!thirdParty.HighRisk && thirdParty.Reason.Contains("第三方服务外连"), "non-Anthropic third-party IP must be low-risk");
+
+        var mixedConns = new List<ProcessHygiene.TcpEndpointRow>
+        {
+            new(1011, 5, IPAddress.Parse("140.82.112.4"), 443),   // third-party low risk
+            new(2010, 5, IPAddress.Parse("160.79.104.10"), 443)   // Anthropic high risk -> must sort first!
+        };
+        var sortedMixed = ProcessHygiene.EvaluateChildConnections(tree, mixedConns, desktopExe, [codeExe], workerExe);
+        Check(sortedMixed.Length == 2 && sortedMixed[0].HighRisk && sortedMixed[0].Pid == 2010 && !sortedMixed[1].HighRisk,
+            "EvaluateChildConnections must sort HighRisk entries first");
 
         // Cowork VM risk evaluation
         Check(ProcessHygiene.BuildCoworkVmStatus(true, true, true, hostUsesTun: false).RiskWarning, "Cowork VM without TUN must warn");
@@ -919,6 +943,141 @@ public static class UpgradeCases
 
             var r4 = ClaudeCode.VerifyAnthropicSignature(exe);
             Check(r4 == r3 && ClaudeCode.SignatureCacheHits == 2, "second verify after modification must hit updated cache");
+        }
+        finally
+        {
+            try { temp.Delete(recursive: true); } catch { }
+        }
+
+        // 3. Fine-grained WinVerifyTrust HRESULT mapping
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x80096010)).Contains("哈希不匹配"), "TRUST_E_BAD_DIGEST mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x800B0100)).Contains("未包含有效的数字签名"), "TRUST_E_NOSIGNATURE mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x800B0101)).Contains("过期或不受系统信任"), "CERT_E_EXPIRED mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x800B0109)).Contains("过期或不受系统信任"), "CERT_E_UNTRUSTEDROOT mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x800B010A)).Contains("过期或不受系统信任"), "CERT_E_CHAINING mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x800B010C)).Contains("吊销"), "CERT_E_REVOKED mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x800B0111)).Contains("明确拒绝"), "TRUST_E_EXPLICIT_DISTRUST mapping");
+        Check(ClaudeCode.DescribeTrustFailure(unchecked((int)0x80004005)).Contains("签名无效或文件已损坏"), "default trust failure mapping");
+    }
+
+    private static void TestMcpProxyManager()
+    {
+        var temp = Directory.CreateTempSubdirectory("ppc-mcp-tests-");
+        try
+        {
+            string desktopCfg = Path.Combine(temp.FullName, "claude_desktop_config.json");
+            string codeCfg = Path.Combine(temp.FullName, ".claude.json");
+            string stateFile = Path.Combine(temp.FullName, "mcp-proxy-state.json");
+
+            const string desktopJson = """
+            {
+              "mcpServers": {
+                "playwright": {
+                  "command": "npx",
+                  "args": ["-y", "@playwright/mcp@latest", "--api-key", "sk-secret-must-not-leak", "--token=ghp_topsecret123"],
+                  "env": {
+                    "NO_PROXY": "corp.internal",
+                    "EXISTING_VAR": "keep-me"
+                  }
+                },
+                "filesystem": {
+                  "command": "npx",
+                  "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Workspace"]
+                }
+              },
+              "theme": "light"
+            }
+            """;
+            const string codeJson = """
+            {
+              "mcpServers": {
+                "fetch-web": {
+                  "command": "uvx",
+                  "args": ["mcp-server-fetch", "https://user:secretpass@api.example.com/v1?api_key=abc"]
+                }
+              }
+            }
+            """;
+            File.WriteAllText(desktopCfg, desktopJson, new UTF8Encoding(false));
+            File.WriteAllText(codeCfg, codeJson, new UTF8Encoding(false));
+
+            var sources = new (string Source, string Path)[]
+            {
+                ("Claude Desktop", desktopCfg),
+                ("Claude Desktop", desktopCfg), // duplicate canonical path must deduplicate
+                ("Claude Code", codeCfg)
+            };
+
+            // 1. Discover + SuggestedRemote + secret redaction in CommandSummary
+            var discovered = McpProxyManager.DiscoverAt(sources, stateFile);
+            Check(discovered.Count == 3, $"expected 3 MCP servers, got {discovered.Count}");
+            var pw = discovered.Single(s => s.Name == "playwright");
+            var fs = discovered.Single(s => s.Name == "filesystem");
+            var fw = discovered.Single(s => s.Name == "fetch-web");
+            Check(pw.SuggestedRemote && !pw.ProxyEnabled &&
+                !pw.CommandSummary.Contains("sk-secret", StringComparison.OrdinalIgnoreCase) &&
+                !pw.CommandSummary.Contains("ghp_topsecret", StringComparison.OrdinalIgnoreCase),
+                "playwright discovery or secret redaction failed: " + pw.CommandSummary);
+            Check(!fs.SuggestedRemote && !fs.ProxyEnabled, "filesystem should not be SuggestedRemote");
+            Check(fw.SuggestedRemote && !fw.CommandSummary.Contains("secretpass", StringComparison.OrdinalIgnoreCase) &&
+                !fw.CommandSummary.Contains("api_key=abc", StringComparison.OrdinalIgnoreCase),
+                "fetch-web URL secret redaction failed: " + fw.CommandSummary);
+
+            // 2. Enable 1 server -> creates one-time backup, keeps sibling & other JSON keys untouched, writes NO custom metadata into config
+            var enPw = McpProxyManager.SetServerProxyAt(desktopCfg, "playwright", enable: true, port: 34567, stateFile);
+            Check(enPw.Ok, "enable playwright MCP proxy failed: " + enPw.Message);
+            Check(File.Exists(desktopCfg + ".ppc-mcp-bak"), "one-time .ppc-mcp-bak backup not created");
+            string backupContent = File.ReadAllText(desktopCfg + ".ppc-mcp-bak", Encoding.UTF8);
+            Check(backupContent == desktopJson, "backup content mismatch");
+
+            var parsed1 = JsonNode.Parse(File.ReadAllText(desktopCfg, Encoding.UTF8))!.AsObject();
+            Check(parsed1["theme"]?.ToString() == "light", "top-level theme key lost");
+            var pwEnv1 = parsed1["mcpServers"]!["playwright"]!["env"]!.AsObject();
+            Check(pwEnv1["HTTP_PROXY"]?.ToString() == "http://127.0.0.1:34567" &&
+                pwEnv1["HTTPS_PROXY"]?.ToString() == "http://127.0.0.1:34567" &&
+                pwEnv1["ALL_PROXY"]?.ToString() == "http://127.0.0.1:34567" &&
+                pwEnv1["NO_PROXY"]?.ToString() == "localhost,127.0.0.1,::1" &&
+                pwEnv1["NODE_USE_ENV_PROXY"]?.ToString() == "1" &&
+                pwEnv1["EXISTING_VAR"]?.ToString() == "keep-me",
+                "playwright env injection mismatch");
+            Check(parsed1["mcpServers"]!["filesystem"]!["env"] is null, "sibling filesystem MCP was modified");
+
+            // Also enable fetch-web (had NO env object originally)
+            var enFw = McpProxyManager.SetServerProxyAt(codeCfg, "fetch-web", enable: true, port: 34567, stateFile);
+            Check(enFw.Ok, "enable fetch-web MCP proxy failed: " + enFw.Message);
+
+            // 3. SyncManagedPort updates both managed servers without touching backup or original baseline
+            var synced = McpProxyManager.SyncManagedPortAt(35678, stateFile);
+            Check(synced.Ok, "SyncManagedPort failed: " + synced.Message);
+            var afterSyncDesktop = JsonNode.Parse(File.ReadAllText(desktopCfg, Encoding.UTF8))!.AsObject();
+            var afterSyncCode = JsonNode.Parse(File.ReadAllText(codeCfg, Encoding.UTF8))!.AsObject();
+            Check(afterSyncDesktop["mcpServers"]!["playwright"]!["env"]!["HTTPS_PROXY"]?.ToString() == "http://127.0.0.1:35678" &&
+                afterSyncCode["mcpServers"]!["fetch-web"]!["env"]!["HTTPS_PROXY"]?.ToString() == "http://127.0.0.1:35678" &&
+                File.ReadAllText(desktopCfg + ".ppc-mcp-bak", Encoding.UTF8) == desktopJson,
+                "SyncManagedPort did not update ports or altered original backup");
+
+            // 4. Disable playwright -> losslessly restores pre-existing NO_PROXY="corp.internal" and EXISTING_VAR, removes injected keys
+            var disPw = McpProxyManager.SetServerProxyAt(desktopCfg, "playwright", enable: false, port: 0, stateFile);
+            Check(disPw.Ok, "disable playwright failed: " + disPw.Message);
+            var restoredDesktop = JsonNode.Parse(File.ReadAllText(desktopCfg, Encoding.UTF8))!.AsObject();
+            var pwEnvAfter = restoredDesktop["mcpServers"]!["playwright"]!["env"]!.AsObject();
+            Check(pwEnvAfter["NO_PROXY"]?.ToString() == "corp.internal" &&
+                pwEnvAfter["EXISTING_VAR"]?.ToString() == "keep-me" &&
+                pwEnvAfter["HTTP_PROXY"] is null &&
+                pwEnvAfter["HTTPS_PROXY"] is null &&
+                pwEnvAfter["ALL_PROXY"] is null &&
+                pwEnvAfter["NODE_USE_ENV_PROXY"] is null,
+                "playwright lossless restore failed (pre-existing NO_PROXY lost or injected key remained)");
+
+            // 5. RestoreAll restores fetch-web AND removes its env object since env did not exist before
+            var restoreAll = McpProxyManager.RestoreAllAt(stateFile);
+            Check(restoreAll.Ok, "RestoreAll failed: " + restoreAll.Message);
+            var restoredCode = JsonNode.Parse(File.ReadAllText(codeCfg, Encoding.UTF8))!.AsObject();
+            Check(restoredCode["mcpServers"]!["fetch-web"]!["env"] is null,
+                "RestoreAll did not remove newly created empty env object");
+
+            var afterAll = McpProxyManager.DiscoverAt(sources, stateFile);
+            Check(afterAll.All(s => !s.ProxyEnabled), "some MCP still reported ProxyEnabled after RestoreAll");
         }
         finally
         {

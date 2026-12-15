@@ -438,15 +438,18 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
         var e403Warn = new SimulatedEnvironment
         {
             NextStatusCode = 403,
-            NextMitmWarning = "检测到可疑 TLS 证书签发者（Charles）。"
+            NextMitmWarning = "检测到可疑 TLS 证书签发者（Charles）。",
+            NextAsn = "AS64512",
+            NextOrg = "Example ISP"
         };
         using var s403Warn = new Session(g403Warn, e403Warn);
         var warnSettings = new Settings { AutoBlockUnsafeExit = false };
         Check((await s403Warn.Step(warnSettings, false, true, false, _ => { }, default)).State == GuardState.Switching, "403 warn startup");
         var warned403 = await s403Warn.Step(warnSettings, false, true, false, _ => { }, default);
         Check(warned403.State == GuardState.Protected && warned403.Alert.Contains("HTTP 403") &&
-            warned403.MitmWarning.Contains("Charles"),
-            "HTTP 403 warning or MitmWarning not exposed on Dashboard");
+            warned403.MitmWarning.Contains("Charles") &&
+            warned403.Asn == 64512 && warned403.AsnOrg == "Example ISP",
+            "HTTP 403 warning, MitmWarning, or Asn/AsnOrg not exposed on Dashboard");
     }
 
     // Official DesktopProxyPolicy sync via injectable callbacks (never touches real HKCU)
@@ -676,6 +679,8 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public Func<bool>? NextProbe;
     public int NextStatusCode = 200;
     public string NextMitmWarning = "";
+    public string NextAsn = "";
+    public string NextOrg = "";
     public SimulatedTunnel? Worker;
     public override string CurrentPackage() => Package;
     public override bool ClaudeRunning() => Running;
@@ -701,16 +706,18 @@ sealed class SimulatedEnvironment : SessionEnvironment
         LastPort = port;
         bool fail = FailStartOnce;
         FailStartOnce = false;
-        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning, NextProbe);
+        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning, NextProbe, NextAsn, NextOrg);
     }
 }
 sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string Ip, string Country)>? lookup = null,
-    int statusCode = 200, string mitmWarning = "", Func<bool>? probe = null) : ITunnel
+    int statusCode = 200, string mitmWarning = "", Func<bool>? probe = null, string asn = "", string org = "") : ITunnel
 {
     public string Node => node;
     public int Pid => 123;
     public bool Healthy { get; private set; }
     public int ProbeCalls { get; private set; }
+    public string LastAsn => asn;
+    public string LastOrg => org;
     public string MitmWarning => mitmWarning;
     public int LastClaudeStatusCode => statusCode;
     public Task Start(JsonObject config, CancellationToken token)

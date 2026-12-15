@@ -238,10 +238,16 @@ public sealed partial class DesktopController : IDisposable
                 lock (auditCacheSync) { coworkExpires = 0; desktopPolicyExpires = 0; }
                 Publish(await session.Halt("正在应用设置。", manual));
             }
+            int prevFixedPort = Settings.FixedPort;
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
             if (options.RetentionDays != Settings.RetentionDays) InvalidateExitHistoryCache();
             store.Save(options, manual);
             Settings = options;
+            if (options.FixedPort is >= 30000 and <= 46000 && options.FixedPort != prevFixedPort)
+            {
+                try { _ = McpProxyManager.SyncManagedPort(options.FixedPort); }
+                catch { }
+            }
             if (proxyChanged || (!configured && !prefChanged))
             {
                 configured = true;
@@ -656,6 +662,38 @@ public sealed partial class DesktopController : IDisposable
         }
         return fresh;
     }
+
+    public IReadOnlyList<McpServerEntry> DiscoverMcpServers() => McpProxyManager.Discover();
+
+    public async Task<McpProxyActionResult> ToggleMcpServerProxyAsync(string configPath, string serverName, bool enable)
+    {
+        if (!enable)
+            return await Task.Run(() => McpProxyManager.SetServerProxy(configPath, serverName, false, 0));
+
+        int? assignedPort = null;
+        int port;
+        if (Settings.FixedPort is >= 30000 and <= 46000)
+        {
+            port = Settings.FixedPort;
+        }
+        else
+        {
+            port = Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort : 34567;
+            assignedPort = port;
+            string saveMsg = await SaveAsync(Settings with { FixedPort = port, QueryIp = true });
+            if (Settings.FixedPort != port)
+                return new McpProxyActionResult(false, string.IsNullOrWhiteSpace(saveMsg) ? "无法自动锁定固定专用代理端口。" : saveMsg);
+        }
+
+        var result = await Task.Run(() => McpProxyManager.SetServerProxy(configPath, serverName, true, port));
+        if (!result.Ok) return result;
+        string msg = assignedPort.HasValue
+            ? $"{result.Message}（已自动固定专用端口为 {assignedPort.Value}）"
+            : result.Message;
+        return result with { Message = msg, AssignedFixedPort = assignedPort };
+    }
+
+    public McpProxyActionResult RestoreAllMcpProxies() => McpProxyManager.RestoreAll();
 
     public Task<string> LaunchClaudeCodeAsync()
     {

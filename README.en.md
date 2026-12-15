@@ -13,7 +13,7 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.3"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.3"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.4"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.4"></a>
 </p>
 
 <p align="center">
@@ -27,19 +27,19 @@
 <p align="center"><strong>v1.0.0 has completed full Windows 11 x64 real-machine <code>pktmon</code> kernel packet-capture verification (see <a href="docs/TestReport.md">Test Report</a>). Portable mode is diagnostics-only; after installing the service, each host still signs <code>Verified</code> locally against its own <code>Claude.exe</code> SHA-256 per the <a href="docs/Verification.md">verification guide</a>.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-Setup-1.0.3-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-Setup-1.0.4-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-Setup-1.0.3-win-x64.exe.sha256">Installer SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-1.0.3-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.3/ProxyProtect-Claude-1.0.3-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.3">Release notes</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-Setup-1.0.4-win-x64.exe.sha256">Installer SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-1.0.4-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.4/ProxyProtect-Claude-1.0.4-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.4">Release notes</a> ·
   <a href="docs/TestReport.md">Test report (Chinese)</a>
 </p>
 
 ## Quick start
 
 1. **Install or run portable.**
-   - **Recommended (Setup installer):** Verify the SHA-256 checksum and run `ProxyProtect-Claude-Setup-1.0.3-win-x64.exe` (unsigned open-source build — if Windows SmartScreen prompts, verify the SHA-256 first and click *More info → Run anyway*). The wizard deploys `C:\Program Files\ProxyProtect-Claude`, installs the `ProxyProtectClaude` guard service, preserves local `Verified` status across upgrades when `Claude.exe`'s SHA-256 is unchanged, and registers clean standard uninstall in Windows Apps & Features.
-   - **Portable ZIP (diagnostics / manual install):** Extract `ProxyProtect-Claude-1.0.3-win-x64.zip` and open `app/ProxyProtect-Claude.exe` (no separate .NET runtime required). The dashboard also offers a one-click **Install guard service** card on first run.
+   - **Recommended (Setup installer):** Verify the SHA-256 checksum and run `ProxyProtect-Claude-Setup-1.0.4-win-x64.exe` (unsigned open-source build — if Windows SmartScreen prompts, verify the SHA-256 first and click *More info → Run anyway*). The wizard deploys `C:\Program Files\ProxyProtect-Claude`, installs the `ProxyProtectClaude` guard service, preserves local `Verified` status across upgrades when `Claude.exe`'s SHA-256 is unchanged, and registers clean standard uninstall in Windows Apps & Features.
+   - **Portable ZIP (diagnostics / manual install):** Extract `ProxyProtect-Claude-1.0.4-win-x64.zip` and open `app/ProxyProtect-Claude.exe` (no separate .NET runtime required). The dashboard also offers a one-click **Install guard service** card on first run.
 2. **Select your proxy or VPN.** In **代理管理** (Proxy management), choose from five modes (v2rayN, Clash / Mihomo family, generic sing-box, generic local proxy, or VPN virtual adapter), review the configuration, and save. All toggles and input fields on the **设置** (Settings) page auto-save immediately without a separate Save button.
 3. **Run a self-check.** Select **立即自检** (Check now) to review proxy conflicts and the current node. The check reads the local configuration and queries the loopback controller.
 
@@ -114,7 +114,7 @@ Ways to route and integrate Claude Code through the dedicated tunnel:
 1. **Managed CLI launcher, PowerShell wrapper & dual Hook gate (recommended)**: run `.\ppc.exe claude [args...]` (fails closed if the tunnel is not ready; clears `NO_PROXY` and injects `HTTP_PROXY`, `HTTPS_PROXY`, and 7 official Claude Code anti-leak/telemetry-disable env vars). From Settings or CLI you can install a **PowerShell `$PROFILE` wrapper** (`--install-shell`) and **dual `~/.claude/settings.json` hook gates** (`SessionStart` + `UserPromptSubmit`, `--install-hook` / `--hook-gate`) that fail closed before session start or prompt submission if the tunnel drops.
 2. **Optional fixed loopback port (`30000–46000`), IDE env sync & ecosystem rules**: configure a fixed port in Settings, sync **VS Code / Cursor / JetBrains IDE anti-leak env settings** (`--install-ide-env` / `--uninstall-ide-env`), copy the `~/.claude/settings.json` proxy snippet, export 12-domain **Claude ecosystem proxy rules** (Clash / sing-box / v2rayN via `--rules`), and audit WSL2 / env pollution via Settings or `--wsl-check` / `--env-audit`.
 
-**Security boundary**: WFP rules cover every `.exe` inside the Claude Desktop MSIX package (or verified standalone install including `Update.exe`, host `cowork-svc.exe`, and `github-mcp-server.exe`) as well as discovered `claude.exe` processes. Child dev tools spawned by Claude Code (`git`, `npm`, `python`, shells, third-party local MCP), normal external browsers, delegated DNS, and traffic inside the Cowork Hyper-V/HNS Linux VM remain outside per-process WFP blocking, while the Dashboard's Environment & Anti-Leak panel and Check `26` continuously audit descendant child-process external TCP connections and flag Cowork VM WinNAT risk.
+**Security boundary**: WFP rules cover every `.exe` inside the Claude Desktop MSIX package (or verified standalone install including `Update.exe`, host `cowork-svc.exe`, and `github-mcp-server.exe`) as well as discovered `claude.exe` processes. Child dev tools spawned by Claude Code (`git`, `npm`, `python`, shells, third-party local MCP), normal external browsers, delegated DNS, and traffic inside the Cowork Hyper-V/HNS Linux VM remain outside per-process WFP blocking, while the Dashboard's Environment & Anti-Leak panel and Check `26` classify descendant child/MCP external TCP connections by risk tier (**High Risk** for browser/automation children or direct Anthropic/Cloudflare CIDRs vs. **Third-Party** for ordinary MCP services) and flag Cowork VM WinNAT risk. In **Settings → Targeted Local MCP Proxy** (`本地 MCP 定向代理`), you can also selectively route individual remote/browser MCP servers through the dedicated loopback proxy with lossless one-click restore (leaving all untouched MCP servers unmodified).
 
 ## How the guard works
 

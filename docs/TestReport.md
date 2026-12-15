@@ -1,5 +1,13 @@
 # ProxyProtect-Claude 测试报告
 
+## 2026-12-16 v1.0.4（本地 MCP 定向代理、子进程外连分级风控、精细验签错误码与折叠指引）
+
+- **本地 MCP 定向代理（`McpProxyManager`）**：自动发现 Claude Desktop 与 Claude Code（`~/.claude.json`）中的 `mcpServers` 配置（脱敏展示命令摘要，绝不泄露密钥），在「设置 → 本地 MCP 定向代理」支持按服务逐项勾选启用专用回环代理（按需自动分配固定端口、端口变更自动同步、支持单条取消与「全部还原」无损恢复原有 `NO_PROXY` 等配置，默认不修改任何 MCP）。
+- **子进程 / MCP 外连分级风控**：将派生子进程外网连接区分为**高危外连**（浏览器/自动化子进程，或直连 Anthropic / Cloudflare 网段）与**第三方外连**（普通第三方 MCP 外连，不再触发顶部红色高危告警，检查项 `26` 标记为「信息」并支持跳转配置定向 MCP 代理）。
+- **精细 `WinVerifyTrust` 验签错误码**：在 `ClaudeCode.VerifyAnthropicSignature` 精确区分 `TRUST_E_BAD_DIGEST`（哈希不匹配）、`TRUST_E_NOSIGNATURE`（未签名）、`CERT_E_EXPIRED`/`CERT_E_UNTRUSTEDROOT`/`CERT_E_CHAINING`（证书过期/不受信任）、`CERT_E_REVOKED`（已吊销）与 `TRUST_E_EXPLICIT_DISTRUST`（系统拒绝），联动异常卡片提供针对性解释。
+- **全场景折叠式「原因与处理 ▾」指引与视觉细节优化**：在「仪表盘 → 运行环境与防漏风险」各项警告与阻断/待确认横幅下方新增默认收起的折叠说明与快捷跳转；在「连接详情」`出口 IP` 下方直接展示归属地与 `AS / ISP` 信息（零额外请求），为「最近检测」与「保护记录」补充本机 UTC 时区偏移标识，并将应用图标中心珊瑚橙 `*` 适度调亮以提升对比观感。
+- **构建与验证**：`ProxyProtect-Claude.slnx` Release 严格构建 0 错误 0 警告，新增精细验签错误码、子进程外连分级与 `McpProxyManager` 完整回归测试全部通过，`ISCC.exe` 0 错误 0 警告编译安装程序。
+
 ## 2026-12-16 v1.0.3（异常 Claude Code 折叠式「原因与处理」说明及分渠道一键复制修复指引）
 
 - **默认紧凑、按需展开的异常项修复指引**：在「仪表盘 → 受保护组件状态」与「设置 → Claude Code / CLI 保护」的共享二进制列表中，异常 `claude.exe` 行默认保持紧凑 3 行展示，右上角新增 **`原因与处理 ▾`** / **`收起说明 ▴`** 折叠开关（每行独立展开，正常「已验签」行保持简洁无按钮）：
