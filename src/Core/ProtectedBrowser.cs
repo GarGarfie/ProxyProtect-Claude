@@ -67,11 +67,11 @@ public static class ProtectedBrowser
     public static string[] BuildArguments(string profileDir, int tunnelPort, string url = "https://claude.ai/")
     {
         if (tunnelPort is < 30000 or > 46000)
-            throw new ArgumentOutOfRangeException(nameof(tunnelPort), "专用通道端口必须位于 30000-46000 之间。");
+            throw new ArgumentOutOfRangeException(nameof(tunnelPort), L10n.T("专用通道端口必须位于 30000-46000 之间。", "Dedicated tunnel port must be between 30000 and 46000.", "Порт выделенного туннеля должен быть в диапазоне 30000–46000."));
         if (!TryValidateProfileDir(profileDir, out string normalizedProfile))
-            throw new ArgumentException("浏览器隔离配置目录路径不受信任。", nameof(profileDir));
+            throw new ArgumentException(L10n.T("浏览器隔离配置目录路径不受信任。", "Isolated browser profile directory path is untrusted.", "Путь к изолированному профилю браузера не является доверенным."), nameof(profileDir));
         if (!TryValidateUrl(url, out string safeUrl))
-            throw new ArgumentException("仅允许打开受信任的 Claude/Anthropic HTTPS 网址。", nameof(url));
+            throw new ArgumentException(L10n.T("仅允许打开受信任的 Claude/Anthropic HTTPS 网址。", "Only trusted Claude/Anthropic HTTPS URLs are allowed.", "Разрешены только доверенные HTTPS-адреса Claude/Anthropic."), nameof(url));
 
         return
         [
@@ -131,28 +131,28 @@ public static class ProtectedBrowser
     public static (bool Ok, string Message) Launch(int tunnelPort, string url = "https://claude.ai/", bool restartStaleProfile = true)
     {
         if (tunnelPort is < 30000 or > 46000)
-            return (false, "专用通道未就绪或端口无效（需位于 30000-46000），已拒绝启动受保护浏览器。");
+            return (false, L10n.T("专用通道未就绪或端口无效（需位于 30000-46000），已拒绝启动受保护浏览器。", "Dedicated tunnel is not ready or port is invalid (30000-46000); browser launch blocked.", "Выделенный туннель не готов или порт неверен (30000–46000); запуск браузера отклонён."));
         if (!TryValidateUrl(url, out string safeUrl))
-            return (false, "仅允许在受保护浏览器中打开受信任的 Claude/Anthropic HTTPS 页面。");
+            return (false, L10n.T("仅允许在受保护浏览器中打开受信任的 Claude/Anthropic HTTPS 页面。", "Only trusted Claude/Anthropic HTTPS URLs may be opened in the protected browser.", "В защищённом браузере разрешены только доверенные HTTPS-страницы Claude/Anthropic."));
 
         string? browserPath = FindBrowser();
         if (browserPath is null)
-            return (false, "未在本机标准安装路径找到受信任的 Microsoft Edge 或 Google Chrome。");
+            return (false, L10n.T("未在本机标准安装路径找到受信任的 Microsoft Edge 或 Google Chrome。", "Trusted Microsoft Edge or Google Chrome installation not found.", "Не найдена стандартная установка Microsoft Edge или Google Chrome."));
 
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrWhiteSpace(localAppData))
-            return (false, "无法定位本地应用数据目录。");
+            return (false, L10n.T("无法定位本地应用数据目录。", "Unable to locate local application data directory.", "Не удалось определить каталог локальных данных приложений."));
 
         string profileDir = Path.Combine(localAppData, "ProxyProtect-Claude", "browser-profile");
         if (!TryValidateProfileDir(profileDir, out string normalizedProfile) ||
             !NoExistingReparsePoints(normalizedProfile))
-            return (false, "隔离浏览器配置目录包含不受信任的链接或路径，已中止启动。");
+            return (false, L10n.T("隔离浏览器配置目录包含不受信任的链接或路径，已中止启动。", "Isolated browser profile path contains an untrusted link; launch aborted.", "Каталог профиля браузера содержит недоверенную ссылку; запуск отменён."));
 
         try
         {
             Directory.CreateDirectory(normalizedProfile);
             if (!NoExistingReparsePoints(normalizedProfile))
-                return (false, "隔离浏览器配置目录包含不受信任的链接，已中止启动。");
+                return (false, L10n.T("隔离浏览器配置目录包含不受信任的链接，已中止启动。", "Isolated browser profile contains an untrusted link; launch aborted.", "Каталог профиля браузера содержит недоверенную ссылку; запуск отменён."));
 
             int replacedCount = 0;
             if (restartStaleProfile)
@@ -164,19 +164,24 @@ public static class ProtectedBrowser
 
             var psi = CreateStartInfo(browserPath, normalizedProfile, tunnelPort, safeUrl);
             if (!StartDetached(psi))
-                return (false, "启动受保护浏览器失败。");
+                return (false, L10n.T("启动受保护浏览器失败。", "Failed to launch protected browser.", "Не удалось запустить защищённый браузер."));
 
             string browserName = Path.GetFileName(browserPath).Equals("msedge.exe", StringComparison.OrdinalIgnoreCase)
                 ? "Microsoft Edge"
                 : "Google Chrome";
-            string prefix = replacedCount > 0
-                ? $"已替换 {replacedCount} 个旧参数隔离浏览器进程，并"
-                : "已";
-            return (true, $"{prefix}使用独立隔离配置通过专用通道（127.0.0.1:{tunnelPort}）启动 {browserName}（已禁用 QUIC、扩展、后台模式与非代理 UDP/WebRTC）。");
+            return (true, replacedCount > 0
+                ? L10n.T(
+                    $"已替换 {replacedCount} 个旧参数隔离浏览器进程，并使用独立隔离配置通过专用通道（127.0.0.1:{tunnelPort}）启动 {browserName}（已禁用 QUIC、扩展、后台模式与非代理 UDP/WebRTC）。",
+                    $"Replaced {replacedCount} stale browser process(es) and launched {browserName} via dedicated tunnel 127.0.0.1:{tunnelPort} (isolated profile; QUIC, extensions, background mode & non-proxied UDP/WebRTC disabled).",
+                    $"Заменено устаревших процессов браузера: {replacedCount}. Запущен {browserName} через туннель 127.0.0.1:{tunnelPort} (изолированный профиль; QUIC, расширения, фон и прямой UDP/WebRTC отключены).")
+                : L10n.T(
+                    $"已使用独立隔离配置通过专用通道（127.0.0.1:{tunnelPort}）启动 {browserName}（已禁用 QUIC、扩展、后台模式与非代理 UDP/WebRTC）。",
+                    $"Launched {browserName} via dedicated tunnel 127.0.0.1:{tunnelPort} (isolated profile; QUIC, extensions, background mode & non-proxied UDP/WebRTC disabled).",
+                    $"Запущен {browserName} через выделенный туннель 127.0.0.1:{tunnelPort} (изолированный профиль; QUIC, расширения, фон и прямой UDP/WebRTC отключены)."));
         }
         catch
         {
-            return (false, "启动受保护浏览器失败，请检查本机权限与安全软件设置。");
+            return (false, L10n.T("启动受保护浏览器失败，请检查本机权限与安全软件设置。", "Failed to launch protected browser. Check local permissions and security software.", "Не удалось запустить защищённый браузер. Проверьте права доступа и антивирус."));
         }
     }
 

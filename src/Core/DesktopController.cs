@@ -19,11 +19,11 @@ public sealed partial class DesktopController : IDisposable
     private int liveCodeRefreshing, hygieneRefreshing, childAlertsRefreshing, coworkRefreshing, envPollutionRefreshing, desktopPolicyRefreshing, exitHistoryRefreshing;
     private bool coworkCachedTun;
     private int hygienePort = -1;
-    private HygieneReport hygieneCache = new(false, true, 0, 0, "未检测到运行中的 Claude Desktop 进程。");
+    private HygieneReport hygieneCache = new(false, true, 0, 0, "");
     private ChildConnectionAlert[] childAlertsCache = [];
-    private CoworkVmStatus coworkCache = new(false, false, false, false, "未检测到 Cowork 虚拟机服务或虚拟机镜像目录。");
-    private EnvPollutionReport envPollutionCache = new(false, [], "未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。");
-    private DesktopPolicyStatus desktopPolicyCache = new(false, "", false, false, "未启用 Claude Desktop 注册表出口策略。");
+    private CoworkVmStatus coworkCache = new(false, false, false, false, "");
+    private EnvPollutionReport envPollutionCache = new(false, [], "");
+    private DesktopPolicyStatus desktopPolicyCache = new(false, "", false, false, "");
     private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
     private IReadOnlyList<(DateTime Time, string Country)> recentExitCountriesCache = [];
     private IReadOnlyList<(DateTime Time, string Ip)> recentExitIpsCache = [];
@@ -35,17 +35,80 @@ public sealed partial class DesktopController : IDisposable
     private bool configured;
 
     public Settings Settings { get; private set; }
-    public Dashboard Current { get; private set; } = Session.Unknown("等待检查保护服务。");
+    public Dashboard Current { get; private set; }
     public IReadOnlyList<LogEntry> Logs => store.Read();
     public event Action<Dashboard>? Changed;
-    public DesktopController() : this(new Storage()) { }
-    internal DesktopController(Storage storage)
+    public DesktopController() : this(new Storage(), autoDetectOnFirstRun: true, syncLanguageOnInit: true) { }
+    internal DesktopController(Storage storage, bool autoDetectOnFirstRun = false, bool syncLanguageOnInit = false)
     {
         store = storage;
         var saved = store.Load();
         Settings = saved.Settings;
         manual = saved.Manual;
         configured = store.Configured;
+        if (syncLanguageOnInit || !string.IsNullOrEmpty(Settings.Language))
+            L10n.SetLanguage(Settings.Language);
+        if (!configured && autoDetectOnFirstRun)
+        {
+            try
+            {
+                if (ProxyAutoDetector.DetectBest() is { } detected)
+                {
+                    Settings = Settings with
+                    {
+                        Client = detected.Client,
+                        ConfigPath = detected.ConfigPath,
+                        VpnAdapter = detected.VpnAdapter,
+                        ProxyEndpoint = detected.ProxyEndpoint,
+                        ProxyProtocol = detected.ProxyProtocol == "socks" ? "socks" : "http"
+                    };
+                }
+            }
+            catch { }
+        }
+        ResetLocalizedCacheDefaults();
+        Current = Session.Unknown(L10n.T("等待检查保护服务。", "Waiting to check guard service.", "Ожидание проверки службы защиты."));
+    }
+
+    public DetectedProxyClient? AutoDetectProxyClient() => ProxyAutoDetector.DetectBest();
+
+    public void ApplyLanguage(string? language)
+    {
+        L10n.SetLanguage(language);
+        RefreshLocalizedCaches();
+    }
+
+    private void ResetLocalizedCacheDefaults()
+    {
+        lock (hygieneSync)
+        {
+            if (hygieneExpires == 0)
+                hygieneCache = new(false, true, 0, 0, L10n.T("未检测到运行中的 Claude Desktop 进程。", "No running Claude Desktop processes detected.", "Запущенных процессов Claude Desktop не обнаружено."));
+        }
+        lock (auditCacheSync)
+        {
+            if (coworkExpires == 0)
+                coworkCache = new(false, false, false, false, L10n.T("未检测到 Cowork 虚拟机服务或虚拟机镜像目录。", "No Cowork VM service or VM bundle directory detected.", "Служба Cowork VM и образы виртуальных машин не обнаружены."));
+            if (envPollutionExpires == 0)
+                envPollutionCache = new(false, [], L10n.T("未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。", "No env pollution, third-party relay, or NO_PROXY bypass detected.", "Загрязнение среды, сторонние прокси-релеи и обходы NO_PROXY не обнаружены."));
+            if (desktopPolicyExpires == 0)
+                desktopPolicyCache = new(false, "", false, false, L10n.T("未启用 Claude Desktop 注册表出口策略。", "Claude Desktop registry egress policy is not enabled.", "Политика реестра Claude Desktop не включена."));
+        }
+    }
+
+    private void RefreshLocalizedCaches()
+    {
+        lock (liveCodeSync) liveCodeExpires = 0;
+        lock (hygieneSync) hygieneExpires = 0;
+        lock (auditCacheSync)
+        {
+            childAlertsExpires = 0;
+            coworkExpires = 0;
+            envPollutionExpires = 0;
+            desktopPolicyExpires = 0;
+        }
+        ResetLocalizedCacheDefaults();
+        try { wake.Release(); } catch (SemaphoreFullException) { }
     }
 
     public void Start()
@@ -112,7 +175,7 @@ public sealed partial class DesktopController : IDisposable
         catch
         {
             session.Dispose();
-            Publish(Session.Unknown("后台检查已停止。请退出并重新启动保护工具。"));
+            Publish(Session.Unknown(L10n.T("后台检查已停止。请退出并重新启动保护工具。", "Background monitor stopped. Quit and relaunch ProxyProtect-Claude.", "Фоновый мониторинг остановлен. Перезапустите ProxyProtect-Claude.")));
         }
     }
 
@@ -138,11 +201,11 @@ public sealed partial class DesktopController : IDisposable
             Publish(state);
             return state.Reason;
         }
-        catch (OperationCanceledException) { return "检测已中止。"; }
+        catch (OperationCanceledException) { return L10n.T("检测已中止。", "Check cancelled.", "Проверка отменена."); }
         catch
         {
             session.Dispose();
-            Publish(Session.Unknown("无法确认保护状态，请检查本机服务。"));
+            Publish(Session.Unknown(L10n.T("无法确认保护状态，请检查本机服务。", "Unable to confirm protection status; check the local guard service.", "Не удалось подтвердить статус защиты; проверьте локальную службу.")));
             return Current.Reason;
         }
         finally { lock (sync) checking = null; }
@@ -163,10 +226,10 @@ public sealed partial class DesktopController : IDisposable
         return Serialized(async () =>
         {
             manual = true;
-            var state = await session.Halt("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", true);
+            var state = await session.Halt(L10n.T("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", "Claude network access is manually blocked. Click 'Resume' to re-check.", "Доступ Claude к сети заблокирован вручную. Нажмите «Возобновить» для проверки."), true);
             Publish(state);
             try { store.Save(Settings, true); }
-            catch { return "无法保存手动阻断偏好，请保持保护工具运行。"; }
+            catch { return L10n.T("无法保存手动阻断偏好，请保持保护工具运行。", "Failed to save manual block preference; keep ProxyProtect running.", "Не удалось сохранить состояние ручной блокировки; не закрывайте приложение."); }
             return state.Reason;
         });
     }
@@ -194,11 +257,12 @@ public sealed partial class DesktopController : IDisposable
         a.AutoStart != b.AutoStart || a.Notifications != b.Notifications ||
         a.AutoCheckUpdates != b.AutoCheckUpdates ||
         a.RetentionDays != b.RetentionDays ||
-        a.BlockOnExit != b.BlockOnExit;
+        a.BlockOnExit != b.BlockOnExit ||
+        !string.Equals(L10n.NormalizeSetting(a.Language), L10n.NormalizeSetting(b.Language), StringComparison.Ordinal);
 
     public Task<string> SaveAsync(Settings options)
     {
-        options = options with { QueryIp = true };
+        options = options with { QueryIp = true, Language = L10n.NormalizeSetting(options.Language) };
         bool configClient = options.Client is "v2rayN" or "Mihomo" or "SingBox";
         if (options.RetentionDays is not (0 or 1 or 7 or 30) ||
             options.Client is not ("v2rayN" or "Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface") ||
@@ -209,34 +273,37 @@ public sealed partial class DesktopController : IDisposable
             (configClient && options.ConfigPath.Length != 0 && (!Path.IsPathFullyQualified(options.ConfigPath) ||
                 !char.IsAsciiLetter(options.ConfigPath[0]) || options.ConfigPath[1] != ':' || options.ConfigPath[2..].Contains(':') ||
                 Path.GetExtension(options.ConfigPath).ToLowerInvariant() is not (".json" or ".yaml" or ".yml"))))
-            return Task.FromResult("请检查代理类型、控制接口和策略组。不要输入凭据。");
+            return Task.FromResult(L10n.T("请检查代理类型、控制接口和策略组。不要输入凭据。", "Check proxy client, controller URL, and selector group. Do not enter credentials.", "Проверьте тип прокси, адрес контроллера и группу узлов. Не вводите учётные данные."));
         if (options.Client == "LocalProxy" && !string.IsNullOrWhiteSpace(options.ProxyEndpoint))
         {
             if (options.ProxyEndpoint.Length > 128)
-                return Task.FromResult("本机代理地址过长，请检查输入。");
+                return Task.FromResult(L10n.T("本机代理地址过长，请检查输入。", "Local proxy address is too long; check your input.", "Адрес локального прокси слишком длинный."));
             try { _ = NetworkChecks.ParseLoopbackProxyEndpoint(options.ProxyEndpoint, options.ProxyProtocol); }
             catch (AdapterError e) { return Task.FromResult(e.Message); }
         }
         if (options.Client == "VpnInterface" && (options.VpnAdapter.Length > 128 || options.VpnAdapter.Any(char.IsControl)))
-            return Task.FromResult("请检查 VPN 虚拟网卡名称。");
+            return Task.FromResult(L10n.T("请检查 VPN 虚拟网卡名称。", "Check VPN virtual adapter name.", "Проверьте имя виртуального VPN-адаптера."));
         if (options.FixedPort is not (0 or (>= 30000 and <= 46000)))
-            return Task.FromResult("固定专用代理端口需留空或填写 30000 到 46000 之间的数字。");
+            return Task.FromResult(L10n.T("固定专用代理端口需留空或填写 30000 到 46000 之间的数字。", "Fixed dedicated proxy port must be empty or between 30000 and 46000.", "Фиксированный порт прокси должен быть пустым или в диапазоне 30000–46000."));
         if (!ClaudeCode.ValidExtraPathsText(options.ClaudeCodePaths))
-            return Task.FromResult("请检查自定义 claude.exe 路径（仅支持本机固定磁盘上以 claude.exe 结尾的路径）。");
+            return Task.FromResult(L10n.T("请检查自定义 claude.exe 路径（仅支持本机固定磁盘上以 claude.exe 结尾的路径）。", "Check custom claude.exe paths (must be local fixed-drive paths ending in claude.exe).", "Проверьте пути к claude.exe (только локальные диски, окончание claude.exe)."));
         if (!ExitPolicy.ValidAllowedCountries(options.AllowedCountries))
-            return Task.FromResult("允许的出口国家/地区格式无效，请使用逗号分隔的两位国家代码（如 US, JP, SG）。");
+            return Task.FromResult(L10n.T("允许的出口国家/地区格式无效，请使用逗号分隔的两位国家代码（如 US, JP, SG）。", "Invalid allowed exit countries format. Use comma-separated 2-letter codes (e.g. US, JP, SG).", "Неверный формат списка стран. Используйте двухбуквенные коды через запятую (напр., US, JP, SG)."));
         if (!ExitPolicy.ValidLockedExitIp(options.LockedExitIp))
-            return Task.FromResult("锁定出口 IP/CIDR 格式无效（示例：203.0.113.10 或 203.0.113.0/24）。");
+            return Task.FromResult(L10n.T("锁定出口 IP/CIDR 格式无效（示例：203.0.113.10 或 203.0.113.0/24）。", "Invalid locked exit IP/CIDR format (e.g. 203.0.113.10 or 203.0.113.0/24).", "Неверный формат IP/CIDR выхода (например, 203.0.113.10 или 203.0.113.0/24)."));
         if (ProxyChanged(options, Settings)) Interrupt();
         return Serialized(async () =>
         {
             bool proxyChanged = ProxyChanged(options, Settings);
             bool prefChanged = PreferenceChanged(options, Settings);
+            bool langChanged = !string.Equals(L10n.NormalizeSetting(options.Language), L10n.NormalizeSetting(Settings.Language), StringComparison.Ordinal);
+            if (langChanged)
+                ApplyLanguage(options.Language);
             if (proxyChanged)
             {
                 InvalidateResults();
                 lock (auditCacheSync) { coworkExpires = 0; desktopPolicyExpires = 0; }
-                Publish(await session.Halt("正在应用设置。", manual));
+                Publish(await session.Halt(L10n.T("正在应用设置。", "Applying settings.", "Применение настроек."), manual));
             }
             int prevFixedPort = Settings.FixedPort;
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
@@ -252,22 +319,22 @@ public sealed partial class DesktopController : IDisposable
             {
                 configured = true;
                 await Check(true);
-                return "设置已保存。" + Current.Reason;
+                return L10n.T("设置已保存。", "Settings saved. ", "Настройки сохранены. ") + Current.Reason;
             }
-            return "设置已保存。";
+            return L10n.T("设置已保存。", "Settings saved.", "Настройки сохранены.");
         });
     }
 
     public Task<string> LaunchAsync()
     {
         var expected = Current.State;
-        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult("网络保护尚未就绪。");
+        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult(L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова."));
         return Serialized(async () =>
         {
             await Check(true);
-            if (Current.State != expected || manual || !session.Live) return "状态已变化，请重新检查。";
+            if (Current.State != expected || manual || !session.Live) return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
             try { return session.Launch(); }
-            catch { return "Windows 无法启动 Claude，请检查应用安装和版本。"; }
+            catch { return L10n.T("Windows 无法启动 Claude，请检查应用安装和版本。", "Windows could not launch Claude. Verify installation and version.", "Windows не удалось запустить Claude. Проверьте установку и версию."); }
         });
     }
 
@@ -585,12 +652,12 @@ public sealed partial class DesktopController : IDisposable
     {
         var expected = Current.State;
         if (expected is not (GuardState.Protected or GuardState.Audit))
-            return Task.FromResult("网络保护尚未就绪。");
+            return Task.FromResult(L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова."));
         return Serialized(async () =>
         {
             await Check(true);
             if (Current.State != expected || manual || !session.Live)
-                return "状态已变化，请重新检查。";
+                return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
             var (_, message) = ProtectedBrowser.Launch(Current.TunnelPort);
             return message;
         });
@@ -633,7 +700,7 @@ public sealed partial class DesktopController : IDisposable
         }
         int fixedPort = Settings.FixedPort;
         if (fixedPort is < 30000 or > 46000)
-            return (false, "同步 IDE 环境变量前请先在设置中配置固定专用代理端口（30000-46000）并保存。");
+            return (false, L10n.T("同步 IDE 环境变量前请先在设置中配置固定专用代理端口（30000-46000）并保存。", "Configure and save a fixed dedicated proxy port (30000-46000) in Settings before syncing IDE env vars.", "Задайте и сохраните фиксированный порт прокси (30000–46000) в Настройках перед синхронизацией IDE."));
         var installed = CliIntegration.InstallClaudeIdeEnv(fixedPort);
         lock (auditCacheSync) envPollutionExpires = 0;
         return installed;
@@ -682,13 +749,18 @@ public sealed partial class DesktopController : IDisposable
             assignedPort = port;
             string saveMsg = await SaveAsync(Settings with { FixedPort = port, QueryIp = true });
             if (Settings.FixedPort != port)
-                return new McpProxyActionResult(false, string.IsNullOrWhiteSpace(saveMsg) ? "无法自动锁定固定专用代理端口。" : saveMsg);
+                return new McpProxyActionResult(false, string.IsNullOrWhiteSpace(saveMsg)
+                    ? L10n.T("无法自动锁定固定专用代理端口。", "Failed to automatically lock a fixed dedicated proxy port.", "Не удалось автоматически зафиксировать порт выделенного прокси.")
+                    : saveMsg);
         }
 
         var result = await Task.Run(() => McpProxyManager.SetServerProxy(configPath, serverName, true, port));
         if (!result.Ok) return result;
         string msg = assignedPort.HasValue
-            ? $"{result.Message}（已自动固定专用端口为 {assignedPort.Value}）"
+            ? L10n.T(
+                $"{result.Message}（已自动固定专用端口为 {assignedPort.Value}）",
+                $"{result.Message} (Auto-locked fixed port {assignedPort.Value})",
+                $"{result.Message} (Порт автоматически зафиксирован: {assignedPort.Value})")
             : result.Message;
         return result with { Message = msg, AssignedFixedPort = assignedPort };
     }
@@ -698,15 +770,15 @@ public sealed partial class DesktopController : IDisposable
     public Task<string> LaunchClaudeCodeAsync()
     {
         var expected = Current.State;
-        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult("网络保护尚未就绪。");
-        if (!Settings.ProtectClaudeCode) return Task.FromResult("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。");
+        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult(L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова."));
+        if (!Settings.ProtectClaudeCode) return Task.FromResult(L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках."));
         return Serialized(async () =>
         {
             await Check(true);
-            if (Current.State != expected || manual || !session.Live) return "状态已变化，请重新检查。";
-            if (!Settings.ProtectClaudeCode) return "尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。";
+            if (Current.State != expected || manual || !session.Live) return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
+            if (!Settings.ProtectClaudeCode) return L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках.");
             try { return session.LaunchCodeTerminal(Settings); }
-            catch { return "Windows 无法启动 Claude Code 终端，请检查安装和权限。"; }
+            catch { return L10n.T("Windows 无法启动 Claude Code 终端，请检查安装和权限。", "Windows could not launch the Claude Code terminal. Check installation and permissions.", "Windows не удалось запустить терминал Claude Code. Проверьте установку и права."); }
         });
     }
 
@@ -747,9 +819,9 @@ public sealed partial class DesktopController : IDisposable
 
     public async Task<string> InstallAsync()
     {
-        if (ClaudePackage.Running()) return "请先完全退出 Claude，再安装保护服务。";
+        if (ClaudePackage.Running()) return L10n.T("请先完全退出 Claude，再安装保护服务。", "Quit Claude completely before installing the guard service.", "Полностью закройте Claude перед установкой службы защиты.");
         var file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Install.ps1"));
-        if (!File.Exists(file)) return "请从完整安装包运行安装程序。已安装的服务可在 Windows 服务中检查。";
+        if (!File.Exists(file)) return L10n.T("请从完整安装包运行安装程序。已安装的服务可在 Windows 服务中检查。", "Run the installer from the full release package. Installed services can be checked in Windows Services.", "Запустите установщик из полного пакета релиза. Установленную службу можно проверить в Службах Windows.");
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
         {
             UseShellExecute = true, Verb = "runas", WorkingDirectory = Path.GetDirectoryName(file)!
@@ -760,10 +832,10 @@ public sealed partial class DesktopController : IDisposable
             using var task = Process.Start(info)!;
             await task.WaitForExitAsync();
             return task.ExitCode == 0
-                ? "已安装。请从托盘退出本窗口，再从开始菜单启动已安装版本。"
-                : "安装未完成，请查看安装说明并检查服务状态。";
+                ? L10n.T("已安装。请从托盘退出本窗口，再从开始菜单启动已安装版本。", "Installed. Exit this window from the tray and launch the installed app from the Start Menu.", "Установлено. Закройте это окно через трей и запустите установленную версию из меню «Пуск».")
+                : L10n.T("安装未完成，请查看安装说明并检查服务状态。", "Installation did not complete. Check the setup guide and Windows Service status.", "Установка не завершена. Проверьте руководство и статус службы Windows.");
         }
-        catch { return "安装未执行或已取消。"; }
+        catch { return L10n.T("安装未执行或已取消。", "Installation was not run or was cancelled.", "Установка не выполнена или отменена."); }
     }
 
     public string DetectConfig(string client) => ProxyAdapter.FindConfig(client);
@@ -819,7 +891,7 @@ public sealed partial class DesktopController : IDisposable
         CancellationToken token = default)
     {
         if (ClaudePackage.Running() || ClaudePackage.CodeRunning(ClaudeCode.ParseExtraPaths(Settings.ClaudeCodePaths)))
-            throw new InvalidOperationException("更新前请先完全退出 Claude Desktop 与 Claude Code。");
+            throw new InvalidOperationException(L10n.T("更新前请先完全退出 Claude Desktop 与 Claude Code。", "Quit Claude Desktop and Claude Code completely before updating.", "Полностью закройте Claude Desktop и Claude Code перед обновлением."));
         int? tunnelPort = session.Live && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort : null;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
         var localProxy = await TryClientProxyAsync(Settings, linked.Token);
@@ -830,7 +902,7 @@ public sealed partial class DesktopController : IDisposable
 
     public void OpenReleasePage(string url)
     {
-        if (!AppUpdater.IsTrustedReleasePageUrl(url)) throw new ArgumentException("不受信任的发行页地址。", nameof(url));
+        if (!AppUpdater.IsTrustedReleasePageUrl(url)) throw new ArgumentException(L10n.T("不受信任的发行页地址。", "Untrusted release page URL.", "Недоверенный адрес страницы релиза."), nameof(url));
         Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
     }
 
@@ -855,7 +927,7 @@ public sealed partial class DesktopController : IDisposable
         }
         catch
         {
-            return new(false, false, "未能自动解除系统阻断规则。");
+            return new(false, false, L10n.T("未能自动解除系统阻断规则。", "Failed to automatically release system block rules.", "Не удалось автоматически снять системные правила блокировки."));
         }
         finally
         {

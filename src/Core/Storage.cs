@@ -69,7 +69,8 @@ internal sealed class Storage
                     VpnAdapter = s.VpnAdapter ?? "",
                     ClaudeCodePaths = s.ClaudeCodePaths ?? "",
                     AllowedCountries = s.AllowedCountries ?? "",
-                    LockedExitIp = s.LockedExitIp ?? ""
+                    LockedExitIp = s.LockedExitIp ?? "",
+                    Language = L10n.NormalizeSetting(s.Language)
                 };
                 return saved with { Settings = normalized };
             }
@@ -117,14 +118,15 @@ internal sealed class Storage
 
     public void Save(Settings settings, bool manual)
     {
+        var normalized = settings with { Language = L10n.NormalizeSetting(settings.Language) };
         string tmp = Path.Combine(folder, Path.GetRandomFileName());
         using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            JsonSerializer.Serialize(file, new Options(settings, manual));
+            JsonSerializer.Serialize(file, new Options(normalized, manual));
             file.Flush(true);
         }
         File.Move(tmp, FilePath, true);
-        if (settings.RetentionDays != retention) SetRetention(settings.RetentionDays);
+        if (normalized.RetentionDays != retention) SetRetention(normalized.RetentionDays);
     }
 
     private long Cutoff => retention == 0 ? 0 : DateTime.UtcNow.AddDays(-retention).Ticks;
@@ -183,8 +185,12 @@ internal sealed class Storage
 
     public void Append(GuardState state, string reason) => Append(state switch
     {
-        GuardState.Protected => "已保护", GuardState.Switching => "验证中", GuardState.Blocked => "已阻断",
-        GuardState.Manual => "手动阻断", GuardState.Audit => "隔离测试", _ => "状态未知"
+        GuardState.Protected => L10n.T("已保护", "Protected", "Защищено"),
+        GuardState.Switching => L10n.T("验证中", "Verifying", "Проверка"),
+        GuardState.Blocked => L10n.T("已阻断", "Blocked", "Заблокировано"),
+        GuardState.Manual => L10n.T("手动阻断", "Manual Block", "Ручная блокировка"),
+        GuardState.Audit => L10n.T("隔离测试", "Isolation Test", "Тест изоляции"),
+        _ => L10n.T("状态未知", "Unknown", "Неизвестно")
     }, reason);
 
     internal void Append(string status, string reason)
@@ -219,7 +225,7 @@ internal sealed class Storage
         long since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 30)).Ticks;
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化') ORDER BY id ASC LIMIT 500";
+        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化','Exit Record','Exit Changed','Запись выхода','Смена выхода') ORDER BY id ASC LIMIT 500";
         cmd.Parameters.AddWithValue("$time", since);
         using var rows = cmd.ExecuteReader();
         var list = new List<(DateTime Time, string Country)>();
@@ -227,7 +233,7 @@ internal sealed class Storage
         {
             string reason = rows.GetString(1);
             var parts = reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 3 && parts[0] == "出口" && parts[2].Length == 2 &&
+            if (parts.Length >= 3 && parts[0] is "出口" or "Exit" or "Выход" && parts[2].Length == 2 &&
                 char.IsAsciiLetter(parts[2][0]) && char.IsAsciiLetter(parts[2][1]))
             {
                 list.Add((new DateTime(rows.GetInt64(0), DateTimeKind.Utc), parts[2].ToUpperInvariant()));
@@ -241,7 +247,7 @@ internal sealed class Storage
         long since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 90)).Ticks;
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化') ORDER BY id ASC LIMIT 2000";
+        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化','Exit Record','Exit Changed','Запись выхода','Смена выхода') ORDER BY id ASC LIMIT 2000";
         cmd.Parameters.AddWithValue("$time", since);
         using var rows = cmd.ExecuteReader();
         var list = new List<(DateTime Time, string Ip)>();
@@ -249,7 +255,7 @@ internal sealed class Storage
         {
             string reason = rows.GetString(1);
             var parts = reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 2 && parts[0] == "出口" &&
+            if (parts.Length >= 2 && parts[0] is "出口" or "Exit" or "Выход" &&
                 System.Net.IPAddress.TryParse(parts[1], out var ip) && GuardProtocol.PublicIp(ip))
             {
                 list.Add((new DateTime(rows.GetInt64(0), DateTimeKind.Utc), ip.ToString()));
@@ -263,7 +269,7 @@ internal sealed class Storage
         static string Csv(string s) => "\"" + (s.TrimStart().FirstOrDefault() is '=' or '+' or '-' or '@' ? "'" : "") +
             s.Replace("\"", "\"\"").Replace('\r', ' ').Replace('\n', ' ') + "\"";
         using var writer = new StreamWriter(path, false, new UTF8Encoding(true));
-        writer.WriteLine("时间,状态,原因");
+        writer.WriteLine(L10n.T("时间,状态,原因", "Time,Status,Reason", "Время,Статус,Причина"));
         foreach (var row in Read()) writer.WriteLine($"{row.Time:yyyy-MM-dd HH:mm:ss},{Csv(row.Status)},{Csv(row.Reason)}");
     }
 }

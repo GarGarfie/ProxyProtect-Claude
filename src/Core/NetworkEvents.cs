@@ -103,17 +103,20 @@ internal sealed class NetworkEvents : IDisposable
         }
     }
 
-    private void OnNetworkAddressChanged(object? sender, EventArgs e) => Trigger("网络地址变化");
+    private void OnNetworkAddressChanged(object? sender, EventArgs e) =>
+        Trigger(L10n.T("网络地址变化", "Network address changed", "Изменился сетевой адрес"));
 
     private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e) =>
-        Trigger(e.IsAvailable ? "网络已恢复可用" : "网络已断开");
+        Trigger(e.IsAvailable
+            ? L10n.T("网络已恢复可用", "Network connection restored", "Сетевое подключение восстановлено")
+            : L10n.T("网络已断开", "Network disconnected", "Сеть отключена"));
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Resume)
-            Trigger("系统从睡眠恢复");
+            Trigger(L10n.T("系统从睡眠恢复", "System resumed from sleep", "Система вышла из сна"));
         else if (e.Mode == PowerModes.Suspend)
-            Trigger("系统进入挂起状态");
+            Trigger(L10n.T("系统进入挂起状态", "System entering sleep", "Система переходит в сон"));
     }
 
     private void OnWlanNotification(IntPtr pData, IntPtr pContext)
@@ -125,7 +128,7 @@ internal sealed class NetworkEvents : IDisposable
             uint source = unchecked((uint)Marshal.ReadInt32(pData, 0));
             uint code = unchecked((uint)Marshal.ReadInt32(pData, 4));
             if (ShouldEmitWlanCode(source, code))
-                Trigger("无线网络状态变化");
+                Trigger(L10n.T("无线网络状态变化", "Wi-Fi state changed", "Изменилось состояние Wi-Fi"));
         }
         catch { }
     }
@@ -147,10 +150,10 @@ internal sealed class NetworkEvents : IDisposable
     {
         static int Rank(string r) => r switch
         {
-            "系统从睡眠恢复" => 3,
-            "系统进入挂起状态" => 3,
-            "网络已断开" => 2,
-            "无线网络状态变化" => 1,
+            "系统从睡眠恢复" or "System resumed from sleep" or "Система вышла из сна" => 3,
+            "系统进入挂起状态" or "System entering sleep" or "Система переходит в сон" => 3,
+            "网络已断开" or "Network disconnected" or "Сеть отключена" => 2,
+            "无线网络状态变化" or "Wi-Fi state changed" or "Изменилось состояние Wi-Fi" => 1,
             _ => 0
         };
         return Rank(candidate) > Rank(existing);

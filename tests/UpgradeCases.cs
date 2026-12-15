@@ -29,6 +29,7 @@ public static class UpgradeCases
         TestTunnelTraceParsing();
         TestLocationFormatterAndSigCache();
         TestMcpProxyManager();
+        TestLocalizationAndAutoDetect();
     }
 
     private static void TestExitPolicy()
@@ -1081,6 +1082,200 @@ public static class UpgradeCases
         }
         finally
         {
+            try { temp.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static void TestLocalizationAndAutoDetect()
+    {
+        var original = L10n.Current;
+        var temp = Directory.CreateTempSubdirectory("rp-l10n-test-");
+        try
+        {
+            // 1. L10n.NormalizeSetting / FromCultureName / Resolve / SetLanguage / Code / T
+            Check(L10n.NormalizeSetting(null) == "" && L10n.NormalizeSetting("") == "" &&
+                L10n.NormalizeSetting("auto") == "" && L10n.NormalizeSetting("SYSTEM") == "" &&
+                L10n.NormalizeSetting("invalid") == "", "L10n.NormalizeSetting auto/empty");
+            Check(L10n.NormalizeSetting("zh") == "zh" && L10n.NormalizeSetting("zh-CN") == "zh" &&
+                L10n.NormalizeSetting("ZH_Hans") == "zh", "L10n.NormalizeSetting zh");
+            Check(L10n.NormalizeSetting("en") == "en" && L10n.NormalizeSetting("en-US") == "en", "L10n.NormalizeSetting en");
+            Check(L10n.NormalizeSetting("ru") == "ru" && L10n.NormalizeSetting("ru-RU") == "ru", "L10n.NormalizeSetting ru");
+
+            Check(L10n.FromCultureName("zh-CN") == AppLanguage.Zh && L10n.FromCultureName("zh-TW") == AppLanguage.Zh, "FromCultureName zh");
+            Check(L10n.FromCultureName("ru-RU") == AppLanguage.Ru && L10n.FromCultureName("ru") == AppLanguage.Ru, "FromCultureName ru");
+            Check(L10n.FromCultureName("en-US") == AppLanguage.En && L10n.FromCultureName("fr-FR") == AppLanguage.En &&
+                L10n.FromCultureName("") == AppLanguage.En, "FromCultureName en/fallback");
+
+            Check(L10n.Resolve("zh-CN") == AppLanguage.Zh && L10n.Resolve("en-GB") == AppLanguage.En &&
+                L10n.Resolve("ru-RU") == AppLanguage.Ru &&
+                L10n.Resolve("auto") == L10n.DetectSystemLanguage() &&
+                L10n.Resolve("") == L10n.DetectSystemLanguage(), "L10n.Resolve");
+            Check(L10n.Code(AppLanguage.Zh) == "zh" && L10n.Code(AppLanguage.En) == "en" &&
+                L10n.Code(AppLanguage.Ru) == "ru", "L10n.Code");
+
+            var events = new List<AppLanguage>();
+            Action<AppLanguage> handler = lang => events.Add(lang);
+            L10n.LanguageChanged += handler;
+            try
+            {
+                L10n.SetLanguage(AppLanguage.Zh);
+                L10n.SetLanguage("en");
+                Check(L10n.Current == AppLanguage.En && L10n.T("中", "EN", "RU") == "EN", "SetLanguage en");
+                L10n.SetLanguage("ru-RU");
+                Check(L10n.Current == AppLanguage.Ru && L10n.T("中", "EN", "RU") == "RU", "SetLanguage ru");
+                L10n.SetLanguage("zh");
+                Check(L10n.Current == AppLanguage.Zh && L10n.T("中", "EN", "RU") == "中", "SetLanguage zh");
+                Check(events.Count >= 3 && events[^3] == AppLanguage.En && events[^2] == AppLanguage.Ru && events[^1] == AppLanguage.Zh,
+                    "LanguageChanged event order");
+            }
+            finally
+            {
+                L10n.LanguageChanged -= handler;
+            }
+
+            // 2. LocationFormatter across Zh / En / Ru
+            L10n.SetLanguage(AppLanguage.Zh);
+            Check(LocationFormatter.CountryName("TR") == "土耳其" && LocationFormatter.CountryName("US") == "美国" &&
+                LocationFormatter.CountryName("JP") == "日本" && LocationFormatter.CountryName("RU") == "俄罗斯" &&
+                LocationFormatter.Format("TR", "Turkey", null, "Istanbul") == "土耳其 · 伊斯坦布尔",
+                "LocationFormatter Zh");
+
+            L10n.SetLanguage(AppLanguage.En);
+            Check(LocationFormatter.CountryName("TR") == "Turkey" && LocationFormatter.CountryName("US") == "United States" &&
+                LocationFormatter.CountryName("JP") == "Japan" && LocationFormatter.CountryName("RU") == "Russia" &&
+                LocationFormatter.CountryName("ZZ", "Turkey") == "Turkey" &&
+                LocationFormatter.Format("TR", "Turkey", null, "Istanbul") == "Turkey · Istanbul",
+                "LocationFormatter En");
+
+            L10n.SetLanguage(AppLanguage.Ru);
+            Check(LocationFormatter.CountryName("TR") == "Турция" && LocationFormatter.CountryName("US") == "США" &&
+                LocationFormatter.CountryName("JP") == "Япония" && LocationFormatter.CountryName("RU") == "Россия" &&
+                LocationFormatter.CountryName("ZZ", "Turkey") == "Турция" &&
+                LocationFormatter.Format("TR", "Turkey", null, "Istanbul") == "Турция · Стамбул",
+                "LocationFormatter Ru");
+
+            // 3. ExitPolicy.DisplayTier + ClaudeCode.FormatSource + CheckCatalog.FormatLevel across Zh / En / Ru
+            L10n.SetLanguage(AppLanguage.Zh);
+            Check(ExitPolicy.DisplayTier(ExitPolicy.TierResidentialIsp) == "住宅/ISP" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierHighRiskDatacenter) == "高风险机房/数据中心" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierCommercialDatacenter) == "商业机房" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierUnknown) == "未知网络属性" &&
+                ClaudeCode.FormatSource("原生安装") == "原生安装" &&
+                CheckCatalog.FormatLevel("通过") == "通过",
+                "DisplayTier/FormatSource Zh");
+
+            L10n.SetLanguage(AppLanguage.En);
+            Check(ExitPolicy.DisplayTier(ExitPolicy.TierResidentialIsp) == "Residential / ISP" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierHighRiskDatacenter) == "High-Risk Datacenter" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierCommercialDatacenter) == "Commercial Datacenter" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierUnknown) == "Unknown Network" &&
+                ClaudeCode.FormatSource("原生安装") == "Native Install" &&
+                ClaudeCode.DescribeTrustFailure(unchecked((int)0x80096010)).Contains("hash", StringComparison.OrdinalIgnoreCase) &&
+                CheckCatalog.FormatLevel("通过") == "Pass",
+                "DisplayTier/FormatSource En");
+
+            L10n.SetLanguage(AppLanguage.Ru);
+            Check(ExitPolicy.DisplayTier(ExitPolicy.TierResidentialIsp) == "Резидентный / ISP" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierHighRiskDatacenter) == "Дата-центр (высокий риск)" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierCommercialDatacenter) == "Коммерческий дата-центр" &&
+                ExitPolicy.DisplayTier(ExitPolicy.TierUnknown) == "Неизвестная сеть" &&
+                ClaudeCode.FormatSource("原生安装") == "Нативная установка" &&
+                ClaudeCode.DescribeTrustFailure(unchecked((int)0x80096010)).Contains("Хэш", StringComparison.OrdinalIgnoreCase) &&
+                CheckCatalog.FormatLevel("通过") == "ОК",
+                "DisplayTier/FormatSource Ru");
+
+            // 4. IsolationCheck passes under En and Ru as well as Zh
+            L10n.SetLanguage(AppLanguage.En);
+            Check(IsolationCheck.Run(default).GetAwaiter().GetResult().Level == "通过", "IsolationCheck En");
+            L10n.SetLanguage(AppLanguage.Ru);
+            Check(IsolationCheck.Run(default).GetAwaiter().GetResult().Level == "通过", "IsolationCheck Ru");
+
+            // 5. Storage Language persistence & legacy settings.json compatibility + preference-only SaveAsync
+            L10n.SetLanguage(AppLanguage.Zh);
+            string legacyJson = """{"Settings":{"Client":"v2rayN","Tun":false,"ConfigPath":"","Controller":"","Group":""},"Manual":true}""";
+            File.WriteAllText(Path.Combine(temp.FullName, "settings.json"), legacyJson, new UTF8Encoding(false));
+            var store = new Storage(temp.FullName);
+            Check(store.Load().Settings.Language == "", "legacy settings.json missing Language should default to empty");
+            store.Save(store.Load().Settings with { Language = "ru-RU" }, true);
+            Check(store.Load().Settings.Language == "ru", "Storage should normalize and persist Language=ru");
+
+            using var ctrl = new DesktopController(store);
+            Check(L10n.Current == AppLanguage.Ru, "DesktopController should apply persisted Language on init");
+            ctrl.DiagnoseAsync("24").GetAwaiter().GetResult();
+            Check(ctrl.Findings.Single(f => f.Id == "24") is { CheckedAt: not null, Stale: false }, "expected fresh diagnostic before language switch");
+            string langSaveMsg = ctrl.SaveAsync(ctrl.Settings with { Language = "en" }).GetAwaiter().GetResult();
+            Check(L10n.Current == AppLanguage.En && langSaveMsg == "Settings saved." &&
+                store.Load().Settings.Language == "en" &&
+                ctrl.Findings.Single(f => f.Id == "24") is { CheckedAt: not null, Stale: false },
+                "changing Language must persist, switch L10n, and NOT invalidate diagnostics");
+
+            // 6. ProxyAutoDetector.SelectBest deterministic priority order across all tiers
+            L10n.SetLanguage(AppLanguage.En);
+            var fullProbe = new ProxyAutoDetector.DetectionProbe(
+                V2rayNRunning: true, V2rayNConfig: @"C:\tools\v2rayN\config.json",
+                MihomoRunning: true, MihomoConfig: @"C:\tools\clash\config.yaml",
+                SingBoxRunning: true, SingBoxConfig: @"C:\tools\sing\config.json",
+                DefaultVpnAdapter: "WireGuard0", FallbackVpnAdapter: "Tailscale0",
+                SystemProxyEnabled: true, SystemProxyProtocol: "http", SystemProxyEndpoint: "127.0.0.1:7897", SystemProxyProcess: "clash-verge",
+                ListeningProxyEndpoint: "127.0.0.1:7890", ListeningProxyProtocol: "http", ListeningProxyProcess: "mihomo");
+
+            var p1 = ProxyAutoDetector.SelectBest(fullProbe);
+            Check(p1 is { Client: "v2rayN", ConfigPath: @"C:\tools\v2rayN\config.json" }, "priority 1: running v2rayN");
+
+            var p2 = ProxyAutoDetector.SelectBest(fullProbe with { V2rayNRunning = false });
+            Check(p2 is { Client: "Mihomo", ConfigPath: @"C:\tools\clash\config.yaml" }, "priority 2: running Mihomo");
+
+            var p3 = ProxyAutoDetector.SelectBest(fullProbe with { V2rayNRunning = false, MihomoRunning = false });
+            Check(p3 is { Client: "SingBox", ConfigPath: @"C:\tools\sing\config.json" }, "priority 3: running SingBox");
+
+            var p4 = ProxyAutoDetector.SelectBest(fullProbe with { V2rayNRunning = false, MihomoRunning = false, SingBoxRunning = false });
+            Check(p4 is { Client: "VpnInterface", VpnAdapter: "WireGuard0" }, "priority 4: default-route VPN");
+
+            var p5 = ProxyAutoDetector.SelectBest(fullProbe with { V2rayNRunning = false, MihomoRunning = false, SingBoxRunning = false, DefaultVpnAdapter = "" });
+            Check(p5 is { Client: "LocalProxy", ProxyEndpoint: "", ProxyProtocol: "http" }, "priority 5: active System Proxy");
+
+            var p6 = ProxyAutoDetector.SelectBest(fullProbe with
+            {
+                V2rayNRunning = false, MihomoRunning = false, SingBoxRunning = false,
+                DefaultVpnAdapter = "", SystemProxyEnabled = false
+            });
+            Check(p6 is { Client: "v2rayN", ConfigPath: @"C:\tools\v2rayN\config.json" }, "priority 6: disk v2rayN fallback");
+
+            var p7 = ProxyAutoDetector.SelectBest(fullProbe with
+            {
+                V2rayNRunning = false, V2rayNConfig = "", MihomoRunning = false, SingBoxRunning = false,
+                DefaultVpnAdapter = "", SystemProxyEnabled = false
+            });
+            Check(p7 is { Client: "Mihomo", ConfigPath: @"C:\tools\clash\config.yaml" }, "priority 7: disk Mihomo fallback");
+
+            var p8 = ProxyAutoDetector.SelectBest(fullProbe with
+            {
+                V2rayNRunning = false, V2rayNConfig = "", MihomoRunning = false, MihomoConfig = "", SingBoxRunning = false,
+                DefaultVpnAdapter = "", SystemProxyEnabled = false
+            });
+            Check(p8 is { Client: "SingBox", ConfigPath: @"C:\tools\sing\config.json" }, "priority 8: disk SingBox fallback");
+
+            var p9 = ProxyAutoDetector.SelectBest(fullProbe with
+            {
+                V2rayNRunning = false, V2rayNConfig = "", MihomoRunning = false, MihomoConfig = "", SingBoxRunning = false, SingBoxConfig = "",
+                DefaultVpnAdapter = "", SystemProxyEnabled = false
+            });
+            Check(p9 is { Client: "VpnInterface", VpnAdapter: "Tailscale0" }, "priority 9: non-default VPN fallback");
+
+            var p10 = ProxyAutoDetector.SelectBest(fullProbe with
+            {
+                V2rayNRunning = false, V2rayNConfig = "", MihomoRunning = false, MihomoConfig = "", SingBoxRunning = false, SingBoxConfig = "",
+                DefaultVpnAdapter = "", FallbackVpnAdapter = "", SystemProxyEnabled = false
+            });
+            Check(p10 is { Client: "LocalProxy", ProxyEndpoint: "127.0.0.1:7890", ProxyProtocol: "http" }, "priority 10: listening local proxy fallback");
+
+            var pNone = ProxyAutoDetector.SelectBest(new ProxyAutoDetector.DetectionProbe(
+                false, "", false, "", false, "", "", "", false, "http", "", "", "", "http", ""));
+            Check(pNone is null, "priority none: returns null when nothing detected");
+        }
+        finally
+        {
+            L10n.SetLanguage(original);
             try { temp.Delete(recursive: true); } catch { }
         }
     }

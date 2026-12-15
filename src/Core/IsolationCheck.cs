@@ -105,7 +105,10 @@ internal static class IsolationCheck
         lab.Offline = !direct;
         var failed = await Step();
         if (failed.State != GuardState.Blocked || guard.Allowed || channel.Healthy ||
-            (direct && !failed.Reason.Contains("直连"))) throw new InvalidOperationException();
+            (direct && !(failed.Reason.Contains("直连", StringComparison.Ordinal) ||
+                failed.Reason.Contains("direct", StringComparison.OrdinalIgnoreCase) ||
+                failed.Reason.Contains("прям", StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidOperationException();
         try
         {
             if (await old.GetStream().ReadAsync(new byte[1], ct) != 0) throw new InvalidOperationException();
@@ -132,11 +135,21 @@ internal static class IsolationCheck
         {
             await Scenario(false, timeout.Token);
             await Scenario(true, timeout.Token);
-            return new("01","通过","代理退出与切换直连的模拟均关闭旧连接、拒绝新连接，模拟残留时未放行。仍需实机抓包。","本机回环模拟");
+            return new("01", "通过",
+                L10n.T(
+                    "代理退出与切换直连的模拟均关闭旧连接、拒绝新连接，模拟残留时未放行。仍需实机抓包。",
+                    "Simulated proxy exit and switch-to-direct both closed stale sockets, refused new ones, and blocked residual connections. Live packet capture is still recommended.",
+                    "Симуляция выхода прокси и перехода в direct закрыла старые соединения, отклонила новые и заблокировала остатки. Рекомендуется живая проверка трафика."),
+                L10n.T("本机回环模拟", "Local Loopback Simulation", "Локальная loopback-симуляция"));
         }
         catch (Exception) when (!token.IsCancellationRequested)
         {
-            return new("01","异常","本机回环模拟未完成或未通过。请检查本机回环通信和端口占用后重测。","本机回环模拟");
+            return new("01", "异常",
+                L10n.T(
+                    "本机回环模拟未完成或未通过。请检查本机回环通信和端口占用后重测。",
+                    "Local loopback simulation failed or did not complete. Check loopback access and port conflicts, then retry.",
+                    "Локальная loopback-симуляция не пройдена. Проверьте loopback и занятость портов и повторите."),
+                L10n.T("本机回环模拟", "Local Loopback Simulation", "Локальная loopback-симуляция"));
         }
     }
 }

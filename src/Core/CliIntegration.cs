@@ -72,8 +72,8 @@ public static class CliIntegration
         bool hookInstalled = HasClaudeHook(settingsPath);
         bool ideEnvInstalled = HasClaudeIdeEnvAt(settingsPath);
         string ideEnvDetail = ideEnvInstalled
-            ? "已同步 IDE 代理与防遥测防直连环境变量。"
-            : "尚未向 ~/.claude/settings.json 同步 IDE 防泄露环境变量。";
+            ? L10n.T("已同步 IDE 代理与防遥测防直连环境变量。", "IDE proxy and anti-telemetry/anti-leak env vars synced.", "Переменные среды прокси и анти-телеметрии IDE синхронизированы.")
+            : L10n.T("尚未向 ~/.claude/settings.json 同步 IDE 防泄露环境变量。", "IDE anti-leak env vars not yet synced to ~/.claude/settings.json.", "Защитные переменные IDE ещё не записаны в ~/.claude/settings.json.");
         var (wslInstalled, wslWarning, wslDetail) = InspectWsl2(hostUsesTun);
         return new IntegrationStatus(
             psInstalled, psProfile, hookInstalled, settingsPath,
@@ -166,7 +166,7 @@ public static class CliIntegration
                 ["outbound"] = "proxy"
             }.ToJsonString(JsonFormat),
             "v2rayn" or "v2ray" => string.Join("\n", ExitPolicy.EcosystemDomains.Select(d => $"domain:{d}")),
-            _ => throw new ArgumentException("仅支持 clash、singbox 或 v2rayn 规则格式。", nameof(format))
+            _ => throw new ArgumentException(L10n.T("仅支持 clash、singbox 或 v2rayn 规则格式。", "Only clash, singbox, or v2rayn rule formats are supported.", "Поддерживаются только форматы правил clash, singbox или v2rayn."), nameof(format))
         };
     }
 
@@ -199,25 +199,25 @@ public static class CliIntegration
             if (!string.IsNullOrEmpty(val))
                 processVars[k] = val;
         }
-        InspectEnvMap(processVars, "环境变量", AddFinding);
+        InspectEnvMap(processVars, L10n.T("环境变量", "Environment variables", "Переменные среды"), AddFinding);
 
         string userSettings = string.IsNullOrWhiteSpace(settingsPath) ? ResolveClaudeSettingsPath() : settingsPath;
-        InspectSettingsFileEnv(userSettings, "用户 settings.json", AddFinding);
+        InspectSettingsFileEnv(userSettings, L10n.T("用户 settings.json", "User settings.json", "Пользовательский settings.json"), AddFinding);
 
         if (!string.IsNullOrWhiteSpace(cwd) && TryNormalizeFixedLocalPath(cwd, out string normalizedCwd))
         {
             string projectSettings = Path.Combine(normalizedCwd, ".claude", "settings.json");
             if (!projectSettings.Equals(userSettings, StringComparison.OrdinalIgnoreCase))
-                InspectSettingsFileEnv(projectSettings, "项目 .claude/settings.json", AddFinding);
+                InspectSettingsFileEnv(projectSettings, L10n.T("项目 .claude/settings.json", "Project .claude/settings.json", "Проектный .claude/settings.json"), AddFinding);
 
             string projectLocal = Path.Combine(normalizedCwd, ".claude", "settings.local.json");
             if (!projectLocal.Equals(userSettings, StringComparison.OrdinalIgnoreCase))
-                InspectSettingsFileEnv(projectLocal, "项目 .claude/settings.local.json", AddFinding);
+                InspectSettingsFileEnv(projectLocal, L10n.T("项目 .claude/settings.local.json", "Project .claude/settings.local.json", "Проектный .claude/settings.local.json"), AddFinding);
         }
 
         string summary = findings.Count == 0
-            ? "未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。"
-            : $"检测到 {findings.Count} 项 Claude Code 环境变量污染或代理绕过风险，建议清理后重启终端。";
+            ? L10n.T("未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。", "No env pollution, third-party relay, or NO_PROXY bypass detected.", "Загрязнение среды, сторонние прокси-релеи и обходы NO_PROXY не обнаружены.")
+            : L10n.T($"检测到 {findings.Count} 项 Claude Code 环境变量污染或代理绕过风险，建议清理后重启终端。", $"Detected {findings.Count} Claude Code env pollution or proxy bypass risk(s); clean up and restart terminal.", $"Обнаружено рисков среды Claude Code: {findings.Count}; очистите настройки и перезапустите терминал.");
         return new EnvPollutionReport(findings.Count > 0, [.. findings], summary);
     }
 
@@ -225,7 +225,7 @@ public static class CliIntegration
     {
         string wslExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wsl.exe");
         if (!File.Exists(wslExe))
-            return (false, false, "未检测到 WSL2。");
+            return (false, false, L10n.T("未检测到 WSL2。", "WSL2 not detected.", "WSL2 не обнаружен."));
 
         string? listOutput = RunCommandBounded(wslExe, "-l -q", 1500);
         bool hasDistros = HasWslDistributions(listOutput);
@@ -233,7 +233,7 @@ public static class CliIntegration
         {
             string? statusOutput = RunCommandBounded(wslExe, "--status", 1500);
             if (!IndicatesInstalledWsl(statusOutput))
-                return (false, false, "未检测到已安装的 WSL2 发行版。");
+                return (false, false, L10n.T("未检测到已安装的 WSL2 发行版。", "No installed WSL2 distributions detected.", "Установленные дистрибутивы WSL2 не обнаружены."));
         }
 
         string wslConfigPath = Path.Combine(
@@ -257,14 +257,20 @@ public static class CliIntegration
     public static string Wsl2ProxySnippet(int port)
     {
         if (port is < 1 or > 65535)
-            throw new ArgumentOutOfRangeException(nameof(port), "端口必须位于 1-65535 之间。");
+            throw new ArgumentOutOfRangeException(nameof(port), L10n.T("端口必须位于 1-65535 之间。", "Port must be between 1 and 65535.", "Порт должен быть в диапазоне 1–65535."));
         return string.Join(Environment.NewLine,
-            "# 1. 在 Windows 的 %USERPROFILE%\\.wslconfig 中启用镜像网络与自动代理：",
+            L10n.T(
+                "# 1. 在 Windows 的 %USERPROFILE%\\.wslconfig 中启用镜像网络与自动代理：",
+                "# 1. Enable mirrored networking and autoProxy in Windows %USERPROFILE%\\.wslconfig:",
+                "# 1. Включите зеркальную сеть и autoProxy в %USERPROFILE%\\.wslconfig (Windows):"),
             "[wsl2]",
             "networkingMode=mirrored",
             "autoProxy=true",
             "",
-            "# 2. 重启 WSL（wsl --shutdown）后，在 WSL 终端中显式指向专用通道：",
+            L10n.T(
+                "# 2. 重启 WSL（wsl --shutdown）后，在 WSL 终端中显式指向专用通道：",
+                "# 2. After restarting WSL (wsl --shutdown), point WSL shell to the dedicated tunnel:",
+                "# 2. После перезапуска WSL (wsl --shutdown) укажите выделенный туннель в терминале WSL:"),
             $"export HTTP_PROXY=\"http://127.0.0.1:{port}\"",
             $"export HTTPS_PROXY=\"http://127.0.0.1:{port}\"",
             "export NO_PROXY=\"localhost,127.0.0.1,::1\"");
@@ -273,15 +279,15 @@ public static class CliIntegration
     internal static (bool Ok, string Message) InstallPowerShellWrapperAt(string cliPath, IReadOnlyList<string> profilePaths)
     {
         if (!TryValidateCliPath(cliPath, out string normalizedCli))
-            return (false, "ppc.exe 路径无效、不存在或包含不受信任的链接，已中止写入 PowerShell 配置。");
+            return (false, L10n.T("ppc.exe 路径无效、不存在或包含不受信任的链接，已中止写入 PowerShell 配置。", "ppc.exe path is invalid, missing, or untrusted; PowerShell profile update aborted.", "Путь к ppc.exe неверен или не является доверенным; изменение профиля PowerShell отменено."));
         if (profilePaths.Count == 0)
-            return (false, "未找到可写入的 PowerShell 配置文件路径。");
+            return (false, L10n.T("未找到可写入的 PowerShell 配置文件路径。", "No writable PowerShell profile path found.", "Не найден доступный для записи профиль PowerShell."));
 
         int updated = 0;
         foreach (var rawPath in profilePaths)
         {
             if (!IsSafeWriteTarget(rawPath, out string fullPath))
-                return (false, "目标 PowerShell 配置文件或父目录包含不受信任的链接，已拒绝修改。");
+                return (false, L10n.T("目标 PowerShell 配置文件或父目录包含不受信任的链接，已拒绝修改。", "Target PowerShell profile or parent contains an untrusted link; modification refused.", "Профиль PowerShell или родительский каталог содержит недоверенную ссылку; запись отклонена."));
 
             try
             {
@@ -290,25 +296,25 @@ public static class CliIntegration
                 {
                     var info = new FileInfo(fullPath);
                     if (info.Length > MaxConfigBytes)
-                        return (false, "现有 PowerShell 配置文件过大，已中止修改。");
+                        return (false, L10n.T("现有 PowerShell 配置文件过大，已中止修改。", "Existing PowerShell profile is too large; modification aborted.", "Файл профиля PowerShell слишком велик; изменение отменено."));
                     existing = File.ReadAllText(fullPath, Encoding.UTF8);
                     if (!CreateBackup(fullPath))
-                        return (false, "无法安全创建 .ppc-bak 备份文件，已中止修改。");
+                        return (false, L10n.T("无法安全创建 .ppc-bak 备份文件，已中止修改。", "Unable to create .ppc-bak backup safely; modification aborted.", "Не удалось создать резервную копию .ppc-bak; изменение отменено."));
                 }
 
                 if (!TryUpsertPowerShellBlock(existing, normalizedCli, out string next))
-                    return (false, "检测到残缺的 ProxyProtect-Claude 标记块，请手动检查 PowerShell 配置文件后重试。");
+                    return (false, L10n.T("检测到残缺的 ProxyProtect-Claude 标记块，请手动检查 PowerShell 配置文件后重试。", "Malformed ProxyProtect-Claude marker block found in PowerShell profile; inspect manually.", "Обнаружен повреждённый блок ProxyProtect-Claude в профиле PowerShell; проверьте файл вручную."));
 
                 WriteFileAtomic(fullPath, next, utf8Bom: true);
                 updated++;
             }
             catch
             {
-                return (false, "写入 PowerShell 配置文件失败，请检查文件权限。");
+                return (false, L10n.T("写入 PowerShell 配置文件失败，请检查文件权限。", "Failed to write PowerShell profile; check file permissions.", "Ошибка записи профиля PowerShell; проверьте права доступа."));
             }
         }
 
-        return (true, $"已为 {updated} 个 PowerShell 配置文件安装 claude 保护包装函数。");
+        return (true, L10n.T($"已为 {updated} 个 PowerShell 配置文件安装 claude 保护包装函数。", $"Installed protected claude wrapper in {updated} PowerShell profile(s).", $"Защитная обёртка claude установлена в профилей PowerShell: {updated}."));
     }
 
     internal static (bool Ok, string Message) UninstallPowerShellWrapperAt(IReadOnlyList<string> profilePaths)
@@ -317,41 +323,41 @@ public static class CliIntegration
         foreach (var rawPath in profilePaths)
         {
             if (!TryNormalizeFixedLocalPath(rawPath, out string fullPath))
-                return (false, "目标 PowerShell 配置文件路径不受信任。");
+                return (false, L10n.T("目标 PowerShell 配置文件路径不受信任。", "Target PowerShell profile path is untrusted.", "Путь профиля PowerShell не является доверенным."));
             if (!File.Exists(fullPath)) continue;
             if (!IsSafeWriteTarget(fullPath, out _))
-                return (false, "目标 PowerShell 配置文件或父目录包含不受信任的链接，已拒绝修改。");
+                return (false, L10n.T("目标 PowerShell 配置文件或父目录包含不受信任的链接，已拒绝修改。", "Target PowerShell profile or parent contains an untrusted link; modification refused.", "Профиль PowerShell или родительский каталог содержит недоверенную ссылку; запись отклонена."));
 
             try
             {
                 string existing = File.ReadAllText(fullPath, Encoding.UTF8);
                 if (!TryRemovePowerShellBlock(existing, out string next, out bool changed))
-                    return (false, "检测到残缺的 ProxyProtect-Claude 标记块，请手动检查 PowerShell 配置文件。");
+                    return (false, L10n.T("检测到残缺的 ProxyProtect-Claude 标记块，请手动检查 PowerShell 配置文件。", "Malformed ProxyProtect-Claude marker block found in PowerShell profile.", "Обнаружен повреждённый блок ProxyProtect-Claude в профиле PowerShell."));
                 if (!changed) continue;
                 if (!CreateBackup(fullPath))
-                    return (false, "无法安全创建 .ppc-bak 备份文件，已中止修改。");
+                    return (false, L10n.T("无法安全创建 .ppc-bak 备份文件，已中止修改。", "Unable to create .ppc-bak backup safely; modification aborted.", "Не удалось создать резервную копию .ppc-bak; изменение отменено."));
                 WriteFileAtomic(fullPath, next, utf8Bom: true);
                 removed++;
             }
             catch
             {
-                return (false, "移除 PowerShell 包装函数失败，请检查文件权限。");
+                return (false, L10n.T("移除 PowerShell 包装函数失败，请检查文件权限。", "Failed to remove PowerShell wrapper; check file permissions.", "Ошибка удаления обёртки PowerShell; проверьте права доступа."));
             }
         }
 
         return removed > 0
-            ? (true, $"已从 {removed} 个 PowerShell 配置文件移除 claude 包装函数。")
-            : (true, "未在 PowerShell 配置文件中发现 ProxyProtect-Claude 包装块。");
+            ? (true, L10n.T($"已从 {removed} 个 PowerShell 配置文件移除 claude 包装函数。", $"Removed claude wrapper from {removed} PowerShell profile(s).", $"Обёртка claude удалена из профилей PowerShell: {removed}."))
+            : (true, L10n.T("未在 PowerShell 配置文件中发现 ProxyProtect-Claude 包装块。", "No ProxyProtect-Claude wrapper block found in PowerShell profiles.", "Блок ProxyProtect-Claude в профилях PowerShell не найден."));
     }
 
     internal static (bool Ok, string Message) InstallClaudeHookAt(string settingsPath, string cliPath, int? fixedPort = null)
     {
         if (!TryValidateCliPath(cliPath, out string normalizedCli))
-            return (false, "ppc.exe 路径无效、不存在或包含不受信任的链接，已中止修改 Claude Code 配置。");
+            return (false, L10n.T("ppc.exe 路径无效、不存在或包含不受信任的链接，已中止修改 Claude Code 配置。", "ppc.exe path is invalid, missing, or untrusted; Claude Code config unchanged.", "Путь к ppc.exe неверен или не доверен; настройки Claude Code не изменены."));
         if (fixedPort.HasValue && fixedPort.Value is < 30000 or > 46000)
-            return (false, "固定代理端口必须位于 30000-46000 之间。");
+            return (false, L10n.T("固定代理端口必须位于 30000-46000 之间。", "Fixed proxy port must be between 30000 and 46000.", "Фиксированный порт прокси должен быть в диапазоне 30000–46000."));
         if (!IsSafeWriteTarget(settingsPath, out string fullPath))
-            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+            return (false, L10n.T("目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。", "Target settings.json or parent contains an untrusted link; modification refused.", "Целевой settings.json или каталог содержит недоверенную ссылку; запись отклонена."));
 
         JsonObject root;
         bool existed = File.Exists(fullPath);
@@ -361,7 +367,7 @@ public static class CliIntegration
             {
                 var info = new FileInfo(fullPath);
                 if (info.Length > MaxConfigBytes)
-                    return (false, "现有 settings.json 过大，已中止修改。");
+                    return (false, L10n.T("现有 settings.json 过大，已中止修改。", "Existing settings.json is too large; modification aborted.", "Существующий settings.json слишком велик; изменение отменено."));
                 string raw = File.ReadAllText(fullPath, Encoding.UTF8);
                 if (string.IsNullOrWhiteSpace(raw))
                 {
@@ -371,17 +377,17 @@ public static class CliIntegration
                 {
                     var parsed = JsonNode.Parse(raw, null, StrictJson);
                     if (parsed is not JsonObject obj)
-                        return (false, "现有 ~/.claude/settings.json 根节点不是有效的 JSON 对象，已中止修改以避免破坏配置。");
+                        return (false, L10n.T("现有 ~/.claude/settings.json 根节点不是有效的 JSON 对象，已中止修改以避免破坏配置。", "Existing ~/.claude/settings.json root is not a JSON object; aborted to protect user config.", "Корень ~/.claude/settings.json не является JSON-объектом; запись отменена."));
                     root = obj;
                 }
             }
             catch (JsonException)
             {
-                return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
+                return (false, L10n.T("现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。", "Existing ~/.claude/settings.json has invalid JSON; aborted to protect user config.", "Некорректный JSON в ~/.claude/settings.json; изменение отменено."));
             }
             catch
             {
-                return (false, "无法读取现有 ~/.claude/settings.json，已中止修改。");
+                return (false, L10n.T("无法读取现有 ~/.claude/settings.json，已中止修改。", "Unable to read existing ~/.claude/settings.json; aborted.", "Не удалось прочитать ~/.claude/settings.json; изменение отменено."));
             }
         }
         else
@@ -390,7 +396,7 @@ public static class CliIntegration
         }
 
         if (root["hooks"] is not null && root["hooks"] is not JsonObject)
-            return (false, "现有 settings.json 中的 hooks 字段结构异常，已中止修改以避免覆盖用户配置。");
+            return (false, L10n.T("现有 settings.json 中的 hooks 字段结构异常，已中止修改以避免覆盖用户配置。", "Unexpected hooks structure in settings.json; aborted to protect user config.", "Некорректное поле hooks в settings.json; изменение отменено."));
         var hooksObj = root["hooks"] as JsonObject;
         if (hooksObj is null)
         {
@@ -399,7 +405,7 @@ public static class CliIntegration
         }
 
         if (hooksObj["SessionStart"] is not null && hooksObj["SessionStart"] is not JsonArray)
-            return (false, "现有 settings.json 中的 SessionStart Hook 结构异常，已中止修改。");
+            return (false, L10n.T("现有 settings.json 中的 SessionStart Hook 结构异常，已中止修改。", "Unexpected SessionStart hook structure in settings.json; aborted.", "Некорректная структура SessionStart в settings.json; изменение отменено."));
         var sessionArr = hooksObj["SessionStart"] as JsonArray;
         if (sessionArr is null)
         {
@@ -408,7 +414,7 @@ public static class CliIntegration
         }
 
         if (hooksObj["UserPromptSubmit"] is not null && hooksObj["UserPromptSubmit"] is not JsonArray)
-            return (false, "现有 settings.json 中的 UserPromptSubmit Hook 结构异常，已中止修改。");
+            return (false, L10n.T("现有 settings.json 中的 UserPromptSubmit Hook 结构异常，已中止修改。", "Unexpected UserPromptSubmit hook structure in settings.json; aborted.", "Некорректная структура UserPromptSubmit в settings.json; изменение отменено."));
         var submitArr = hooksObj["UserPromptSubmit"] as JsonArray;
         if (submitArr is null)
         {
@@ -447,7 +453,7 @@ public static class CliIntegration
         if (fixedPort is int port)
         {
             if (root["env"] is not null && root["env"] is not JsonObject)
-                return (false, "现有 settings.json 中的 env 字段结构异常，已中止修改。");
+                return (false, L10n.T("现有 settings.json 中的 env 字段结构异常，已中止修改。", "Unexpected env structure in settings.json; aborted.", "Некорректное поле env в settings.json; изменение отменено."));
             var envObj = root["env"] as JsonObject;
             if (envObj is null)
             {
@@ -463,46 +469,52 @@ public static class CliIntegration
         try
         {
             if (existed && !CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
+                return (false, L10n.T("无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。", "Unable to create settings.json.ppc-bak backup; aborted.", "Не удалось создать резервную копию settings.json.ppc-bak; отменено."));
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
             return (true, fixedPort.HasValue
-                ? $"已安装 Claude Code SessionStart 与 UserPromptSubmit 门禁 Hook，并写入固定通道环境变量（127.0.0.1:{fixedPort.Value}）。"
-                : "已安装 Claude Code SessionStart 与 UserPromptSubmit 门禁 Hook。");
+                ? L10n.T(
+                    $"已安装 Claude Code SessionStart 与 UserPromptSubmit 门禁 Hook，并写入固定通道环境变量（127.0.0.1:{fixedPort.Value}）。",
+                    $"Installed Claude Code SessionStart & UserPromptSubmit gate hooks with fixed tunnel env (127.0.0.1:{fixedPort.Value}).",
+                    $"Установлены хуки SessionStart и UserPromptSubmit для Claude Code с фиксированным портом (127.0.0.1:{fixedPort.Value}).")
+                : L10n.T(
+                    "已安装 Claude Code SessionStart 与 UserPromptSubmit 门禁 Hook。",
+                    "Installed Claude Code SessionStart & UserPromptSubmit gate hooks.",
+                    "Установлены хуки безопасности SessionStart и UserPromptSubmit для Claude Code."));
         }
         catch
         {
-            return (false, "写入 ~/.claude/settings.json 失败，请检查文件权限。");
+            return (false, L10n.T("写入 ~/.claude/settings.json 失败，请检查文件权限。", "Failed to write ~/.claude/settings.json; check file permissions.", "Ошибка записи ~/.claude/settings.json; проверьте права доступа."));
         }
     }
 
     internal static (bool Ok, string Message) UninstallClaudeHookAt(string settingsPath, bool removeLoopbackProxyEnv = false)
     {
         if (!TryNormalizeFixedLocalPath(settingsPath, out string fullPath))
-            return (false, "目标 settings.json 路径不受信任。");
+            return (false, L10n.T("目标 settings.json 路径不受信任。", "Target settings.json path is untrusted.", "Путь settings.json не является доверенным."));
         if (!File.Exists(fullPath))
-            return (true, "未发现 ~/.claude/settings.json，无需卸载。");
+            return (true, L10n.T("未发现 ~/.claude/settings.json，无需卸载。", "~/.claude/settings.json not found; nothing to remove.", "Файл ~/.claude/settings.json не найден; удаление не требуется."));
         if (!IsSafeWriteTarget(fullPath, out _))
-            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+            return (false, L10n.T("目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。", "Target settings.json or parent contains an untrusted link; refused.", "Целевой settings.json или каталог содержит недоверенную ссылку; отклонено."));
 
         JsonObject root;
         try
         {
             string raw = File.ReadAllText(fullPath, Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(raw))
-                return (true, "settings.json 为空，未发现 ProxyProtect-Claude Hook。");
+                return (true, L10n.T("settings.json 为空，未发现 ProxyProtect-Claude Hook。", "settings.json is empty; no ProxyProtect-Claude hook found.", "settings.json пуст; хуки ProxyProtect-Claude не найдены."));
             var parsed = JsonNode.Parse(raw, null, StrictJson);
             if (parsed is not JsonObject obj)
-                return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
+                return (false, L10n.T("现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。", "Invalid JSON in ~/.claude/settings.json; aborted to protect user config.", "Некорректный JSON в ~/.claude/settings.json; отменено."));
             root = obj;
         }
         catch (JsonException)
         {
-            return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
+            return (false, L10n.T("现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。", "Invalid JSON in ~/.claude/settings.json; aborted to protect user config.", "Некорректный JSON в ~/.claude/settings.json; отменено."));
         }
         catch
         {
-            return (false, "无法读取现有 ~/.claude/settings.json。");
+            return (false, L10n.T("无法读取现有 ~/.claude/settings.json。", "Unable to read existing ~/.claude/settings.json.", "Не удалось прочитать ~/.claude/settings.json."));
         }
 
         bool changed = false;
@@ -546,34 +558,34 @@ public static class CliIntegration
         }
 
         if (!changed)
-            return (true, "未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude Hook。");
+            return (true, L10n.T("未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude Hook。", "No ProxyProtect-Claude hook found in ~/.claude/settings.json.", "Хуки ProxyProtect-Claude не найдены в ~/.claude/settings.json."));
 
         try
         {
             if (!CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
+                return (false, L10n.T("无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。", "Unable to create settings.json.ppc-bak backup; aborted.", "Не удалось создать резервную копию settings.json.ppc-bak; отменено."));
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, "已从 ~/.claude/settings.json 移除 ProxyProtect-Claude 门禁 Hook，原有其他配置已完整保留。");
+            return (true, L10n.T("已从 ~/.claude/settings.json 移除 ProxyProtect-Claude 门禁 Hook，原有其他配置已完整保留。", "Removed ProxyProtect-Claude gate hooks from ~/.claude/settings.json; other settings preserved.", "Хуки ProxyProtect-Claude удалены из ~/.claude/settings.json; остальные настройки сохранены."));
         }
         catch
         {
-            return (false, "更新 ~/.claude/settings.json 失败，请检查文件权限。");
+            return (false, L10n.T("更新 ~/.claude/settings.json 失败，请检查文件权限。", "Failed to update ~/.claude/settings.json; check file permissions.", "Ошибка обновления ~/.claude/settings.json; проверьте права доступа."));
         }
     }
 
     internal static (bool Ok, string Message) InstallClaudeIdeEnvAt(string settingsPath, int fixedPort)
     {
         if (fixedPort is < 30000 or > 46000)
-            return (false, "固定代理端口必须位于 30000-46000 之间。");
+            return (false, L10n.T("固定代理端口必须位于 30000-46000 之间。", "Fixed proxy port must be between 30000 and 46000.", "Фиксированный порт прокси должен быть в диапазоне 30000–46000."));
         if (!IsSafeWriteTarget(settingsPath, out string fullPath))
-            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+            return (false, L10n.T("目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。", "Target settings.json or parent contains an untrusted link; refused.", "Целевой settings.json или каталог содержит недоверенную ссылку; отклонено."));
 
         if (!TryReadStrictSettingsObject(fullPath, out var root, out bool existed, out string readErr))
             return (false, readErr);
 
         if (root["env"] is not null && root["env"] is not JsonObject)
-            return (false, "现有 settings.json 中的 env 字段结构异常，已中止修改以避免覆盖用户配置。");
+            return (false, L10n.T("现有 settings.json 中的 env 字段结构异常，已中止修改以避免覆盖用户配置。", "Unexpected env structure in settings.json; aborted to protect user config.", "Некорректное поле env в settings.json; изменение отменено."));
         var envObj = root["env"] as JsonObject;
         if (envObj is null)
         {
@@ -594,31 +606,31 @@ public static class CliIntegration
         try
         {
             if (existed && !CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
+                return (false, L10n.T("无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。", "Unable to create settings.json.ppc-bak backup; aborted.", "Не удалось создать резервную копию settings.json.ppc-bak; отменено."));
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, $"已向 ~/.claude/settings.json 同步 IDE 代理（127.0.0.1:{fixedPort}）与防泄露环境变量。");
+            return (true, L10n.T($"已向 ~/.claude/settings.json 同步 IDE 代理（127.0.0.1:{fixedPort}）与防泄露环境变量。", $"Synced IDE proxy (127.0.0.1:{fixedPort}) and anti-leak env vars to ~/.claude/settings.json.", $"Переменные прокси IDE (127.0.0.1:{fixedPort}) и защиты от утечек записаны в ~/.claude/settings.json."));
         }
         catch
         {
-            return (false, "写入 ~/.claude/settings.json 失败，请检查文件权限。");
+            return (false, L10n.T("写入 ~/.claude/settings.json 失败，请检查文件权限。", "Failed to write ~/.claude/settings.json; check file permissions.", "Ошибка записи ~/.claude/settings.json; проверьте права доступа."));
         }
     }
 
     internal static (bool Ok, string Message) UninstallClaudeIdeEnvAt(string settingsPath)
     {
         if (!TryNormalizeFixedLocalPath(settingsPath, out string fullPath))
-            return (false, "目标 settings.json 路径不受信任。");
+            return (false, L10n.T("目标 settings.json 路径不受信任。", "Target settings.json path is untrusted.", "Путь settings.json не является доверенным."));
         if (!File.Exists(fullPath))
-            return (true, "未发现 ~/.claude/settings.json，无需清理 IDE 环境变量。");
+            return (true, L10n.T("未发现 ~/.claude/settings.json，无需清理 IDE 环境变量。", "~/.claude/settings.json not found; nothing to clean.", "Файл ~/.claude/settings.json не найден; очистка не требуется."));
         if (!IsSafeWriteTarget(fullPath, out _))
-            return (false, "目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。");
+            return (false, L10n.T("目标 settings.json 或其父目录包含不受信任的链接，已拒绝修改。", "Target settings.json or parent contains an untrusted link; refused.", "Целевой settings.json или каталог содержит недоверенную ссылку; отклонено."));
 
         if (!TryReadStrictSettingsObject(fullPath, out var root, out _, out string readErr))
             return (false, readErr);
 
         if (root["env"] is not JsonObject envObj)
-            return (true, "未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude 同步的 IDE 环境变量。");
+            return (true, L10n.T("未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude 同步的 IDE 环境变量。", "No ProxyProtect-Claude IDE env vars found in ~/.claude/settings.json.", "Переменные среды IDE от ProxyProtect-Claude не найдены в ~/.claude/settings.json."));
 
         bool changed = false;
         foreach (var proxyKey in new[] { "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" })
@@ -647,19 +659,19 @@ public static class CliIntegration
             root.Remove("env");
 
         if (!changed)
-            return (true, "未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude 同步的 IDE 环境变量。");
+            return (true, L10n.T("未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude 同步的 IDE 环境变量。", "No ProxyProtect-Claude IDE env vars found in ~/.claude/settings.json.", "Переменные среды IDE от ProxyProtect-Claude не найдены в ~/.claude/settings.json."));
 
         try
         {
             if (!CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
+                return (false, L10n.T("无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。", "Unable to create settings.json.ppc-bak backup; aborted.", "Не удалось создать резервную копию settings.json.ppc-bak; отменено."));
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, "已从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 防泄露环境变量，其他用户配置已保留。");
+            return (true, L10n.T("已从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 防泄露环境变量，其他用户配置已保留。", "Removed ProxyProtect-Claude IDE env vars from ~/.claude/settings.json; other settings preserved.", "Переменные среды IDE от ProxyProtect-Claude удалены из ~/.claude/settings.json; остальные настройки сохранены."));
         }
         catch
         {
-            return (false, "更新 ~/.claude/settings.json 失败，请检查文件权限。");
+            return (false, L10n.T("更新 ~/.claude/settings.json 失败，请检查文件权限。", "Failed to update ~/.claude/settings.json; check file permissions.", "Ошибка обновления ~/.claude/settings.json; проверьте права доступа."));
         }
     }
 
@@ -741,7 +753,7 @@ public static class CliIntegration
             var info = new FileInfo(fullPath);
             if (info.Length > MaxConfigBytes)
             {
-                error = "现有 settings.json 过大，已中止修改。";
+                error = L10n.T("现有 settings.json 过大，已中止修改。", "Existing settings.json is too large; aborted.", "Существующий settings.json слишком велик; отменено.");
                 return false;
             }
             string raw = File.ReadAllText(fullPath, Encoding.UTF8);
@@ -749,7 +761,7 @@ public static class CliIntegration
             var parsed = JsonNode.Parse(raw, null, StrictJson);
             if (parsed is not JsonObject obj)
             {
-                error = "现有 ~/.claude/settings.json 根节点不是有效的 JSON 对象，已中止修改以避免破坏配置。";
+                error = L10n.T("现有 ~/.claude/settings.json 根节点不是有效的 JSON 对象，已中止修改以避免破坏配置。", "Existing ~/.claude/settings.json root is not a JSON object; aborted.", "Корень ~/.claude/settings.json не является JSON-объектом; отменено.");
                 return false;
             }
             root = obj;
@@ -757,12 +769,12 @@ public static class CliIntegration
         }
         catch (JsonException)
         {
-            error = "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。";
+            error = L10n.T("现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。", "Invalid JSON in ~/.claude/settings.json; aborted to protect user config.", "Некорректный JSON в ~/.claude/settings.json; отменено.");
             return false;
         }
         catch
         {
-            error = "无法读取现有 ~/.claude/settings.json，已中止修改。";
+            error = L10n.T("无法读取现有 ~/.claude/settings.json，已中止修改。", "Unable to read existing ~/.claude/settings.json; aborted.", "Не удалось прочитать ~/.claude/settings.json; отменено.");
             return false;
         }
     }
@@ -796,19 +808,28 @@ public static class CliIntegration
         foreach (var secretKey in new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN" })
         {
             if (TryGetEnvCaseInsensitive(env, secretKey, out var val) && !string.IsNullOrWhiteSpace(val))
-                addFinding($"{sourceLabel} 中存在 {secretKey}，可能覆盖 Claude 订阅认证并触发组织/账号异常。");
+                addFinding(L10n.T(
+                    $"{sourceLabel} 中存在 {secretKey}，可能覆盖 Claude 订阅认证并触发组织/账号异常。",
+                    $"{secretKey} found in {sourceLabel}; may override Claude subscription auth and trigger account anomalies.",
+                    $"В {sourceLabel} найдена переменная {secretKey}; может перезаписать подписку Claude и вызвать проблемы аккаунта."));
         }
 
         if (TryGetEnvCaseInsensitive(env, "ANTHROPIC_BASE_URL", out var baseUrl) && !string.IsNullOrWhiteSpace(baseUrl))
         {
             if (!IsOfficialAnthropicBaseUrl(baseUrl))
-                addFinding($"{sourceLabel} 中 ANTHROPIC_BASE_URL 指向非官方地址，请求可能被转发至第三方中转。");
+                addFinding(L10n.T(
+                    $"{sourceLabel} 中 ANTHROPIC_BASE_URL 指向非官方地址，请求可能被转发至第三方中转。",
+                    $"ANTHROPIC_BASE_URL in {sourceLabel} points to a non-official host; requests may be routed through a third-party relay.",
+                    $"ANTHROPIC_BASE_URL в {sourceLabel} указывает на неофициальный адрес; трафик может идти через сторонний сервер."));
         }
 
         foreach (var cloudKey in CloudBackendEnvKeys)
         {
             if (TryGetEnvCaseInsensitive(env, cloudKey, out var flag) && IsTruthyEnvFlag(flag))
-                addFinding($"{sourceLabel} 启用了 {cloudKey}，Claude Code 将改用云平台后端而非官方通道。");
+                addFinding(L10n.T(
+                    $"{sourceLabel} 启用了 {cloudKey}，Claude Code 将改用云平台后端而非官方通道。",
+                    $"{cloudKey} is enabled in {sourceLabel}; Claude Code will use a cloud backend instead of the official endpoint.",
+                    $"В {sourceLabel} включена переменная {cloudKey}; Claude Code будет использовать облачный бэкенд."));
         }
 
         foreach (var noProxyKey in new[] { "NO_PROXY", "no_proxy" })
@@ -817,7 +838,13 @@ public static class CliIntegration
             {
                 var hits = FindBypassedEcosystemDomains(noProxyVal);
                 if (hits.Count > 0)
-                    addFinding($"{sourceLabel} 的 {noProxyKey} 包含受保护域名（{string.Join(", ", hits)}），可能导致直连绕过代理。");
+                {
+                    string joined = string.Join(", ", hits);
+                    addFinding(L10n.T(
+                        $"{sourceLabel} 的 {noProxyKey} 包含受保护域名（{joined}），可能导致直连绕过代理。",
+                        $"{noProxyKey} in {sourceLabel} includes protected domain(s) ({joined}), which may bypass the proxy.",
+                        $"{noProxyKey} в {sourceLabel} содержит защищённые домены ({joined}), возможен обход прокси."));
+                }
             }
         }
     }
@@ -921,12 +948,12 @@ public static class CliIntegration
         bool hasWsl, bool hostUsesTun, bool mirrored, bool autoProxy)
     {
         if (!hasWsl)
-            return (false, false, "未检测到已安装的 WSL2 发行版。");
+            return (false, false, L10n.T("未检测到已安装的 WSL2 发行版。", "No installed WSL2 distributions detected.", "Установленные дистрибутивы WSL2 не обнаружены."));
         if (hostUsesTun)
-            return (true, false, "检测到 WSL2；宿主机当前启用了 TUN 模式，WSL2 流量通常随系统路由转发，建议仍核验出口。");
+            return (true, false, L10n.T("检测到 WSL2；宿主机当前启用了 TUN 模式，WSL2 流量通常随系统路由转发，建议仍核验出口。", "WSL2 detected with host TUN active; WSL2 traffic normally follows system routing (verify exit).", "Обнаружен WSL2 при активном TUN; трафик WSL2 обычно идёт по системному маршруту (проверьте выход)."));
         if (mirrored && autoProxy)
-            return (true, false, "检测到 WSL2，且 .wslconfig 已配置 networkingMode=mirrored 与 autoProxy=true。");
-        return (true, true, "检测到 WSL2，但 .wslconfig 未启用 mirrored/autoProxy 且宿主机未开启 TUN；WSL2 内的 Claude Code 可能绕过宿主机代理。");
+            return (true, false, L10n.T("检测到 WSL2，且 .wslconfig 已配置 networkingMode=mirrored 与 autoProxy=true。", "WSL2 detected with networkingMode=mirrored and autoProxy=true in .wslconfig.", "Обнаружен WSL2; в .wslconfig настроены networkingMode=mirrored и autoProxy=true."));
+        return (true, true, L10n.T("检测到 WSL2，但 .wslconfig 未启用 mirrored/autoProxy 且宿主机未开启 TUN；WSL2 内的 Claude Code 可能绕过宿主机代理。", "WSL2 detected without mirrored/autoProxy in .wslconfig or host TUN; Claude Code inside WSL2 may bypass host proxy.", "Обнаружен WSL2 без mirrored/autoProxy в .wslconfig и без TUN; Claude Code в WSL2 может обходить прокси хоста."));
     }
 
     private enum MarkerState { Absent, Valid, Corrupt }
@@ -1226,7 +1253,8 @@ public static class CliIntegration
             string line = raw.Trim();
             if (line.Length == 0) continue;
             if (line.Contains("no installed distributions", StringComparison.OrdinalIgnoreCase) ||
-                line.Contains("没有已安装的分发", StringComparison.OrdinalIgnoreCase))
+                line.Contains("没有已安装的分发", StringComparison.OrdinalIgnoreCase) ||
+                line.Contains("нет установленных дистрибутивов", StringComparison.OrdinalIgnoreCase))
                 return false;
             return true;
         }
@@ -1237,7 +1265,8 @@ public static class CliIntegration
     {
         if (string.IsNullOrWhiteSpace(statusOutput)) return false;
         return statusOutput.Contains("Default Distribution:", StringComparison.OrdinalIgnoreCase) ||
-               statusOutput.Contains("默认分发:", StringComparison.OrdinalIgnoreCase);
+               statusOutput.Contains("默认分发:", StringComparison.OrdinalIgnoreCase) ||
+               statusOutput.Contains("Дистрибутив по умолчанию:", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string StripInlineComment(string value)

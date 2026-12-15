@@ -14,7 +14,7 @@ internal sealed class Tunnel(int port) : ITunnel
     private Process? core;
     private Microsoft.Win32.SafeHandles.SafeFileHandle? job;
     private readonly CancellationTokenSource lifetime = new();
-    private volatile string lastTlsIssuer = "", mitmWarning = "";
+    private volatile string lastTlsIssuer = "", mitmKeyword = "";
     private volatile int lastClaudeStatusCode;
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
@@ -22,7 +22,12 @@ internal sealed class Tunnel(int port) : ITunnel
     public string LastAsn => Details.LastAsn;
     public string LastOrg => Details.LastOrg;
     public string LastTlsIssuer => lastTlsIssuer;
-    public string MitmWarning => mitmWarning;
+    public string MitmWarning => string.IsNullOrEmpty(mitmKeyword)
+        ? ""
+        : L10n.T(
+            $"检测到可疑 TLS 证书签发者（{mitmKeyword}），疑似被本机抓包工具或企业 SSL 解密代理拦截。",
+            $"Suspicious TLS certificate issuer detected ({mitmKeyword}) — possible local MITM tool or corporate SSL inspection proxy.",
+            $"Обнаружен подозрительный издатель TLS-сертификата ({mitmKeyword}) — возможен перехват MITM или корпоративным SSL-прокси.");
     public int LastClaudeStatusCode => lastClaudeStatusCode;
     public int Pid => core?.Id ?? 0;
     public bool Healthy
@@ -54,7 +59,7 @@ internal sealed class Tunnel(int port) : ITunnel
             int upstreamPort = proxy["server_port"] is JsonValue pv && pv.TryGetValue<int>(out int p) ? p : 0;
             if (type is not ("http" or "socks") || server != "127.0.0.1" ||
                 upstreamPort is < 1 or > 65535 || upstreamPort == localPort)
-                throw new AdapterError("本机上游代理配置无效。");
+                throw new AdapterError(L10n.T("本机上游代理配置无效。", "Invalid local upstream proxy configuration.", "Неверная конфигурация локального прокси."));
             return new JsonObject
             {
                 ["log"] = new JsonObject { ["disabled"] = true },
@@ -69,7 +74,7 @@ internal sealed class Tunnel(int port) : ITunnel
             string type = proxy["type"]?.ToString() ?? "";
             string iface = proxy["bind_interface"]?.ToString() ?? "";
             if (type != "direct" || string.IsNullOrWhiteSpace(iface))
-                throw new AdapterError("VPN 虚拟网卡出站配置无效。");
+                throw new AdapterError(L10n.T("VPN 虚拟网卡出站配置无效。", "Invalid VPN virtual adapter outbound configuration.", "Неверная исходящая конфигурация VPN-адаптера."));
             return new JsonObject
             {
                 ["log"] = new JsonObject { ["disabled"] = true },
@@ -93,7 +98,7 @@ internal sealed class Tunnel(int port) : ITunnel
 
         if (proxy["type"]?.ToString() is not ("shadowsocks" or "vless" or "trojan" or "vmess" or "hysteria2" or "tuic") ||
             address is null || !GuardProtocol.PublicIp(address))
-            throw new AdapterError("不支持该节点类型或地址。");
+            throw new AdapterError(L10n.T("不支持该节点类型或地址。", "Unsupported proxy node type or server address.", "Неподдерживаемый тип узла или адрес сервера."));
         proxy["server"] = address.ToString();
         if (bind != "") proxy["bind_interface"] = bind;
         return new JsonObject
@@ -111,7 +116,7 @@ internal sealed class Tunnel(int port) : ITunnel
         var host = snapshot.Outbound["server"]!.GetValue<string>();
         var ips = IPAddress.TryParse(host, out var parsed) ? [parsed] : await Dns.GetHostAddressesAsync(host, token);
         return ips.Where(GuardProtocol.PublicIp).OrderBy(a => a.AddressFamily != AddressFamily.InterNetwork)
-            .FirstOrDefault() ?? throw new AdapterError("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。");
+            .FirstOrDefault() ?? throw new AdapterError(L10n.T("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。", "Node host did not resolve to a public IP; check DNS or TUN settings.", "Адрес узла не разрешился в публичный IP; проверьте DNS или TUN."));
     }
 
     internal static async Task<IPAddress?> ResolveUpstream(ProxySnapshot snapshot, CancellationToken token) =>
@@ -126,7 +131,7 @@ internal sealed class Tunnel(int port) : ITunnel
     {
         using (var file = File.OpenRead(GuardProtocol.Worker))
             if (Convert.ToHexString(await SHA256.HashDataAsync(file, token)) != GuardProtocol.WorkerHash)
-                throw new AdapterError("专用代理程序完整性校验失败。");
+                throw new AdapterError(L10n.T("专用代理程序完整性校验失败。", "Dedicated proxy binary integrity verification failed.", "Ошибка проверки целостности исполняемого файла выделенного прокси."));
 
         var info = new ProcessStartInfo(GuardProtocol.Worker, "run -c stdin")
         {
@@ -136,7 +141,7 @@ internal sealed class Tunnel(int port) : ITunnel
             StandardInputEncoding = new UTF8Encoding(false)
         };
         foreach (var name in new[] { "ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY" }) info.Environment.Remove(name);
-        core = Process.Start(info) ?? throw new AdapterError("无法启动专用代理。");
+        core = Process.Start(info) ?? throw new AdapterError(L10n.T("无法启动专用代理。", "Failed to start dedicated proxy.", "Не удалось запустить выделенный прокси."));
         job = WorkerJob.Attach(core);
         core.BeginErrorReadLine();
         core.BeginOutputReadLine();
@@ -147,7 +152,7 @@ internal sealed class Tunnel(int port) : ITunnel
             if (Healthy) return;
             await Task.Delay(50, token);
         }
-        throw new AdapterError("专用代理启动失败或监听端口归属不一致。");
+        throw new AdapterError(L10n.T("专用代理启动失败或监听端口归属不一致。", "Dedicated proxy failed to start or port ownership mismatch.", "Сбой запуска выделенного прокси или несоответствие владельца порта."));
     }
 
     // All checks share the same PID-verified local endpoint. Never resolve the destination on this side.
@@ -196,9 +201,7 @@ internal sealed class Tunnel(int port) : ITunnel
         if (string.IsNullOrWhiteSpace(issuer)) return;
         lastTlsIssuer = issuer;
         var (suspicious, keyword) = ExitPolicy.DetectSuspiciousTlsIssuer(issuer);
-        mitmWarning = suspicious
-            ? $"检测到可疑 TLS 证书签发者（{keyword}），疑似被本机抓包工具或企业 SSL 解密代理拦截。"
-            : "";
+        mitmKeyword = suspicious ? keyword : "";
     }
 
     internal HttpClient ViaTunnel(Action<string>? onIssuer = null)

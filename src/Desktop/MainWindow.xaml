@@ -16,11 +16,11 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
                         <Border x:Name="Pill" Background="#F6F9FA" BorderBrush="#D6E2E7" BorderThickness="1" CornerRadius="6" Padding="8,3">
-                            <TextBlock x:Name="Label" Text="原因与处理 ▾" FontSize="11.5" FontWeight="SemiBold" Foreground="#2D586B" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="Label" Text="{DynamicResource S_GuideExpand}" FontSize="11.5" FontWeight="SemiBold" Foreground="#2D586B" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Label" Property="Text" Value="收起说明 ▴"/>
+                                <Setter TargetName="Label" Property="Text" Value="{DynamicResource S_GuideCollapse}"/>
                                 <Setter TargetName="Pill" Property="Background" Value="#E7F4F1"/>
                                 <Setter TargetName="Pill" Property="BorderBrush" Value="#B4DBD2"/>
                                 <Setter TargetName="Label" Property="Foreground" Value="#0A6252"/>
@@ -69,15 +69,15 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
                             <ToggleButton x:Name="AdviceToggle" Visibility="{Binding AdviceVisibility}" IsChecked="False"
                                           Cursor="Hand" MinHeight="0" Padding="0" Margin="0,2,6,0" VerticalAlignment="Center"
-                                          AutomationProperties.Name="展开或收起阻断原因与处理建议">
+                                          AutomationProperties.Name="{DynamicResource S_GuideExpand}">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
                                         <Border x:Name="Pill" Background="#FFF8F6" BorderBrush="#EBC5BC" BorderThickness="1" CornerRadius="6" Padding="8,3">
-                                            <TextBlock x:Name="Label" Text="原因与处理 ▾" FontSize="11.5" FontWeight="SemiBold" Foreground="#9A3429" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="Label" Text="{DynamicResource S_GuideExpand}" FontSize="11.5" FontWeight="SemiBold" Foreground="#9A3429" VerticalAlignment="Center"/>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsChecked" Value="True">
-                                                <Setter TargetName="Label" Property="Text" Value="收起说明 ▴"/>
+                                                <Setter TargetName="Label" Property="Text" Value="{DynamicResource S_GuideCollapse}"/>
                                                 <Setter TargetName="Pill" Property="Background" Value="#FCE8E3"/>
                                                 <Setter TargetName="Pill" Property="BorderBrush" Value="#E3ABA0"/>
                                             </Trigger>
@@ -95,7 +95,7 @@
                                     </ControlTemplate>
                                 </ToggleButton.Template>
                             </ToggleButton>
-                            <Button Style="{StaticResource Link}" Content="打开目录" Tag="{Binding Path}" Click="OpenClaudeCodeFolderClicked" Padding="8,4" MinHeight="28" VerticalAlignment="Center" AutomationProperties.Name="在资源管理器中定位文件"/>
+                            <Button Style="{StaticResource Link}" Content="{DynamicResource S_OpenFolder}" Tag="{Binding Path}" Click="OpenClaudeCodeFolderClicked" Padding="8,4" MinHeight="28" VerticalAlignment="Center" AutomationProperties.Name="{DynamicResource S_OpenFolderA11y}"/>
                         </StackPanel>
                     </Grid>
                     <Border Visibility="{Binding IsChecked, ElementName=AdviceToggle, Converter={StaticResource BoolToVis}}"
@@ -114,7 +114,7 @@
                                         <TextBlock Text="{Binding FixCmd1Label}" FontSize="11" FontWeight="SemiBold" Foreground="#8C3325"/>
                                     </Border>
                                     <TextBlock Grid.Column="1" Text="{Binding FixCmd1}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8,0,8,0"/>
-                                    <Button Grid.Column="2" Content="复制" Tag="{Binding FixCmd1}" Click="CopyClaudeCodeFixClicked" MinHeight="0" Padding="7,2" FontSize="11.5" VerticalAlignment="Center" AutomationProperties.Name="{Binding FixCmd1Label}"/>
+                                    <Button Grid.Column="2" Content="{DynamicResource S_Copy}" Tag="{Binding FixCmd1}" Click="CopyClaudeCodeFixClicked" MinHeight="0" Padding="7,2" FontSize="11.5" VerticalAlignment="Center" AutomationProperties.Name="{Binding FixCmd1Label}"/>
                                 </Grid>
                             </Border>
                             <Border Visibility="{Binding FixCmd2Visibility}" Background="White" BorderBrush="#EEDAD4" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,5,0,0">
@@ -128,7 +128,7 @@
                                         <TextBlock Text="{Binding FixCmd2Label}" FontSize="11" FontWeight="SemiBold" Foreground="#0F6152"/>
                                     </Border>
                                     <TextBlock Grid.Column="1" Text="{Binding FixCmd2}" FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8,0,8,0"/>
-                                    <Button Grid.Column="2" Content="复制" Tag="{Binding FixCmd2}" Click="CopyClaudeCodeFixClicked" MinHeight="0" Padding="7,2" FontSize="11.5" VerticalAlignment="Center" AutomationProperties.Name="{Binding FixCmd2Label}"/>
+                                    <Button Grid.Column="2" Content="{DynamicResource S_Copy}" Tag="{Binding FixCmd2}" Click="CopyClaudeCodeFixClicked" MinHeight="0" Padding="7,2" FontSize="11.5" VerticalAlignment="Center" AutomationProperties.Name="{Binding FixCmd2Label}"/>
                                 </Grid>
                             </Border>
                         </StackPanel>
@@ -148,7 +148,7 @@
                 <StackPanel DockPanel.Dock="Bottom">
                     <Border Background="#F1F6F7" Padding="12,9" CornerRadius="10">
                         <StackPanel>
-                            <TextBlock FontSize="12" Foreground="{StaticResource Secondary}" Text="保护范围"/>
+                            <TextBlock FontSize="12" Foreground="{StaticResource Secondary}" Text="{DynamicResource S_ProtectedScope}"/>
                             <TextBlock FontWeight="SemiBold" FontSize="13.5" Margin="0,4,0,0" Text="Claude Desktop"/>
                             <TextBlock x:Name="ClaudeStatus" FontSize="12" Margin="0,2,0,0" Foreground="{StaticResource Secondary}" TextTrimming="CharacterEllipsis"/>
                             <Border Height="1" Background="#DFE8EC" Margin="0,7,0,6"/>
@@ -158,7 +158,7 @@
                                 <TextBlock x:Name="ClaudeCodeSep" Text=" · " FontSize="12" Foreground="{StaticResource Secondary}" VerticalAlignment="Center" Visibility="Collapsed"/>
                                 <Button x:Name="ClaudeCodeInvalidButton" Visibility="Collapsed" Click="ClaudeCodeInvalidClicked"
                                         MinHeight="0" Padding="0" Cursor="Hand" VerticalAlignment="Center"
-                                        ToolTip="点击定位异常的 claude.exe 路径与原因" AutomationProperties.Name="查看异常的 Claude Code">
+                                        ToolTip="{DynamicResource S_InvalidCodeTip}" AutomationProperties.Name="{DynamicResource S_InvalidCodeA11y}">
                                     <Button.Template>
                                         <ControlTemplate TargetType="Button">
                                             <Border x:Name="Pill" Background="#FDECE9" CornerRadius="4" Padding="5,1">
@@ -186,19 +186,19 @@
                     <TextBlock x:Name="Version" FontSize="12" Foreground="#697F8B" Margin="10,9,0,0"/>
                     <Border x:Name="SidebarUpdatePanel" Visibility="Collapsed" Background="#E9F7F3" BorderBrush="#BCE3D7" BorderThickness="1" CornerRadius="9" Padding="10,8" Margin="0,8,0,0">
                         <StackPanel>
-                            <TextBlock x:Name="SidebarUpdateText" Text="有新版本，点击更新" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Accent}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="SidebarUpdateText" Text="{DynamicResource S_NewVersionHint}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Accent}" TextWrapping="Wrap"/>
                             <TextBlock x:Name="SidebarUpdateVersion" FontSize="11.5" Foreground="{StaticResource Secondary}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
-                            <Button x:Name="SidebarUpdateButton" Content="更新" Style="{StaticResource Primary}" Click="SidebarUpdateClicked" MinHeight="28" Padding="10,4" FontSize="12" Margin="0,7,0,0" HorizontalAlignment="Stretch"/>
+                            <Button x:Name="SidebarUpdateButton" Content="{DynamicResource S_UpdateNowShort}" Style="{StaticResource Primary}" Click="SidebarUpdateClicked" MinHeight="28" Padding="10,4" FontSize="12" Margin="0,7,0,0" HorizontalAlignment="Stretch"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
                 <StackPanel>
-                    <RadioButton x:Name="HomeNav" Style="{StaticResource Navigation}" Content="仪表盘" Tag="{StaticResource GridIcon}" Checked="Navigate"/>
-                    <RadioButton x:Name="ProxyNav" Style="{StaticResource Navigation}" Content="代理管理" Tag="{StaticResource RouteIcon}" Checked="Navigate"/>
-                    <RadioButton x:Name="CheckNav" Style="{StaticResource Navigation}" Content="网络检测" Tag="{StaticResource HealthIcon}" Checked="Navigate"/>
-                    <RadioButton x:Name="LogNav" Style="{StaticResource Navigation}" Content="保护记录" Tag="{StaticResource ClockIcon}" Checked="Navigate"/>
+                    <RadioButton x:Name="HomeNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavHome}" Tag="{StaticResource GridIcon}" Checked="Navigate"/>
+                    <RadioButton x:Name="ProxyNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavProxy}" Tag="{StaticResource RouteIcon}" Checked="Navigate"/>
+                    <RadioButton x:Name="CheckNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavCheck}" Tag="{StaticResource HealthIcon}" Checked="Navigate"/>
+                    <RadioButton x:Name="LogNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavLog}" Tag="{StaticResource ClockIcon}" Checked="Navigate"/>
                     <Border Height="1" Background="#E3EAED" Margin="12,8"/>
-                    <RadioButton x:Name="SettingsNav" Style="{StaticResource Navigation}" Content="设置" Tag="{StaticResource SettingsIcon}" Checked="Navigate"/>
+                    <RadioButton x:Name="SettingsNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavSettings}" Tag="{StaticResource SettingsIcon}" Checked="Navigate"/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -207,21 +207,21 @@
             <Grid Margin="32,25,32,21">
                 <TextBlock x:Name="PageTitle" FontSize="25" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button x:Name="Report" Click="PreviewReport" Visibility="Collapsed" Padding="13,8" AutomationProperties.Name="预览诊断报告">
+                    <Button x:Name="Report" Click="PreviewReport" Visibility="Collapsed" Padding="12,8" AutomationProperties.Name="{DynamicResource S_PreviewReportA11y}">
                         <StackPanel Orientation="Horizontal">
                             <Path Style="{StaticResource Glyph}" Data="{StaticResource ReportIcon}" Width="14" Height="15" Margin="0,0,7,0"/>
-                            <TextBlock Text="预览报告"/>
+                            <TextBlock Text="{DynamicResource S_PreviewReport}"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="SelfTest" Click="CheckClicked" Padding="13,8" AutomationProperties.Name="立即自检" ToolTip="进入网络检测并执行本机快检">
+                    <Button x:Name="SelfTest" Click="CheckClicked" Padding="12,8" AutomationProperties.Name="{DynamicResource S_QuickCheck}" ToolTip="{DynamicResource S_QuickCheckTip}">
                         <StackPanel Orientation="Horizontal">
                             <Path Style="{StaticResource Glyph}" Data="{StaticResource RefreshIcon}" Width="14" Height="14" Margin="0,0,7,0"/>
-                            <TextBlock Text="立即自检"/>
+                            <TextBlock Text="{DynamicResource S_QuickCheck}"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="LaunchBrowser" Content="安全登录浏览器" Click="LaunchBrowserClicked" Padding="13,8" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
-                    <Button x:Name="LaunchCode" Content="启动 Claude Code" Click="LaunchCodeClicked" Padding="13,8" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
-                    <Button x:Name="Launch" Content="启动 Claude" Style="{StaticResource Primary}" Click="LaunchClicked" Padding="14,8" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
+                    <Button x:Name="LaunchBrowser" Content="{DynamicResource S_SafeBrowser}" Click="LaunchBrowserClicked" Padding="12,8" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
+                    <Button x:Name="LaunchCode" Content="{DynamicResource S_LaunchCode}" Click="LaunchCodeClicked" Padding="12,8" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
+                    <Button x:Name="Launch" Content="{DynamicResource S_LaunchClaude}" Style="{StaticResource Primary}" Click="LaunchClicked" Padding="13,8" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
                 </StackPanel>
             </Grid>
             <ScrollViewer x:Name="Viewport" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -268,15 +268,15 @@
                             <StackPanel>
                                 <DockPanel>
                                     <ToggleButton x:Name="HeroGuideToggle" DockPanel.Dock="Right" IsChecked="False" Cursor="Hand" MinHeight="0" Padding="0" Margin="10,0,0,0" VerticalAlignment="Center"
-                                                  AutomationProperties.Name="展开或收起当前状态原因与处理建议">
+                                                  AutomationProperties.Name="{DynamicResource S_HeroGuideExpand}">
                                         <ToggleButton.Template>
                                             <ControlTemplate TargetType="ToggleButton">
                                                 <Border x:Name="Pill" Background="White" BorderBrush="#E5C088" BorderThickness="1" CornerRadius="6" Padding="9,3">
-                                                    <TextBlock x:Name="Label" Text="查看原因与处理建议 ▾" FontSize="12" FontWeight="SemiBold" Foreground="#7A430D" VerticalAlignment="Center"/>
+                                                    <TextBlock x:Name="Label" Text="{DynamicResource S_HeroGuideExpand}" FontSize="12" FontWeight="SemiBold" Foreground="#7A430D" VerticalAlignment="Center"/>
                                                 </Border>
                                                 <ControlTemplate.Triggers>
                                                     <Trigger Property="IsChecked" Value="True">
-                                                        <Setter TargetName="Label" Property="Text" Value="收起建议 ▴"/>
+                                                        <Setter TargetName="Label" Property="Text" Value="{DynamicResource S_HeroGuideCollapse}"/>
                                                         <Setter TargetName="Pill" Property="Background" Value="#FFF1D7"/>
                                                         <Setter TargetName="Pill" Property="BorderBrush" Value="#D8AA65"/>
                                                     </Trigger>
@@ -297,9 +297,9 @@
                                     <StackPanel>
                                         <TextBlock x:Name="HeroGuideText" FontSize="12.5" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="19"/>
                                         <WrapPanel Margin="0,6,0,0">
-                                            <Button x:Name="HeroGuideProxyBtn" Style="{StaticResource Link}" Content="打开代理管理" Click="ProxyClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
-                                            <Button x:Name="HeroGuideSettingsBtn" Style="{StaticResource Link}" Content="打开设置" Click="SettingsClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
-                                            <Button x:Name="HeroGuideDocBtn" Style="{StaticResource Link}" Content="查看验证指南" Click="GuideClicked" Padding="0,2" MinHeight="24"/>
+                                            <Button x:Name="HeroGuideProxyBtn" Style="{StaticResource Link}" Content="{DynamicResource S_OpenProxySettings}" Click="ProxyClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
+                                            <Button x:Name="HeroGuideSettingsBtn" Style="{StaticResource Link}" Content="{DynamicResource S_OpenSettings}" Click="SettingsClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
+                                            <Button x:Name="HeroGuideDocBtn" Style="{StaticResource Link}" Content="{DynamicResource S_ViewGuide}" Click="GuideClicked" Padding="0,2" MinHeight="24"/>
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
@@ -308,40 +308,40 @@
                         <Border x:Name="ServiceSetupCard" Visibility="Collapsed" Background="#F0F8F6" BorderBrush="#BFE1D9" BorderThickness="1" CornerRadius="12" Padding="18,11" Margin="0,0,0,12">
                             <DockPanel>
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                                    <Button x:Name="HomeInstallService" Style="{StaticResource Primary}" Content="一键安装保护服务" Click="InstallClicked" Padding="13,6" MinHeight="34" ToolTipService.ShowOnDisabled="True"/>
-                                    <Button Content="保护服务设置" Click="JumpToServiceSettingsClicked" Padding="12,6" MinHeight="34" Margin="8,0,0,0"/>
-                                    <Button Style="{StaticResource Link}" Content="验证指南" Click="GuideClicked" Padding="8,6" MinHeight="34" Margin="4,0,0,0"/>
+                                    <Button x:Name="HomeInstallService" Style="{StaticResource Primary}" Content="{DynamicResource S_InstallServiceOneClick}" Click="InstallClicked" Padding="13,6" MinHeight="34" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button Content="{DynamicResource S_ServiceSettings}" Click="JumpToServiceSettingsClicked" Padding="12,6" MinHeight="34" Margin="8,0,0,0"/>
+                                    <Button Style="{StaticResource Link}" Content="{DynamicResource S_GuideShort}" Click="GuideClicked" Padding="8,6" MinHeight="34" Margin="4,0,0,0"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="后台保护服务" FontWeight="SemiBold" FontSize="14.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{DynamicResource S_ServiceTitle}" FontWeight="SemiBold" FontSize="14.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
                                         <Border Background="#FFF1D7" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="未安装" FontSize="11.5" FontWeight="SemiBold" Foreground="#80460B"/>
+                                            <TextBlock Text="{DynamicResource S_NotInstalled}" FontSize="11.5" FontWeight="SemiBold" Foreground="#80460B"/>
                                         </Border>
                                     </StackPanel>
-                                    <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" Foreground="{StaticResource Ink}" Text="新下载的便携版默认未安装系统保护服务，安装后方可启用 Windows WFP 强防漏规则并放行 Claude 联网。"/>
+                                    <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" Foreground="{StaticResource Ink}" Text="{DynamicResource S_ServiceSetupDesc}"/>
                                 </StackPanel>
                             </DockPanel>
                         </Border>
                         <Border x:Name="HygieneAlertBar" Visibility="Collapsed" Background="#FFF3DA" BorderBrush="#F0D09A" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,12">
                             <DockPanel>
-                                <Button x:Name="CleanOrphansButton" DockPanel.Dock="Right" Content="清理残留进程" Click="CleanOrphansClicked" Padding="12,5" MinHeight="30" FontSize="12.5" Margin="12,0,0,0" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                <Button x:Name="CleanOrphansButton" DockPanel.Dock="Right" Content="{DynamicResource S_CleanOrphans}" Click="CleanOrphansClicked" Padding="12,5" MinHeight="30" FontSize="12.5" Margin="12,0,0,0" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                 <TextBlock x:Name="HygieneAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
                         <Border x:Name="RiskAlertBar" Visibility="Collapsed" Background="#FFF3DA" BorderBrush="#F0D09A" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,12">
                             <DockPanel>
-                                <Button x:Name="RiskAlertAction" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="查看详情" Click="JumpToEnvRiskClicked" Visibility="Collapsed" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                <Button x:Name="RiskAlertAction" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_ViewDetails}" Click="JumpToEnvRiskClicked" Visibility="Collapsed" Margin="10,0,0,0" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="RiskAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
                         <Border Style="{StaticResource Card}" Padding="22,14" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ProxyClicked" AutomationProperties.Name="代理管理">
-                                        <StackPanel Orientation="Horizontal"><TextBlock Text="代理管理"/><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}" Height="12" Width="13" Margin="8,0,0,0"/></StackPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ProxyClicked" AutomationProperties.Name="{DynamicResource S_NavProxy}">
+                                        <StackPanel Orientation="Horizontal"><TextBlock Text="{DynamicResource S_NavProxy}"/><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}" Height="12" Width="13" Margin="8,0,0,0"/></StackPanel>
                                     </Button>
-                                    <TextBlock Style="{StaticResource Title}" Text="连接详情" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_ConnectionDetails}" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <Border x:Name="ExitAlert" Visibility="Collapsed" Background="#FFF3DA" CornerRadius="7" Margin="0,11,0,0" Padding="12,8">
                                     <TextBlock x:Name="ExitNotice" Style="{StaticResource Note}" Foreground="#78410A" AutomationProperties.LiveSetting="Polite"/>
@@ -357,39 +357,39 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,10,12,0">
-                                        <TextBlock Style="{StaticResource Caption}" Text="代理客户端"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldClient}"/>
                                         <TextBlock x:Name="ClientName" Style="{StaticResource Field}"/>
                                     </StackPanel>
                                     <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,10,12,0">
-                                        <TextBlock Style="{StaticResource Caption}" Text="当前节点"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldNode}"/>
                                         <TextBlock x:Name="Node" Style="{StaticResource Field}" TextTrimming="None" TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                                         <TextBlock x:Name="NodeLocation" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
                                     <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,10,0,0">
-                                        <TextBlock Style="{StaticResource Caption}" Text="运行模式"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldMode}"/>
                                         <TextBlock x:Name="Mode" Style="{StaticResource Field}"/>
                                     </StackPanel>
                                     <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,11,12,0">
-                                        <TextBlock Style="{StaticResource Caption}" Text="出口地区"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldCountry}"/>
                                         <TextBlock x:Name="Country" Style="{StaticResource Field}"/>
                                         <TextBlock x:Name="AsnTierText" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
                                     <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,11,12,0">
-                                        <TextBlock Style="{StaticResource Caption}" Text="出口 IP"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldIp}"/>
                                         <TextBlock x:Name="Ip" Style="{StaticResource Field}" TextWrapping="Wrap" TextTrimming="None"/>
                                         <TextBlock x:Name="IpMetaText" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap" TextTrimming="None" LineHeight="17" Visibility="Collapsed"/>
                                     </StackPanel>
                                     <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,11,0,0">
-                                        <TextBlock Style="{StaticResource Caption}" Text="最近检测"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldLastCheck}"/>
                                         <TextBlock x:Name="LastCheck" Style="{StaticResource Field}" TextWrapping="Wrap" TextTrimming="None"/>
                                         <TextBlock x:Name="LastCheckZone" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,9,0,5"/>
                                 <DockPanel>
-                                    <Button x:Name="CopyProxyEnv" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="复制代理变量" Click="CopyProxyEnvClicked" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="CopyProxyEnv" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_CopyProxyEnv}" Click="CopyProxyEnvClicked" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Style="{StaticResource Caption}" Text="专用本地端口" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_FieldLocalPort}" VerticalAlignment="Center" Margin="0,0,12,0"/>
                                         <TextBlock x:Name="LocalProxy" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                                     </StackPanel>
                                 </DockPanel>
@@ -399,39 +399,39 @@
                             <StackPanel>
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Style="{StaticResource Link}" Content="保护服务" Click="JumpToServiceSettingsClicked" Padding="8,4" Margin="0,0,2,0"/>
-                                        <Button Style="{StaticResource Link}" Content="查看详情" Click="OpenChecks" Padding="8,4"/>
+                                        <Button Style="{StaticResource Link}" Content="{DynamicResource S_ServiceLink}" Click="JumpToServiceSettingsClicked" Padding="8,4" Margin="0,0,2,0"/>
+                                        <Button Style="{StaticResource Link}" Content="{DynamicResource S_ViewDetails}" Click="OpenChecks" Padding="8,4"/>
                                     </StackPanel>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                        <TextBlock Style="{StaticResource Title}" Text="保护检查" VerticalAlignment="Center"/>
+                                    <WrapPanel VerticalAlignment="Center">
+                                        <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_ProtectionChecks}" VerticalAlignment="Center"/>
                                         <Border x:Name="ServiceRunningBadge" Visibility="Collapsed" Background="#DCF6EE" CornerRadius="6" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="保护服务运行中" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
+                                            <TextBlock Text="{DynamicResource S_ServiceRunning}" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
                                         </Border>
                                         <Border x:Name="BlockedDropsBadge" Visibility="Collapsed" Background="#FFF1D7" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                             <TextBlock x:Name="BlockedDropsLabel" FontSize="12" FontWeight="SemiBold" Foreground="#80460B"/>
                                         </Border>
                                         <Border x:Name="DesktopPolicyBadge" Visibility="Collapsed" Background="#DCF6EE" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="官方策略已同步" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
+                                            <TextBlock Text="{DynamicResource S_PolicySyncedBadge}" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
                                         </Border>
-                                    </StackPanel>
+                                    </WrapPanel>
                                 </DockPanel>
                                 <ItemsControl x:Name="CheckSummary" Margin="0,9,0,2" ItemTemplate="{StaticResource CheckTemplate}">
                                     <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 </ItemsControl>
                                 <DockPanel Margin="0,8,0,0">
-                                    <TextBlock Text="实际连接" Foreground="{StaticResource Secondary}" FontSize="13" Margin="0,2,14,0"/>
-                                    <TextBlock x:Name="Connection" Style="{StaticResource Note}" Text="未观测" Foreground="{StaticResource Ink}"/>
+                                    <TextBlock Text="{DynamicResource S_ActualConnection}" Foreground="{StaticResource Secondary}" FontSize="13" Margin="0,2,14,0"/>
+                                    <TextBlock x:Name="Connection" Style="{StaticResource Note}" Text="{DynamicResource S_NotObserved}" Foreground="{StaticResource Ink}"/>
                                 </DockPanel>
                             </StackPanel>
                         </Border>
                         <Border x:Name="CompStatusCard" Style="{StaticResource Card}" Padding="22,15" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel Margin="0,0,0,8">
-                                    <Button x:Name="RefreshConnButton" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="刷新状态" Click="RefreshConnectionsClicked" Padding="8,4" VerticalAlignment="Center"/>
-                                    <TextBlock Style="{StaticResource Title}" Text="受保护组件状态" VerticalAlignment="Center"/>
+                                    <Button x:Name="RefreshConnButton" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_RefreshStatus}" Click="RefreshConnectionsClicked" Padding="8,4" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_CompStatusTitle}" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <Grid Margin="0,4,0,8">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="106"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <TextBlock Text="Claude Desktop" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                     <Border x:Name="CompDesktopBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                         <TextBlock x:Name="CompDesktopBadgeText" FontSize="12" FontWeight="SemiBold"/>
@@ -441,21 +441,21 @@
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                     <StackPanel>
                                         <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="106"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <TextBlock Text="Claude Code / CLI" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                             <Border x:Name="CompCodeBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <TextBlock x:Name="CompCodeBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                             </Border>
                                             <TextBlock x:Name="CompCodeDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
-                                            <Button Grid.Column="3" Style="{StaticResource Link}" Content="配置路径" Click="JumpToClaudeCodeSettingsClicked" Padding="8,3" MinHeight="26" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="3" Style="{StaticResource Link}" Content="{DynamicResource S_ConfigurePath}" Click="JumpToClaudeCodeSettingsClicked" Padding="8,3" MinHeight="26" VerticalAlignment="Center"/>
                                         </Grid>
                                         <ItemsControl x:Name="ConnClaudeCodeList" Margin="0,9,0,0" Visibility="Collapsed" ItemTemplate="{StaticResource ClaudeCodeBinaryRowTemplate}"/>
                                     </StackPanel>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9,0,2">
                                     <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="专用代理引擎（sing-box）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="180"/><ColumnDefinition Width="106"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{DynamicResource S_ProxyEngine}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                         <Border x:Name="CompWorkerBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                             <TextBlock x:Name="CompWorkerBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                         </Border>
@@ -467,28 +467,28 @@
                         <Border Style="{StaticResource Card}" Padding="22,15" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
-                                    <TextBlock x:Name="ConnCountLabel" DockPanel.Dock="Right" Style="{StaticResource Caption}" VerticalAlignment="Center" Text="共 0 条"/>
-                                    <TextBlock Style="{StaticResource Title}" Text="实时活跃 TCP 连接" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="ConnCountLabel" DockPanel.Dock="Right" Style="{StaticResource Caption}" VerticalAlignment="Center" Text="0"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_LiveTcpTitle}" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <TextBlock x:Name="ConnSummary" Style="{StaticResource Note}" Margin="0,6,0,0"/>
                                 <TextBlock x:Name="ConnIpv6" Style="{StaticResource Caption}" Margin="0,2,0,8"/>
-                                <TextBlock x:Name="NoConnections" Text="当前未观测到受保护进程的活跃 TCP 连接。" HorizontalAlignment="Center" Margin="0,8" Style="{StaticResource Note}"/>
+                                <TextBlock x:Name="NoConnections" Text="{DynamicResource S_NoConnections}" HorizontalAlignment="Center" Margin="0,8" Style="{StaticResource Note}"/>
                                 <ItemsControl x:Name="ConnectionList">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="74"/>
+                                                        <ColumnDefinition Width="Auto" MinWidth="84"/>
                                                         <ColumnDefinition Width="120"/>
                                                         <ColumnDefinition Width="44"/>
                                                         <ColumnDefinition/>
                                                         <ColumnDefinition Width="92"/>
                                                     </Grid.ColumnDefinitions>
-                                                    <Border Background="{Binding Fill}" CornerRadius="6" Padding="6,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                    <Border Background="{Binding Fill}" CornerRadius="6" Padding="6,3" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,8,0">
                                                         <TextBlock Text="{Binding Verdict}" Foreground="{Binding Ink}" FontSize="12" FontWeight="SemiBold"/>
                                                     </Border>
-                                                    <TextBlock Grid.Column="1" Text="{Binding Subject}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="6,0,6,0"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Subject}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="2,0,6,0"/>
                                                     <TextBlock Grid.Column="2" Text="{Binding Family}" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
                                                     <TextBlock Grid.Column="3" Text="{Binding Endpoint}" FontFamily="Consolas" FontSize="12.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Endpoint}" Margin="4,0,8,0"/>
                                                     <TextBlock Grid.Column="4" Text="{Binding TcpState}" FontFamily="Consolas" FontSize="12" Foreground="{StaticResource Secondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -502,8 +502,8 @@
                         <Border Style="{StaticResource Card}" Padding="22,15" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
-                                    <Button x:Name="ConnCleanOrphansButton" DockPanel.Dock="Right" Content="清理残留进程" Click="CleanOrphansClicked" Padding="12,5" MinHeight="30" FontSize="12.5" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
-                                    <TextBlock Style="{StaticResource Title}" Text="实时内核拦截日志（WFP）" VerticalAlignment="Center"/>
+                                    <Button x:Name="ConnCleanOrphansButton" DockPanel.Dock="Right" Content="{DynamicResource S_CleanOrphans}" Click="CleanOrphansClicked" Padding="12,5" MinHeight="30" FontSize="12.5" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_WfpDropTitle}" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <WrapPanel Margin="0,10,0,0">
                                     <Border x:Name="ConnEventsBadge" CornerRadius="6" Padding="8,3" Margin="0,0,8,6">
@@ -519,7 +519,7 @@
                                 <Border x:Name="ConnHygieneBanner" Background="#F4F8F9" CornerRadius="8" Padding="11,8" Margin="0,4,0,8">
                                     <TextBlock x:Name="ConnHygieneText" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap"/>
                                 </Border>
-                                <TextBlock x:Name="NoDrops" Text="暂无被内核拦截的违规直连尝试。" HorizontalAlignment="Center" Margin="0,8" Style="{StaticResource Note}"/>
+                                <TextBlock x:Name="NoDrops" Text="{DynamicResource S_NoDrops}" HorizontalAlignment="Center" Margin="0,8" Style="{StaticResource Note}"/>
                                 <ItemsControl x:Name="DropEventList">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
@@ -550,14 +550,14 @@
                                     <Border x:Name="ChildLeakBadge" DockPanel.Dock="Right" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
                                         <TextBlock x:Name="ChildLeakBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                     </Border>
-                                    <TextBlock Style="{StaticResource Title}" Text="运行环境与防漏风险" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_EnvRiskTitle}" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <DockPanel Margin="0,2,0,6">
-                                    <ToggleButton x:Name="ChildLeakGuideToggle" DockPanel.Dock="Right" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起子进程与 MCP 外连说明"/>
-                                    <TextBlock Text="子进程与 MCP 外连" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                    <ToggleButton x:Name="ChildLeakGuideToggle" DockPanel.Dock="Right" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{DynamicResource S_ChildMcpTitle}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <Border x:Name="ChildLeakOkBanner" Background="#DCF6EE" CornerRadius="8" Padding="11,8" Margin="0,0,0,10">
-                                    <TextBlock Text="未发现 Claude 派生子进程直连外网。" FontSize="12.5" FontWeight="SemiBold" Foreground="#066A55"/>
+                                    <TextBlock Text="{DynamicResource S_NoChildLeak}" FontSize="12.5" FontWeight="SemiBold" Foreground="#066A55" TextWrapping="Wrap"/>
                                 </Border>
                                 <ItemsControl x:Name="ChildLeakList" Visibility="Collapsed" Margin="0,0,0,8">
                                     <ItemsControl.ItemTemplate>
@@ -589,33 +589,31 @@
                                 <Border Visibility="{Binding IsChecked, ElementName=ChildLeakGuideToggle, Converter={StaticResource BoolToVis}}"
                                         Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
                                     <StackPanel>
-                                        <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18"
-                                                   Text="为什么分层显示：普通第三方本地 MCP 或开发工具外连（如 GitHub、文档 API 等）通常不会引发 Anthropic 封号；仅直连 Anthropic / Cloudflare 网段，或未走代理的浏览器自动化子进程存在暴露宿主机 IP 风险。如需为特定 MCP 开启经专用通道出海，可按需配置定向代理："/>
-                                        <Button Style="{StaticResource Link}" Content="配置定向 MCP 代理 →" Click="JumpToMcpProxyClicked" HorizontalAlignment="Left" Padding="0,3" MinHeight="24" Margin="0,4,0,0"/>
+                                        <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18" Text="{DynamicResource S_ChildLeakGuideText}"/>
+                                        <Button Style="{StaticResource Link}" Content="{DynamicResource S_ConfigureMcpProxy}" Click="JumpToMcpProxyClicked" HorizontalAlignment="Left" Padding="0,3" MinHeight="24" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                     <StackPanel>
                                         <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <TextBlock Text="Cowork VM 状态" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="108"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{DynamicResource S_CoworkVmStatus}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                             <Border x:Name="EnvCoworkBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <TextBlock x:Name="EnvCoworkBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                             </Border>
                                             <TextBlock x:Name="EnvCoworkDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
-                                            <ToggleButton x:Name="CoworkGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起 Cowork VM 说明"/>
+                                            <ToggleButton x:Name="CoworkGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center"/>
                                         </Grid>
                                         <Border Visibility="{Binding IsChecked, ElementName=CoworkGuideToggle, Converter={StaticResource BoolToVis}}"
                                                 Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
-                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18"
-                                                       Text="说明：CoworkVMService 仅处于后台待命且未使用 Cowork 任务时，不会产生直连外网流量；若实际启动 Cowork Linux 虚拟机，宿主机 WFP 仅能约束宿主机侧进程（含 cowork-svc.exe），虚拟机内部出网需在代理客户端开启全局 TUN 模式以保持同出口 IP。"/>
+                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18" Text="{DynamicResource S_CoworkGuideText}"/>
                                         </Border>
                                     </StackPanel>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                     <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <TextBlock Text="官方桌面代理策略" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="108"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="{DynamicResource S_DesktopPolicyStatus}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                         <Border x:Name="EnvPolicyBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                             <TextBlock x:Name="EnvPolicyBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                         </Border>
@@ -625,104 +623,105 @@
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                     <StackPanel>
                                         <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <TextBlock Text="出口 IP 稳定度" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="108"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{DynamicResource S_ExitStabilityStatus}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                             <Border x:Name="EnvStabilityBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <TextBlock x:Name="EnvStabilityBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                             </Border>
                                             <TextBlock x:Name="EnvStabilityDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
-                                            <ToggleButton x:Name="StabilityGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起出口 IP 稳定度说明"/>
+                                            <ToggleButton x:Name="StabilityGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center"/>
                                         </Grid>
                                         <Border Visibility="{Binding IsChecked, ElementName=StabilityGuideToggle, Converter={StaticResource BoolToVis}}"
                                                 Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
-                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18"
-                                                       Text="建议：48 小时或 30 天内跨地区、多 IP 频繁跳动容易触发账号风控。建议在代理客户端固定使用 1–2 个稳定的住宅/ISP 节点，尽量避免在会话中途切换国家，并可在「设置 → 出口风控与自动熔断」中限定允许地区或锁定出口 IP。"/>
+                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18" Text="{DynamicResource S_StabilityGuideText}"/>
                                         </Border>
                                     </StackPanel>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9,0,2">
                                     <StackPanel>
                                         <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="156"/><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <TextBlock Text="环境变量污染检测" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="108"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="{DynamicResource S_EnvPollutionStatus}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                             <Border x:Name="EnvPollutionBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <TextBlock x:Name="EnvPollutionBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                             </Border>
                                             <TextBlock x:Name="EnvPollutionDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
-                                            <ToggleButton x:Name="PollutionGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center" AutomationProperties.Name="展开或收起环境变量污染说明"/>
+                                            <ToggleButton x:Name="PollutionGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center"/>
                                         </Grid>
                                         <Border Visibility="{Binding IsChecked, ElementName=PollutionGuideToggle, Converter={StaticResource BoolToVis}}"
                                                 Background="#FFF9F7" BorderBrush="#F3D8D1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
                                             <StackPanel>
-                                                <TextBlock FontSize="12" Foreground="#6E3A30" TextWrapping="Wrap" LineHeight="18"
-                                                           Text="处理建议：系统中残留的 ANTHROPIC_BASE_URL、外部 HTTP_PROXY 或覆盖受保护域名的 NO_PROXY 可能导致 Claude Code 偏离专用通道或触发异常校验。请检查 Windows 用户环境变量及 ~/.claude/settings.json，或前往 CLI 集成同步防漏环境。"/>
-                                                <Button Style="{StaticResource Link}" Content="前往 CLI 集成 →" Click="JumpToCliIntegrationClicked" HorizontalAlignment="Left" Padding="0,3" MinHeight="24" Margin="0,4,0,0"/>
+                                                <TextBlock FontSize="12" Foreground="#6E3A30" TextWrapping="Wrap" LineHeight="18" Text="{DynamicResource S_PollutionGuideText}"/>
+                                                <Button Style="{StaticResource Link}" Content="{DynamicResource S_GoCliIntegration}" Click="JumpToCliIntegrationClicked" HorizontalAlignment="Left" Padding="0,3" MinHeight="24" Margin="0,4,0,0"/>
                                             </StackPanel>
                                         </Border>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
                         </Border>
-                        <TextBlock Style="{StaticResource Caption}" Text="保护 Claude Desktop（含包内辅助程序与 cowork-svc.exe 宿主机阻断）及已验签的 Claude Code / CLI（含桌面端内置 Code）；外部浏览器、Cowork Linux 虚拟机与第三方本地 MCP 工具不在单进程代理范围内。"/>
+                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_HomeFooter}"/>
                     </StackPanel>
 
                     <!-- Proxy settings -->
                     <StackPanel x:Name="ProxyPage" Visibility="Collapsed">
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Style="{StaticResource Title}" Text="代理与 VPN 来源"/>
-                                <TextBlock Style="{StaticResource Note}" Text="在原客户端中切换节点或连接 VPN。这里只读接入运行配置、本地代理端口或虚拟网卡，不修改其他应用的分流规则。" Margin="0,6,0,15"/>
+                                <DockPanel>
+                                    <Button x:Name="AutoDetectProxyButton" DockPanel.Dock="Right" Content="{DynamicResource S_AutoDetectProxy}" Click="AutoDetectProxyClicked" Padding="12,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_ProxySourceTitle}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource Note}" Text="{DynamicResource S_ProxySourceNote}" Margin="0,6,0,15"/>
                                 <WrapPanel Margin="0,0,0,-4">
                                     <RadioButton x:Name="V2" Content="v2rayN" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
-                                    <RadioButton x:Name="Clash" Content="Clash / Mihomo 家族" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
-                                    <RadioButton x:Name="SingBoxRadio" Content="sing-box 通用内核" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
-                                    <RadioButton x:Name="LocalProxyRadio" Content="通用本地代理" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
-                                    <RadioButton x:Name="VpnRadio" Content="通用 VPN 虚拟网卡" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,0,10" Checked="ClientChanged"/>
+                                    <RadioButton x:Name="Clash" Content="{DynamicResource S_ClientMihomo}" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
+                                    <RadioButton x:Name="SingBoxRadio" Content="{DynamicResource S_ClientSingBox}" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
+                                    <RadioButton x:Name="LocalProxyRadio" Content="{DynamicResource S_ClientLocalProxy}" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,22,10" Checked="ClientChanged"/>
+                                    <RadioButton x:Name="VpnRadio" Content="{DynamicResource S_ClientVpn}" GroupName="Client" Padding="5,0" VerticalContentAlignment="Center" Margin="0,0,0,10" Checked="ClientChanged"/>
                                 </WrapPanel>
                                 <Border Background="#F4F8F9" CornerRadius="8" Padding="12,9" Margin="0,6,0,0">
                                     <TextBlock x:Name="ClientHint" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap"/>
                                 </Border>
                                 <StackPanel x:Name="ConfigClientPanel">
-                                    <TextBlock Text="当前运行配置文件" Style="{StaticResource Field}" Margin="0,18,0,8"/>
+                                    <TextBlock Text="{DynamicResource S_ConfigFileLabel}" Style="{StaticResource Field}" Margin="0,18,0,8"/>
                                     <DockPanel>
-                                        <Button DockPanel.Dock="Right" Content="选择文件" Click="Browse" Margin="8,0,0,0"/>
-                                        <Button DockPanel.Dock="Right" Content="自动查找" Click="Detect" Margin="8,0,0,0"/>
-                                        <TextBox x:Name="Config" AutomationProperties.Name="当前运行配置文件"/>
+                                        <Button DockPanel.Dock="Right" Content="{DynamicResource S_BrowseFile}" Click="Browse" Margin="8,0,0,0"/>
+                                        <Button DockPanel.Dock="Right" Content="{DynamicResource S_AutoFind}" Click="Detect" Margin="8,0,0,0"/>
+                                        <TextBox x:Name="Config" AutomationProperties.Name="{DynamicResource S_ConfigFileLabel}"/>
                                     </DockPanel>
                                     <TextBlock x:Name="ConfigHint" Style="{StaticResource Caption}" Margin="0,6,0,0"/>
-                                    <TextBlock Text="本机控制接口（选填）" Style="{StaticResource Field}" Margin="0,16,0,8"/>
-                                    <TextBox x:Name="ControllerAddress" Height="38" AutomationProperties.Name="本机控制接口"/>
-                                    <TextBlock Style="{StaticResource Caption}" Text="留空时从运行配置读取。手动填写请使用 127.0.0.1 和端口，例如 127.0.0.1:9090。" Margin="0,6,0,0"/>
+                                    <TextBlock Text="{DynamicResource S_ControllerAddrLabel}" Style="{StaticResource Field}" Margin="0,16,0,8"/>
+                                    <TextBox x:Name="ControllerAddress" Height="38" AutomationProperties.Name="{DynamicResource S_ControllerAddrLabel}"/>
+                                    <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_ControllerAddrHint}" Margin="0,6,0,0"/>
                                     <StackPanel x:Name="GroupPanel">
-                                        <TextBlock Text="Rule 模式跟随的策略组" Style="{StaticResource Field}" Margin="0,15,0,8"/>
-                                        <TextBox x:Name="GroupName" Height="38" AutomationProperties.Name="策略组名称"/>
-                                        <TextBlock Style="{StaticResource Caption}" Text="填写配置中完整的策略组名称，包括符号。全局模式下跟随全局组。" Margin="0,6,0,0"/>
+                                        <TextBlock Text="{DynamicResource S_GroupNameLabel}" Style="{StaticResource Field}" Margin="0,15,0,8"/>
+                                        <TextBox x:Name="GroupName" Height="38" AutomationProperties.Name="{DynamicResource S_GroupNameLabel}"/>
+                                        <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_GroupNameHint}" Margin="0,6,0,0"/>
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel x:Name="LocalProxyPanel" Visibility="Collapsed" Margin="0,18,0,0">
-                                    <TextBlock Text="上游代理来源" Style="{StaticResource Field}" Margin="0,0,0,8"/>
+                                    <TextBlock Text="{DynamicResource S_UpstreamSourceLabel}" Style="{StaticResource Field}" Margin="0,0,0,8"/>
                                     <WrapPanel>
-                                        <RadioButton x:Name="LocalProxyAuto" GroupName="LocalProxySource" Content="自动跟随 Windows 系统代理（推荐）" VerticalContentAlignment="Center" Margin="0,0,24,6" Checked="LocalProxySourceChanged"/>
-                                        <RadioButton x:Name="LocalProxyManual" GroupName="LocalProxySource" Content="手动指定本地代理端口" VerticalContentAlignment="Center" Margin="0,0,0,6" Checked="LocalProxySourceChanged"/>
+                                        <RadioButton x:Name="LocalProxyAuto" GroupName="LocalProxySource" Content="{DynamicResource S_LocalProxyAuto}" VerticalContentAlignment="Center" Margin="0,0,24,6" Checked="LocalProxySourceChanged"/>
+                                        <RadioButton x:Name="LocalProxyManual" GroupName="LocalProxySource" Content="{DynamicResource S_LocalProxyManual}" VerticalContentAlignment="Center" Margin="0,0,0,6" Checked="LocalProxySourceChanged"/>
                                     </WrapPanel>
                                     <StackPanel x:Name="LocalProxyManualPanel" Visibility="Collapsed" Margin="0,10,0,0">
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton x:Name="LocalProxyHttp" GroupName="LocalProxyProto" Content="HTTP" VerticalContentAlignment="Center" Margin="0,0,24,0"/>
                                             <RadioButton x:Name="LocalProxySocks" GroupName="LocalProxyProto" Content="SOCKS5" VerticalContentAlignment="Center"/>
                                         </StackPanel>
-                                        <TextBlock Text="本地代理地址（仅限 127.0.0.1 / localhost）" Style="{StaticResource Field}" Margin="0,12,0,8"/>
+                                        <TextBlock Text="{DynamicResource S_LocalProxyAddrLabel}" Style="{StaticResource Field}" Margin="0,12,0,8"/>
                                         <DockPanel>
-                                            <Button x:Name="DetectLocalProxyButton" DockPanel.Dock="Right" Content="自动检测" Click="DetectLocalProxyClicked" Margin="8,0,0,0"/>
-                                            <TextBox x:Name="LocalProxyEndpointBox" Height="38" AutomationProperties.Name="本地代理地址"/>
+                                            <Button x:Name="DetectLocalProxyButton" DockPanel.Dock="Right" Content="{DynamicResource S_AutoDetect}" Click="DetectLocalProxyClicked" Margin="8,0,0,0"/>
+                                            <TextBox x:Name="LocalProxyEndpointBox" Height="38" AutomationProperties.Name="{DynamicResource S_LocalProxyAddrLabel}"/>
                                         </DockPanel>
-                                        <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="例如 127.0.0.1:7890 或 127.0.0.1:10808。不要求开启系统代理，也不存储认证凭据。"/>
+                                        <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" Text="{DynamicResource S_LocalProxyAddrHint}"/>
                                     </StackPanel>
                                 </StackPanel>
                                 <StackPanel x:Name="VpnInterfacePanel" Visibility="Collapsed" Margin="0,18,0,0">
-                                    <TextBlock Text="VPN 虚拟网卡名称（留空则自动识别默认路由 VPN 网卡）" Style="{StaticResource Field}" Margin="0,0,0,8"/>
+                                    <TextBlock Text="{DynamicResource S_VpnAdapterLabel}" Style="{StaticResource Field}" Margin="0,0,0,8"/>
                                     <DockPanel>
-                                        <Button x:Name="RefreshAdaptersButton" DockPanel.Dock="Right" Content="刷新虚拟网卡" Click="RefreshAdaptersClicked" Margin="8,0,0,0"/>
-                                        <ComboBox x:Name="VpnAdapterBox" IsEditable="True" Height="38" Padding="8,6" FontSize="13" BorderBrush="#CCD8E0" Background="#FAFCFD" VerticalContentAlignment="Center" AutomationProperties.Name="VPN 虚拟网卡名称"/>
+                                        <Button x:Name="RefreshAdaptersButton" DockPanel.Dock="Right" Content="{DynamicResource S_RefreshAdapters}" Click="RefreshAdaptersClicked" Margin="8,0,0,0"/>
+                                        <ComboBox x:Name="VpnAdapterBox" IsEditable="True" Height="38" Padding="8,6" FontSize="13" BorderBrush="#CCD8E0" Background="#FAFCFD" VerticalContentAlignment="Center" AutomationProperties.Name="{DynamicResource S_VpnAdapterLabel}"/>
                                     </DockPanel>
                                     <TextBlock x:Name="VpnAdapterHint" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -730,15 +729,15 @@
                         </Border>
                         <Border x:Name="LinkModeCard" Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Style="{StaticResource Title}" Text="联动方式" Margin="0,0,0,15"/>
+                                <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_LinkModeTitle}" Margin="0,0,0,15"/>
                                 <StackPanel Orientation="Horizontal">
-                                    <RadioButton x:Name="SystemProxy" GroupName="Mode" Content="系统代理" VerticalContentAlignment="Center" Padding="5,0"/>
-                                    <RadioButton x:Name="Tun" GroupName="Mode" Content="TUN 虚拟网卡" VerticalContentAlignment="Center" Padding="5,0" Margin="27,0,0,0"/>
+                                    <RadioButton x:Name="SystemProxy" GroupName="Mode" Content="{DynamicResource S_ModeSystemProxy}" VerticalContentAlignment="Center" Padding="5,0"/>
+                                    <RadioButton x:Name="Tun" GroupName="Mode" Content="{DynamicResource S_ModeTun}" VerticalContentAlignment="Center" Padding="5,0" Margin="27,0,0,0"/>
                                 </StackPanel>
-                                <TextBlock Style="{StaticResource Note}" Text="默认模式要求开启系统代理。TUN 模式需验证虚拟网卡与路由，不会自动切回系统代理。" Margin="0,10,0,0"/>
+                                <TextBlock Style="{StaticResource Note}" Text="{DynamicResource S_LinkModeNote}" Margin="0,10,0,0"/>
                             </StackPanel>
                         </Border>
-                        <Button x:Name="SaveClient" Style="{StaticResource Primary}" Content="保存并检测" Click="SaveProxy" HorizontalAlignment="Left"/>
+                        <Button x:Name="SaveClient" Style="{StaticResource Primary}" Content="{DynamicResource S_SaveAndCheck}" Click="SaveProxy" HorizontalAlignment="Left"/>
                     </StackPanel>
 
                     <!-- Diagnostics -->
@@ -746,46 +745,46 @@
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <DockPanel>
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ShowCommands" AutomationProperties.Name="查看命令行自检说明">
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ShowCommands" AutomationProperties.Name="{DynamicResource S_CliSelfTest}">
                                         <StackPanel Orientation="Horizontal">
                                             <Path Style="{StaticResource Glyph}" Data="{StaticResource TerminalIcon}" Margin="0,0,7,0"/>
-                                            <TextBlock Text="命令行自检"/>
+                                            <TextBlock Text="{DynamicResource S_CliSelfTest}"/>
                                         </StackPanel>
                                     </Button>
-                                    <TextBlock Style="{StaticResource Title}" Text="选择检测范围" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_SelectCheckScope}" VerticalAlignment="Center"/>
                                 </DockPanel>
-                                <TextBlock Style="{StaticResource Note}" Margin="0,5,0,14" Text="快检按保存的配置检查本机并运行隔离自测。通道检测和联网深检须经确认，仅使用专用代理。"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,5,0,14" Text="{DynamicResource S_CheckScopeNote}"/>
                                 <UniformGrid x:Name="TestActions" Columns="3">
-                                    <Button Content="本机快检" Tag="local" Click="RunChecks" Style="{StaticResource Primary}" Margin="0,0,7,0"/>
-                                    <Button Content="通道检测" Tag="tunnel" Click="RunChecks" Margin="3,0,3,0"/>
-                                    <Button Content="联网深检" Tag="deep" Click="RunChecks" Margin="7,0,0,0"/>
+                                    <Button Content="{DynamicResource S_CheckLocal}" Tag="local" Click="RunChecks" Style="{StaticResource Primary}" Margin="0,0,7,0"/>
+                                    <Button Content="{DynamicResource S_CheckTunnel}" Tag="tunnel" Click="RunChecks" Margin="3,0,3,0"/>
+                                    <Button Content="{DynamicResource S_CheckDeep}" Tag="deep" Click="RunChecks" Margin="7,0,0,0"/>
                                 </UniformGrid>
                                 <StackPanel x:Name="ScanProgress" Visibility="Collapsed" Margin="0,10,0,0">
                                     <TextBlock Style="{StaticResource Caption}" x:Name="ScanLabel" AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource Accent}"/>
                                     <ProgressBar Height="3" IsIndeterminate="True" Margin="0,5,0,0" BorderThickness="0" Foreground="{StaticResource Accent}" Background="#E1EFEE"/>
                                 </StackPanel>
                                 <WrapPanel Margin="0,13,0,-4">
-                                    <TextBlock Style="{StaticResource Caption}" Text="在外部浏览器中打开" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <Button Style="{StaticResource Link}" Tag="regions" Click="OpenExternal" AutomationProperties.Name="在浏览器中查看官方支持地区">
+                                    <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_OpenInExternalBrowser}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <Button Style="{StaticResource Link}" Tag="regions" Click="OpenExternal" AutomationProperties.Name="{DynamicResource S_OfficialRegions}">
                                         <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="官方支持地区"/>
+                                            <TextBlock Text="{DynamicResource S_OfficialRegions}"/>
                                             <Path Style="{StaticResource Glyph}" Data="{StaticResource OpenIcon}" Height="12" Width="12" Margin="7,0,0,0"/>
                                         </StackPanel>
                                     </Button>
-                                    <Button Style="{StaticResource Link}" Tag="webrtc" Click="OpenExternal" AutomationProperties.Name="在浏览器中打开 WebRTC 自检">
+                                    <Button Style="{StaticResource Link}" Tag="webrtc" Click="OpenExternal" AutomationProperties.Name="{DynamicResource S_WebRtcCheck}">
                                         <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="WebRTC 自检"/>
+                                            <TextBlock Text="{DynamicResource S_WebRtcCheck}"/>
                                             <Path Style="{StaticResource Glyph}" Data="{StaticResource OpenIcon}" Height="12" Width="12" Margin="7,0,0,0"/>
                                         </StackPanel>
                                     </Button>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
-                        <Expander x:Name="ProtectionDetails" Header="保护状态与验证详情" Foreground="{StaticResource Ink}" FontSize="13" Margin="0,0,0,14">
+                        <Expander x:Name="ProtectionDetails" Header="{DynamicResource S_ProtectionDetailsExpander}" Foreground="{StaticResource Ink}" FontSize="13" Margin="0,0,0,14">
                             <Border Style="{StaticResource Card}" Margin="0,10,0,0">
                                 <StackPanel>
                                     <DockPanel>
-                                        <Button x:Name="RefreshProtection" Content="刷新保护状态" DockPanel.Dock="Right" Click="RefreshProtectionClicked" Margin="9,0,0,10"/>
+                                        <Button x:Name="RefreshProtection" Content="{DynamicResource S_RefreshProtection}" DockPanel.Dock="Right" Click="RefreshProtectionClicked" Margin="9,0,0,10"/>
                                         <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource Note}" Margin="0,0,0,10"/>
                                     </DockPanel>
                                     <ItemsControl x:Name="CheckDetails">
@@ -793,34 +792,34 @@
                                             <DataTemplate>
                                                 <Border Padding="0,10" BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0">
                                                     <DockPanel>
-                                                        <ContentControl Content="{Binding}" Width="155" ContentTemplate="{StaticResource CheckTemplate}" VerticalAlignment="Top"/>
+                                                        <ContentControl Content="{Binding}" Width="196" ContentTemplate="{StaticResource CheckTemplate}" VerticalAlignment="Top"/>
                                                         <TextBlock Text="{Binding Detail}" Style="{StaticResource Note}"/>
                                                     </DockPanel>
                                                 </Border>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
-                                    <TextBlock Style="{StaticResource Caption}" Text="出口查询仅反映查询时的 IP，不能证明所有连接都经过代理。"/>
+                                    <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_ExitLookupCaveat}"/>
                                 </StackPanel>
                             </Border>
                         </Expander>
                         <Border Style="{StaticResource Card}" Padding="22,16,22,4">
                             <StackPanel>
                                 <WrapPanel Margin="-3,0,0,12">
-                                    <RadioButton x:Name="AllFilter" Style="{StaticResource FilterChip}" Content="全部" Checked="FilterChanged"/>
-                                    <RadioButton x:Name="AttentionFilter" Style="{StaticResource FilterChip}" Content="需关注" Checked="FilterChanged" ToolTip="异常、提醒和结果未知的项目"/>
-                                    <RadioButton x:Name="StaleFilter" Style="{StaticResource FilterChip}" Content="需重测" Checked="FilterChanged" ToolTip="已过期或环境变化的结果"/>
-                                    <RadioButton x:Name="PendingFilter" Style="{StaticResource FilterChip}" Content="待检测" Checked="FilterChanged"/>
+                                    <RadioButton x:Name="AllFilter" Style="{StaticResource FilterChip}" Content="{DynamicResource S_FilterAll}" Checked="FilterChanged"/>
+                                    <RadioButton x:Name="AttentionFilter" Style="{StaticResource FilterChip}" Content="{DynamicResource S_FilterAttention}" Checked="FilterChanged" ToolTip="{DynamicResource S_FilterAttentionTip}"/>
+                                    <RadioButton x:Name="StaleFilter" Style="{StaticResource FilterChip}" Content="{DynamicResource S_FilterStale}" Checked="FilterChanged" ToolTip="{DynamicResource S_FilterStaleTip}"/>
+                                    <RadioButton x:Name="PendingFilter" Style="{StaticResource FilterChip}" Content="{DynamicResource S_FilterPending}" Checked="FilterChanged"/>
                                 </WrapPanel>
-                                <TextBlock x:Name="EmptyFilter" Style="{StaticResource Note}" Text="当前筛选没有匹配项。" HorizontalAlignment="Center" Margin="0,15,0,25" Visibility="Collapsed"/>
+                                <TextBlock x:Name="EmptyFilter" Style="{StaticResource Note}" Text="{DynamicResource S_EmptyFilter}" HorizontalAlignment="Center" Margin="0,15,0,25" Visibility="Collapsed"/>
                                 <ItemsControl x:Name="ResultList">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Padding="0,10" BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0">
                                                 <Grid>
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="65"/><ColumnDefinition/><ColumnDefinition Width="78"/></Grid.ColumnDefinitions>
-                                                    <Border Background="{Binding Fill}" CornerRadius="6" Padding="0,4" VerticalAlignment="Top" Margin="0,3,8,0">
-                                                        <TextBlock Text="{Binding State}" Foreground="{Binding Ink}" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Center"/>
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="86"/><ColumnDefinition/><ColumnDefinition Width="92"/></Grid.ColumnDefinitions>
+                                                    <Border Background="{Binding Fill}" CornerRadius="6" Padding="4,4" VerticalAlignment="Top" Margin="0,3,8,0">
+                                                        <TextBlock Text="{Binding State}" Foreground="{Binding Ink}" FontWeight="SemiBold" FontSize="12" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                                     </Border>
                                                     <StackPanel Grid.Column="1" Margin="6,3,0,0">
                                                         <WrapPanel>
@@ -832,7 +831,7 @@
                                                             <TextBlock Text="{Binding Evidence}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
                                                         </StackPanel>
                                                     </StackPanel>
-                                                    <Button Grid.Column="2" Padding="11,6" MinHeight="32" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                                    <Button Grid.Column="2" Padding="10,6" MinHeight="32" HorizontalAlignment="Right" VerticalAlignment="Top"
                                                             Foreground="{StaticResource Accent}" Content="{Binding Action}" Tag="{Binding Id}" Click="RunChecks"
                                                             AutomationProperties.Name="{Binding AccessibleAction}"/>
                                                 </Grid>
@@ -844,13 +843,13 @@
                         </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Style="{StaticResource Title}" Text="排查步骤"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="0,10,0,12" Text="1. 开启代理客户端与系统代理或 TUN，选中可用节点。&#10;2. 在代理管理中保存运行配置，执行本机快检，核对兼容性。&#10;3. 阅读验证指南，在隔离环境安装保护服务，退出便携版后从已安装目录启动。&#10;4. 橙色状态仅供抓包测试。完成验收后再确认保护状态。"/>
-                                <StackPanel Orientation="Horizontal">
-                                    <Button Content="打开设置" Click="SettingsClicked" Margin="0,0,10,0"/>
-                                    <Button Content="代理管理" Click="ProxyClicked" Margin="0,0,10,0"/>
-                                    <Button Content="查看验证指南" Click="GuideClicked"/>
-                                </StackPanel>
+                                <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_TroubleshootTitle}"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,10,0,12" Text="{DynamicResource S_TroubleshootSteps}"/>
+                                <WrapPanel>
+                                    <Button Content="{DynamicResource S_OpenSettings}" Click="SettingsClicked" Margin="0,0,10,0"/>
+                                    <Button Content="{DynamicResource S_NavProxy}" Click="ProxyClicked" Margin="0,0,10,0"/>
+                                    <Button Content="{DynamicResource S_ViewGuide}" Click="GuideClicked"/>
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -861,23 +860,23 @@
                             <StackPanel>
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
-                                        <Button Content="清空记录" x:Name="ClearLogs" Click="ClearLogClicked" Foreground="#963C2E" Margin="0,0,9,0"/>
-                                        <Button Content="导出记录" x:Name="ExportLogs" Click="Export"/>
+                                        <Button Content="{DynamicResource S_ClearLogs}" x:Name="ClearLogs" Click="ClearLogClicked" Foreground="#963C2E" Margin="0,0,9,0"/>
+                                        <Button Content="{DynamicResource S_ExportLogs}" x:Name="ExportLogs" Click="Export"/>
                                     </StackPanel>
                                     <StackPanel>
-                                        <TextBlock Text="最近事件" Style="{StaticResource Title}"/>
+                                        <TextBlock Text="{DynamicResource S_RecentEvents}" Style="{StaticResource Title}"/>
                                         <TextBlock x:Name="HistoryHint" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,8,14"/>
                                     </StackPanel>
                                 </DockPanel>
-                                <TextBlock x:Name="NoLogs" Text="暂无保护记录" HorizontalAlignment="Center" Margin="0,34" Style="{StaticResource Note}"/>
+                                <TextBlock x:Name="NoLogs" Text="{DynamicResource S_NoLogs}" HorizontalAlignment="Center" Margin="0,34" Style="{StaticResource Note}"/>
                                 <ItemsControl x:Name="History">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,13">
                                                 <Grid>
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="146"/><ColumnDefinition Width="103"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="146"/><ColumnDefinition Width="136"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                                     <TextBlock Style="{StaticResource Caption}" Text="{Binding Time, StringFormat={}{0:yyyy-MM-dd HH:mm:ss}}"/>
-                                                    <TextBlock Grid.Column="1" Text="{Binding Status}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Status}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,8,0"/>
                                                     <TextBlock Grid.Column="2" Text="{Binding Reason}" Style="{StaticResource Note}"/>
                                                 </Grid>
                                             </Border>
@@ -890,44 +889,61 @@
 
                     <!-- Service and privacy -->
                     <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
+                        <Border x:Name="LanguageCard" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,12">
+                                    <Border x:Name="ActiveLanguageBadge" DockPanel.Dock="Right" Background="#E9F7F3" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ActiveLanguageBadgeText" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
+                                    </Border>
+                                    <TextBlock Text="界面语言 · Language · Язык" Style="{StaticResource Title}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <WrapPanel>
+                                    <RadioButton x:Name="LangAuto" GroupName="UiLanguage" Content="{DynamicResource S_LangAuto}" Click="LanguageChanged" Margin="0,0,22,6"/>
+                                    <RadioButton x:Name="LangZh" GroupName="UiLanguage" Content="简体中文" Click="LanguageChanged" Margin="0,0,22,6"/>
+                                    <RadioButton x:Name="LangEn" GroupName="UiLanguage" Content="English" Click="LanguageChanged" Margin="0,0,22,6"/>
+                                    <RadioButton x:Name="LangRu" GroupName="UiLanguage" Content="Русский" Click="LanguageChanged" Margin="0,0,0,6"/>
+                                </WrapPanel>
+                                <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_LangHint}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="后台保护服务" Style="{StaticResource Title}"/>
-                                <TextBlock Style="{StaticResource Note}" Text="安装需管理员权限，对本机所有用户的 Claude 软件包和专用代理添加持久网络限制。安装后请从托盘退出便携版，再从已安装目录启动。版本未经抓包验证时仅供隔离测试。" Margin="0,8,0,15"/>
+                                <TextBlock Text="{DynamicResource S_ServiceTitle}" Style="{StaticResource Title}"/>
+                                <TextBlock Style="{StaticResource Note}" Text="{DynamicResource S_ServiceCardNote}" Margin="0,8,0,15"/>
                                 <WrapPanel>
-                                    <Button x:Name="Compatibility" Content="检查兼容性" Tag="08" Click="RunChecks" Margin="0,0,10,0"/>
-                                    <Button x:Name="Install" Content="安装保护服务" Click="InstallClicked" Margin="0,0,10,0"/>
-                                    <Button Content="查看验证指南" Click="GuideClicked"/>
+                                    <Button x:Name="Compatibility" Content="{DynamicResource S_CheckCompat}" Tag="08" Click="RunChecks" Margin="0,0,10,0"/>
+                                    <Button x:Name="Install" Content="{DynamicResource S_InstallService}" Click="InstallClicked" Margin="0,0,10,0"/>
+                                    <Button Content="{DynamicResource S_ViewGuide}" Click="GuideClicked"/>
                                 </WrapPanel>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,16,0,14"/>
-                                <CheckBox x:Name="BootGuardCheck" Content="启用开机早期防漏（WFP Boot-Time）" Click="SettingsOptionToggled"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="在系统启动 BFE 初始化阶段即阻断 Claude 联网，直到保护服务与代理就绪。修改后立即生效。"/>
-                                <CheckBox x:Name="SyncDesktopProxyPolicyCheck" Content="同步官方 Claude Desktop 代理策略（允许从开始菜单 / 任务栏直接安全启动）" Click="SettingsOptionToggled" Margin="0,12,0,0"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="写入 HKCU\SOFTWARE\Policies\Claude\egressProxyUrl 并在退出/关闭时自动还原；若已有管理员策略则自动保留不覆盖。修改后立即生效。"/>
+                                <CheckBox x:Name="BootGuardCheck" Content="{DynamicResource S_BootGuardCheck}" Click="SettingsOptionToggled"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="{DynamicResource S_BootGuardNote}"/>
+                                <CheckBox x:Name="SyncDesktopProxyPolicyCheck" Content="{DynamicResource S_SyncPolicyCheck}" Click="SettingsOptionToggled" Margin="0,12,0,0"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="{DynamicResource S_SyncPolicyNote}"/>
                             </StackPanel>
                         </Border>
                         <Border x:Name="ClaudeCodeCard" Style="{StaticResource Card}">
                             <StackPanel>
                                 <DockPanel>
                                     <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                        <Button x:Name="RefreshClaudeCode" Style="{StaticResource Link}" Padding="8,4" Content="刷新识别" Click="RefreshClaudeCodeClicked" Margin="0,0,2,0"/>
-                                        <Button x:Name="SettingsCopyProxyEnv" Style="{StaticResource Link}" Padding="8,4" Content="复制代理变量" Click="CopyProxyEnvClicked" Margin="0,0,2,0" ToolTipService.ShowOnDisabled="True"/>
-                                        <Button x:Name="SettingsCopyJsonEnv" Style="{StaticResource Link}" Padding="8,4" Content="复制 settings.json 片段" Click="CopySettingsEnvClicked" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="RefreshClaudeCode" Style="{StaticResource Link}" Padding="8,4" Content="{DynamicResource S_RefreshDiscovery}" Click="RefreshClaudeCodeClicked" Margin="0,0,2,0"/>
+                                        <Button x:Name="SettingsCopyProxyEnv" Style="{StaticResource Link}" Padding="8,4" Content="{DynamicResource S_CopyProxyEnv}" Click="CopyProxyEnvClicked" Margin="0,0,2,0" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="SettingsCopyJsonEnv" Style="{StaticResource Link}" Padding="8,4" Content="{DynamicResource S_CopySettingsJson}" Click="CopySettingsEnvClicked" ToolTipService.ShowOnDisabled="True"/>
                                     </WrapPanel>
-                                    <TextBlock Text="Claude Code / CLI 保护" Style="{StaticResource Title}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <TextBlock Text="{DynamicResource S_ClaudeCodeTitle}" Style="{StaticResource Title}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                                 </DockPanel>
-                                <CheckBox x:Name="ProtectClaudeCode" Content="启用 Claude Code / CLI 保护（仅放行 Anthropic 官方有效签名）" Click="SettingsOptionToggled" Margin="0,13,0,0"/>
+                                <CheckBox x:Name="ProtectClaudeCode" Content="{DynamicResource S_ProtectClaudeCodeCheck}" Click="SettingsOptionToggled" Margin="0,13,0,0"/>
                                 <Border Background="#F4F8F9" CornerRadius="8" Padding="12,9" Margin="0,12,0,0">
                                     <TextBlock x:Name="ClaudeCodeSummary" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap"/>
                                 </Border>
                                 <ItemsControl x:Name="ClaudeCodeList" Margin="0,10,0,0" Visibility="Collapsed" ItemTemplate="{StaticResource ClaudeCodeBinaryRowTemplate}"/>
-                                <TextBlock Text="固定专用代理端口（选填，30000–46000，留空为自动随机）" Style="{StaticResource Field}" Margin="0,14,0,6"/>
-                                <TextBox x:Name="FixedPortBox" Height="38" MaxLength="5" LostFocus="SettingsFieldCommitted" KeyDown="SettingsSingleLineKeyDown" AutomationProperties.Name="固定专用代理端口"/>
-                                <TextBlock Text="额外 claude.exe 路径（选填，每行一个，最多 8 个）" Style="{StaticResource Field}" Margin="0,13,0,6"/>
+                                <TextBlock Text="{DynamicResource S_FixedPortLabel}" Style="{StaticResource Field}" Margin="0,14,0,6"/>
+                                <TextBox x:Name="FixedPortBox" Height="38" MaxLength="5" LostFocus="SettingsFieldCommitted" KeyDown="SettingsSingleLineKeyDown" AutomationProperties.Name="{DynamicResource S_FixedPortLabel}"/>
+                                <TextBlock Text="{DynamicResource S_ExtraPathsLabel}" Style="{StaticResource Field}" Margin="0,13,0,6"/>
                                 <TextBox x:Name="ExtraCodePaths" AcceptsReturn="True" MinHeight="60" MaxHeight="100"
                                          TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
                                          LostFocus="SettingsFieldCommitted" KeyDown="SettingsMultiLineKeyDown"
-                                         AutomationProperties.Name="额外 claude.exe 路径">
+                                         AutomationProperties.Name="{DynamicResource S_ExtraPathsLabel}">
                                     <TextBox.Template>
                                         <ControlTemplate TargetType="TextBox">
                                             <Border x:Name="Field" CornerRadius="7" BorderThickness="1"
@@ -942,11 +958,11 @@
                                         </ControlTemplate>
                                     </TextBox.Template>
                                 </TextBox>
-                                <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" Text="终端推荐运行 .\ppc.exe claude [参数]；若使用 Claude Desktop 内置 Code 或编辑器扩展，建议设置固定端口后复制配置写入 ~/.claude/settings.json。"/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" Text="{DynamicResource S_ClaudeCodeHint}"/>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,16,0,14"/>
                                 <DockPanel x:Name="CliIntegrationSection" Margin="0,0,0,10">
-                                    <Button x:Name="RefreshCliIntegrationButton" DockPanel.Dock="Right" Style="{StaticResource Link}" Padding="8,4" Content="刷新集成状态" Click="RefreshCliIntegrationClicked" VerticalAlignment="Center"/>
-                                    <TextBlock Text="CLI / Shell 快捷集成" FontWeight="SemiBold" FontSize="14.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
+                                    <Button x:Name="RefreshCliIntegrationButton" DockPanel.Dock="Right" Style="{StaticResource Link}" Padding="8,4" Content="{DynamicResource S_RefreshIntegration}" Click="RefreshCliIntegrationClicked" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{DynamicResource S_CliIntegrationTitle}" FontWeight="SemiBold" FontSize="14.5" Foreground="{StaticResource Ink}" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
                                     <Grid>
@@ -955,15 +971,15 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="PowerShell $PROFILE 包装函数" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <WrapPanel>
+                                                <TextBlock Text="{DynamicResource S_PsWrapperTitle}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                                 <Border x:Name="PsIntegrationBadge" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                                     <TextBlock x:Name="PsIntegrationBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                                 </Border>
-                                            </StackPanel>
+                                            </WrapPanel>
                                             <TextBlock x:Name="PsIntegrationDetail" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button x:Name="PsIntegrationButton" Grid.Column="1" Content="安装" Click="TogglePowerShellClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="PsIntegrationButton" Grid.Column="1" Content="{DynamicResource S_InstallService}" Click="TogglePowerShellClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     </Grid>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
@@ -973,15 +989,15 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="Claude Code 双重 Hook 门禁（SessionStart + UserPromptSubmit）" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <WrapPanel>
+                                                <TextBlock Text="{DynamicResource S_HookGateTitle}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                                 <Border x:Name="HookIntegrationBadge" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                                     <TextBlock x:Name="HookIntegrationBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                                 </Border>
-                                            </StackPanel>
+                                            </WrapPanel>
                                             <TextBlock x:Name="HookIntegrationDetail" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button x:Name="HookIntegrationButton" Grid.Column="1" Content="安装" Click="ToggleClaudeHookClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="HookIntegrationButton" Grid.Column="1" Content="{DynamicResource S_InstallService}" Click="ToggleClaudeHookClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     </Grid>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
@@ -991,15 +1007,15 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="IDE 插件（VS Code / Cursor / JetBrains）防漏环境同步" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <WrapPanel>
+                                                <TextBlock Text="{DynamicResource S_IdeEnvTitle}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                                 <Border x:Name="IdeEnvBadge" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                                     <TextBlock x:Name="IdeEnvBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                                 </Border>
-                                            </StackPanel>
+                                            </WrapPanel>
                                             <TextBlock x:Name="IdeEnvDetail" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button x:Name="IdeEnvButton" Grid.Column="1" Content="安装" Click="ToggleIdeEnvClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="IdeEnvButton" Grid.Column="1" Content="{DynamicResource S_InstallService}" Click="ToggleIdeEnvClicked" Padding="14,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     </Grid>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
@@ -1009,25 +1025,25 @@
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="WSL2 代理状态" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                            <WrapPanel>
+                                                <TextBlock Text="{DynamicResource S_WslStatusTitle}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                                 <Border x:Name="WslIntegrationBadge" CornerRadius="6" Padding="7,2" Margin="8,0,0,0" VerticalAlignment="Center">
                                                     <TextBlock x:Name="WslIntegrationBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                                 </Border>
-                                            </StackPanel>
+                                            </WrapPanel>
                                             <TextBlock x:Name="WslIntegrationDetail" Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                        <Button x:Name="CopyWslSnippetButton" Grid.Column="1" Content="复制 WSL2 代理片段" Click="CopyWslSnippetClicked" Padding="12,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="CopyWslSnippetButton" Grid.Column="1" Content="{DynamicResource S_CopyWslSnippet}" Click="CopyWslSnippetClicked" Padding="12,5" MinHeight="32" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
                                     </Grid>
                                 </Border>
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10,0,2">
                                     <StackPanel>
-                                        <TextBlock Text="Claude 生态全域名代理规则" FontWeight="SemiBold" FontSize="13.5"/>
-                                        <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,8" Text="覆盖 claude.ai、api.anthropic.com、Cloudflare、Stripe、Persona 等 12 个核心与风控验证域名，确保浏览器与代理规则一致。"/>
+                                        <TextBlock Text="{DynamicResource S_EcosystemRulesTitle}" FontWeight="SemiBold" FontSize="13.5"/>
+                                        <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,8" Text="{DynamicResource S_EcosystemRulesHint}"/>
                                         <WrapPanel>
-                                            <Button x:Name="CopyClashRulesButton" Content="复制 Clash 规则" Tag="clash" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32" Margin="0,0,8,0"/>
-                                            <Button x:Name="CopySingBoxRulesButton" Content="复制 sing-box 规则" Tag="singbox" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32" Margin="0,0,8,0"/>
-                                            <Button x:Name="CopyV2rayRulesButton" Content="复制 v2rayN 域名" Tag="v2rayn" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32"/>
+                                            <Button x:Name="CopyClashRulesButton" Content="{DynamicResource S_CopyClashRules}" Tag="clash" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32" Margin="0,0,8,0"/>
+                                            <Button x:Name="CopySingBoxRulesButton" Content="{DynamicResource S_CopySingBoxRules}" Tag="singbox" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32" Margin="0,0,8,0"/>
+                                            <Button x:Name="CopyV2rayRulesButton" Content="{DynamicResource S_CopyV2rayRules}" Tag="v2rayn" Click="CopyEcosystemRulesClicked" Padding="12,5" MinHeight="32"/>
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
@@ -1037,13 +1053,12 @@
                             <StackPanel>
                                 <DockPanel>
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="RefreshMcpButton" Style="{StaticResource Link}" Padding="8,4" Content="刷新列表" Click="RefreshMcpClicked" Margin="0,0,2,0" ToolTipService.ShowOnDisabled="True"/>
-                                        <Button x:Name="RestoreAllMcpButton" Style="{StaticResource Link}" Padding="8,4" Content="全部还原" Click="RestoreAllMcpClicked" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="RefreshMcpButton" Style="{StaticResource Link}" Padding="8,4" Content="{DynamicResource S_RefreshList}" Click="RefreshMcpClicked" Margin="0,0,2,0" ToolTipService.ShowOnDisabled="True"/>
+                                        <Button x:Name="RestoreAllMcpButton" Style="{StaticResource Link}" Padding="8,4" Content="{DynamicResource S_RestoreAll}" Click="RestoreAllMcpClicked" ToolTipService.ShowOnDisabled="True"/>
                                     </StackPanel>
-                                    <TextBlock Text="本地 MCP 定向代理" Style="{StaticResource Title}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="{DynamicResource S_McpProxyTitle}" Style="{StaticResource Title}" VerticalAlignment="Center"/>
                                 </DockPanel>
-                                <TextBlock Style="{StaticResource Note}" Margin="0,8,0,12"
-                                           Text="默认不改动任何 MCP。仅对需要访问海外服务或担心暴露宿主机 IP 的 MCP（如浏览器自动化、网页抓取）勾选定向代理；纯本地文件/数据库类 MCP 保持不勾选即可。修改后重启对应 Claude 客户端生效。"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,8,0,12" Text="{DynamicResource S_McpProxyNote}"/>
                                 <Border Background="#F4F8F9" CornerRadius="8" Padding="12,9">
                                     <TextBlock x:Name="McpSummaryText" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap"/>
                                 </Border>
@@ -1064,7 +1079,7 @@
                                                                 <TextBlock Text="{Binding Source}" Foreground="{Binding SourceInk}" FontSize="11.5" FontWeight="SemiBold"/>
                                                             </Border>
                                                             <Border Visibility="{Binding SuggestedVisibility}" Background="#FFF1D7" CornerRadius="5" Padding="7,2" Margin="0,0,6,2" VerticalAlignment="Center">
-                                                                <TextBlock Text="按需推荐" Foreground="#80460B" FontSize="11.5" FontWeight="SemiBold"/>
+                                                                <TextBlock Text="{DynamicResource S_McpSuggested}" Foreground="#80460B" FontSize="11.5" FontWeight="SemiBold"/>
                                                             </Border>
                                                             <Border Visibility="{Binding ProxyBadgeVisibility}" Background="#DCF6EE" CornerRadius="5" Padding="7,2" Margin="0,0,0,2" VerticalAlignment="Center">
                                                                 <TextBlock Text="{Binding ProxyBadgeText}" Foreground="#066A55" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold"/>
@@ -1082,16 +1097,16 @@
                         </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="启动、退出与通知" Style="{StaticResource Title}" Margin="0,0,0,16"/>
-                                <CheckBox x:Name="AutoStart" Content="登录 Windows 后启动并最小化到托盘" Click="SettingsOptionToggled"/>
-                                <CheckBox x:Name="Notifications" Content="保护状态变化时发送系统通知" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
-                                <CheckBox x:Name="BlockOnExit" Content="退出后保持持久阻断规则（关闭后，退出程序时自动解除阻断）" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="26,7,0,0" Text="默认开启以防退出后 Claude 意外直连。取消勾选后，从托盘退出程序将自动清除本机 WFP 阻断规则，下次启动本程序时自动恢复保护。"/>
+                                <TextBlock Text="{DynamicResource S_StartupExitTitle}" Style="{StaticResource Title}" Margin="0,0,0,16"/>
+                                <CheckBox x:Name="AutoStart" Content="{DynamicResource S_AutoStartCheck}" Click="SettingsOptionToggled"/>
+                                <CheckBox x:Name="Notifications" Content="{DynamicResource S_NotificationsCheck}" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
+                                <CheckBox x:Name="BlockOnExit" Content="{DynamicResource S_BlockOnExitCheck}" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,7,0,0" Text="{DynamicResource S_BlockOnExitNote}"/>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,20"/>
-                                <TextBlock Text="出口风控与自动熔断" Style="{StaticResource Title}" Margin="0,0,0,10"/>
-                                <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,12" Text="连接就绪后自动通过专用代理通道查询出口 IP、节点位置与网络属性（ASN），并在同一节点出口变化时提醒。"/>
-                                <CheckBox x:Name="AutoBlockUnsafeExit" Content="出口进入禁区或偏离策略时自动熔断阻断" Click="SettingsOptionToggled"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="开启后将自动核对出口 IP；命中不支持地区、白名单外国家或锁定 IP 变更时立即切断连接。"/>
+                                <TextBlock Text="{DynamicResource S_ExitPolicyTitle}" Style="{StaticResource Title}" Margin="0,0,0,10"/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,12" Text="{DynamicResource S_ExitPolicyHint}"/>
+                                <CheckBox x:Name="AutoBlockUnsafeExit" Content="{DynamicResource S_AutoBlockUnsafeCheck}" Click="SettingsOptionToggled"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="{DynamicResource S_AutoBlockUnsafeNote}"/>
                                 <Grid Margin="0,14,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -1099,65 +1114,65 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0">
-                                        <TextBlock Text="允许出口国家/地区代码（选填）" Style="{StaticResource Field}" Margin="0,0,0,6"/>
-                                        <TextBox x:Name="AllowedCountriesBox" Height="38" MaxLength="128" LostFocus="SettingsFieldCommitted" KeyDown="SettingsSingleLineKeyDown" AutomationProperties.Name="允许出口国家/地区代码"/>
-                                        <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="逗号分隔 ISO 代码，如 US,JP,TW（留空不限制）"/>
+                                        <TextBlock Text="{DynamicResource S_AllowedCountriesLabel}" Style="{StaticResource Field}" Margin="0,0,0,6"/>
+                                        <TextBox x:Name="AllowedCountriesBox" Height="38" MaxLength="128" LostFocus="SettingsFieldCommitted" KeyDown="SettingsSingleLineKeyDown" AutomationProperties.Name="{DynamicResource S_AllowedCountriesLabel}"/>
+                                        <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="{DynamicResource S_AllowedCountriesHint}"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
-                                        <TextBlock Text="锁定出口 IP 或 CIDR（选填）" Style="{StaticResource Field}" Margin="0,0,0,6"/>
-                                        <TextBox x:Name="LockedExitIpBox" Height="38" MaxLength="64" LostFocus="SettingsFieldCommitted" KeyDown="SettingsSingleLineKeyDown" AutomationProperties.Name="锁定出口 IP 或 CIDR"/>
-                                        <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="如 203.0.113.10 或 203.0.113.0/24（留空不锁定）"/>
+                                        <TextBlock Text="{DynamicResource S_LockedExitIpLabel}" Style="{StaticResource Field}" Margin="0,0,0,6"/>
+                                        <TextBox x:Name="LockedExitIpBox" Height="38" MaxLength="64" LostFocus="SettingsFieldCommitted" KeyDown="SettingsSingleLineKeyDown" AutomationProperties.Name="{DynamicResource S_LockedExitIpLabel}"/>
+                                        <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,0" Text="{DynamicResource S_LockedExitIpHint}"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,20"/>
-                                <TextBlock Text="本机记录保留时间" Style="{StaticResource Title}" Margin="0,0,0,13"/>
+                                <TextBlock Text="{DynamicResource S_RetentionTitle}" Style="{StaticResource Title}" Margin="0,0,0,13"/>
                                 <WrapPanel>
-                                    <RadioButton x:Name="KeepOne" GroupName="Retention" Content="24 小时" Click="RetentionChanged" Margin="0,0,24,0"/>
-                                    <RadioButton x:Name="KeepWeek" GroupName="Retention" Content="7 天" Click="RetentionChanged" Margin="0,0,24,0"/>
-                                    <RadioButton x:Name="KeepMonth" GroupName="Retention" Content="30 天" Click="RetentionChanged" Margin="0,0,24,0"/>
-                                    <RadioButton x:Name="KeepForever" GroupName="Retention" Content="永不" Click="RetentionChanged"/>
+                                    <RadioButton x:Name="KeepOne" GroupName="Retention" Content="{DynamicResource S_Keep24h}" Click="RetentionChanged" Margin="0,0,24,0"/>
+                                    <RadioButton x:Name="KeepWeek" GroupName="Retention" Content="{DynamicResource S_Keep7d}" Click="RetentionChanged" Margin="0,0,24,0"/>
+                                    <RadioButton x:Name="KeepMonth" GroupName="Retention" Content="{DynamicResource S_Keep30d}" Click="RetentionChanged" Margin="0,0,24,0"/>
+                                    <RadioButton x:Name="KeepForever" GroupName="Retention" Content="{DynamicResource S_KeepForever}" Click="RetentionChanged"/>
                                 </WrapPanel>
-                                <TextBlock Style="{StaticResource Caption}" Text="历史记录和导出文件可包含完整 IP 地址。缩短保留时间会清理过期记录。" TextWrapping="Wrap" Margin="0,9,0,0"/>
+                                <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_RetentionHint}" TextWrapping="Wrap" Margin="0,9,0,0"/>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="本地登录痕迹安全清理" Style="{StaticResource Title}"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="0,8,0,0" Text="先只读盘点 Claude Desktop 本地登录会话、设备指纹与缓存目录，不删除任何文件。清理需先退出 Claude Desktop，始终完整保留 MCP 配置（claude_desktop_config.json）、git-worktrees.json、Local State、Preferences 与 Claude Code 会话。"/>
+                                <TextBlock Text="{DynamicResource S_CleanupTitle}" Style="{StaticResource Title}"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,8,0,0" Text="{DynamicResource S_CleanupNote}"/>
                                 <WrapPanel Margin="0,12,0,0">
-                                    <Button x:Name="InspectCleanupButton" Content="盘点本地登录痕迹" Click="InspectCleanupClicked" Margin="0,0,10,0" ToolTipService.ShowOnDisabled="True"/>
-                                    <Button x:Name="ApplyCleanupButton" Content="清理登录痕迹（保留 MCP 与工作文件）" Click="ApplyCleanupClicked" Foreground="#963C2E" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="InspectCleanupButton" Content="{DynamicResource S_InspectCleanup}" Click="InspectCleanupClicked" Margin="0,0,10,0" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="ApplyCleanupButton" Content="{DynamicResource S_ApplyCleanup}" Click="ApplyCleanupClicked" Foreground="#963C2E" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
                                 </WrapPanel>
                                 <Border Background="#F4F8F9" CornerRadius="8" Padding="12,10" Margin="0,12,0,0">
-                                    <TextBlock x:Name="CleanupSummaryText" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap" Text="点击「盘点本地登录痕迹」只读扫描本机 Claude Desktop 数据目录；确认存在可清理项后才可启用清理按钮。"/>
+                                    <TextBlock x:Name="CleanupSummaryText" Style="{StaticResource Caption}" Foreground="{StaticResource Ink}" TextWrapping="Wrap" Text="{DynamicResource S_CleanupDefaultSummary}"/>
                                 </Border>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="版本与更新" Style="{StaticResource Title}"/>
+                                <TextBlock Text="{DynamicResource S_VersionUpdateTitle}" Style="{StaticResource Title}"/>
                                 <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                    <TextBlock Style="{StaticResource Caption}" Text="当前版本" VerticalAlignment="Center"/>
+                                    <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_CurrentVersion}" VerticalAlignment="Center"/>
                                     <TextBlock x:Name="SettingsVersion" Style="{StaticResource Field}" Margin="10,0,0,0" VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <CheckBox x:Name="AutoCheckUpdates" Content="启动后自动检查更新（每 6 小时检查一次）" Click="AutoCheckUpdatesToggled" Margin="0,12,0,0"/>
-                                <TextBlock x:Name="UpdateStatus" Style="{StaticResource Note}" Margin="0,8,0,0" Text="点击「检查更新」查看 GitHub 最新发行版。" AutomationProperties.LiveSetting="Polite"/>
+                                <CheckBox x:Name="AutoCheckUpdates" Content="{DynamicResource S_AutoCheckUpdatesCheck}" Click="AutoCheckUpdatesToggled" Margin="0,12,0,0"/>
+                                <TextBlock x:Name="UpdateStatus" Style="{StaticResource Note}" Margin="0,8,0,0" Text="{DynamicResource S_UpdateDefaultStatus}" AutomationProperties.LiveSetting="Polite"/>
                                 <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Height="3" IsIndeterminate="True" Margin="0,10,0,0" BorderThickness="0" Foreground="{StaticResource Accent}" Background="#E1EFEE"/>
                                 <WrapPanel Margin="0,14,0,0">
-                                    <Button x:Name="CheckUpdate" Content="检查更新" Click="CheckUpdateClicked" Margin="0,0,10,0"/>
-                                    <Button x:Name="ApplyUpdate" Content="立即更新" Style="{StaticResource Primary}" Visibility="Collapsed" Click="ApplyUpdateClicked" Margin="0,0,10,0"/>
-                                    <Button x:Name="ReleaseNotes" Content="查看发行说明" Style="{StaticResource Link}" Visibility="Collapsed" Click="ReleaseNotesClicked"/>
+                                    <Button x:Name="CheckUpdate" Content="{DynamicResource S_CheckUpdate}" Click="CheckUpdateClicked" Margin="0,0,10,0"/>
+                                    <Button x:Name="ApplyUpdate" Content="{DynamicResource S_ApplyUpdate}" Style="{StaticResource Primary}" Visibility="Collapsed" Click="ApplyUpdateClicked" Margin="0,0,10,0"/>
+                                    <Button x:Name="ReleaseNotes" Content="{DynamicResource S_ReleaseNotes}" Style="{StaticResource Link}" Visibility="Collapsed" Click="ReleaseNotesClicked"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
-                        <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" Text="ProxyProtect-Claude 用于降低意外直连风险，无法保证账号不被停用。"/>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" Text="{DynamicResource S_SettingsFooter}"/>
                     </StackPanel>
                 </Grid>
             </ScrollViewer>
             <Border x:Name="Toast" Grid.RowSpan="2" Panel.ZIndex="10" Visibility="Collapsed" Background="#183741"
                     VerticalAlignment="Bottom" HorizontalAlignment="Center" MaxWidth="530" Margin="22" Padding="18,10,10,10" CornerRadius="11">
                 <DockPanel>
-                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Foreground="White" Click="Dismiss" Margin="8,0,0,0" AutomationProperties.Name="关闭消息">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Foreground="White" Click="Dismiss" Margin="8,0,0,0" AutomationProperties.Name="{DynamicResource S_Close}">
                         <Path Style="{StaticResource Glyph}" Data="{StaticResource CloseIcon}" Width="12" Height="12"/>
                     </Button>
                     <TextBlock x:Name="Message" Foreground="White" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>

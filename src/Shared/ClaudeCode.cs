@@ -25,8 +25,16 @@ public static class ClaudeCode
     private static readonly string[] EnvRootKeys =
         ["NPM_CONFIG_PREFIX", "NVM_SYMLINK", "NVM_HOME", "FNM_DIR", "PNPM_HOME", "VOLTA_HOME", "BUN_INSTALL"];
     private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
+    private enum VerifyOutcome
+    {
+        Valid = 0,
+        WinTrustError = 1,
+        NotAnthropic = 2,
+        NotClaude = 3
+    }
+
     private const int MaxSignatureCacheEntries = 256;
-    private readonly record struct SignatureCacheEntry(long Ticks, long Length, bool Valid, string Version, string Detail);
+    private readonly record struct SignatureCacheEntry(long Ticks, long Length, bool Valid, string Version, VerifyOutcome Outcome, int TrustStatus);
     private static readonly object SignatureCacheSync = new();
     private static readonly Dictionary<string, SignatureCacheEntry> SignatureCache = new(StringComparer.OrdinalIgnoreCase);
     private static long signatureCacheHits;
@@ -148,14 +156,52 @@ public static class ClaudeCode
         File.Exists(full) && NoReparsePointsInChain(full) &&
         VerifyAnthropicSignature(full).Valid;
 
+    public static string FormatSource(string? source) => source switch
+    {
+        "原生安装" => L10n.T("原生安装", "Native Install", "Нативная установка"),
+        "本地安装" => L10n.T("本地安装", "Local Install", "Локальная установка"),
+        "自定义" => L10n.T("自定义", "Custom", "Пользовательский"),
+        "Desktop 内置" => L10n.T("Desktop 内置", "Desktop Bundled", "Встроен в Desktop"),
+        "编辑器扩展" => L10n.T("编辑器扩展", "IDE Extension", "Расширение IDE"),
+        "JetBrains 插件" => L10n.T("JetBrains 插件", "JetBrains Plugin", "Плагин JetBrains"),
+        _ => source ?? ""
+    };
+
     internal static string DescribeTrustFailure(int status) => status switch
     {
-        unchecked((int)0x80096010) => "文件内容与签名哈希不匹配（可能下载受损或被改动）",
-        unchecked((int)0x800B0100) => "未包含有效的数字签名",
-        unchecked((int)0x800B0101) or unchecked((int)0x800B0109) or unchecked((int)0x800B010A) => "签名证书已过期或不受系统信任",
-        unchecked((int)0x800B010C) => "签名证书已被吊销",
-        unchecked((int)0x800B0111) => "签名证书已被系统明确拒绝",
-        _ => "签名无效或文件已损坏"
+        unchecked((int)0x80096010) => L10n.T(
+            "文件内容与签名哈希不匹配（可能下载受损或被改动）",
+            "File hash does not match digital signature (corrupted download or modified)",
+            "Хэш файла не совпадает с цифровой подписью (файл повреждён или изменён)"),
+        unchecked((int)0x800B0100) => L10n.T(
+            "未包含有效的数字签名",
+            "Missing valid digital signature",
+            "Отсутствует действительная цифровая подпись"),
+        unchecked((int)0x800B0101) or unchecked((int)0x800B0109) or unchecked((int)0x800B010A) => L10n.T(
+            "签名证书已过期或不受系统信任",
+            "Signing certificate is expired or untrusted by Windows",
+            "Сертификат подписи истёк или не пользуется доверием системы"),
+        unchecked((int)0x800B010C) => L10n.T(
+            "签名证书已被吊销",
+            "Signing certificate has been revoked",
+            "Сертификат подписи отозван"),
+        unchecked((int)0x800B0111) => L10n.T(
+            "签名证书已被系统明确拒绝",
+            "Signing certificate is explicitly distrusted by Windows",
+            "Сертификат подписи явно отклонён системой"),
+        _ => L10n.T(
+            "签名无效或文件已损坏",
+            "Invalid signature or corrupted file",
+            "Недействительная подпись или повреждённый файл")
+    };
+
+    private static string FormatOutcome(VerifyOutcome outcome, int trustStatus) => outcome switch
+    {
+        VerifyOutcome.Valid => L10n.T("Anthropic, PBC 官方签名有效", "Valid official Anthropic, PBC signature", "Действительная официальная подпись Anthropic, PBC"),
+        VerifyOutcome.WinTrustError => DescribeTrustFailure(trustStatus),
+        VerifyOutcome.NotAnthropic => L10n.T("非 Anthropic 官方签名", "Not officially signed by Anthropic", "Подписано не официальным сертификатом Anthropic"),
+        VerifyOutcome.NotClaude => L10n.T("非 Claude 官方程序", "Not an official Claude binary", "Не является официальным исполняемым файлом Claude"),
+        _ => L10n.T("签名校验失败", "Signature verification failed", "Ошибка проверки цифровой подписи")
     };
 
     public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(string exePath)
@@ -164,17 +210,17 @@ public static class ClaudeCode
         try
         {
             if (!TryNormalizeLocalPath(exePath, out var full) || !File.Exists(full) || !NoReparsePointsInChain(full))
-                return (false, "", "文件不存在或路径不受信任");
+                return (false, "", L10n.T("文件不存在或路径不受信任", "File not found or untrusted path", "Файл не найден или путь не является доверенным"));
 
             long ticksBefore, lengthBefore;
             try
             {
                 var before = new FileInfo(full);
-                if (!before.Exists) return (false, "", "文件不存在或路径不受信任");
+                if (!before.Exists) return (false, "", L10n.T("文件不存在或路径不受信任", "File not found or untrusted path", "Файл не найден или путь не является доверенным"));
                 ticksBefore = before.LastWriteTimeUtc.Ticks;
                 lengthBefore = before.Length;
             }
-            catch { return (false, "", "文件不存在或路径不受信任"); }
+            catch { return (false, "", L10n.T("文件不存在或路径不受信任", "File not found or untrusted path", "Файл не найден или путь не является доверенным")); }
 
             lock (SignatureCacheSync)
             {
@@ -182,7 +228,7 @@ public static class ClaudeCode
                     hit.Ticks == ticksBefore && hit.Length == lengthBefore)
                 {
                     Interlocked.Increment(ref signatureCacheHits);
-                    return (hit.Valid, hit.Version, hit.Detail);
+                    return (hit.Valid, hit.Version, FormatOutcome(hit.Outcome, hit.TrustStatus));
                 }
             }
 
@@ -209,7 +255,9 @@ public static class ClaudeCode
                 ProvFlags = WtdRevocationCheckNone | WtdCacheOnlyUrlRetrieval
             };
 
-            (bool Valid, string Version, string Detail) result;
+            bool valid;
+            VerifyOutcome outcome;
+            int trustStatus = 0;
             try
             {
                 pPath = Marshal.StringToHGlobalUni(full);
@@ -222,20 +270,30 @@ public static class ClaudeCode
                 Marshal.StructureToPtr(fileInfo, pFile, false);
                 data.File = pFile;
 
-                int status = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-                if (status != 0)
+                trustStatus = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                if (trustStatus != 0)
                 {
-                    result = (false, version, DescribeTrustFailure(status));
+                    valid = false;
+                    outcome = VerifyOutcome.WinTrustError;
                 }
                 else
                 {
                     string signer = ReadSignerSimpleName(data.StateData);
                     if (!signer.Equals(AnthropicSigner, StringComparison.OrdinalIgnoreCase))
-                        result = (false, version, "非 Anthropic 官方签名");
+                    {
+                        valid = false;
+                        outcome = VerifyOutcome.NotAnthropic;
+                    }
                     else if (productName.Length > 0 && !productName.Contains("Claude", StringComparison.OrdinalIgnoreCase))
-                        result = (false, version, "非 Claude 官方程序");
+                    {
+                        valid = false;
+                        outcome = VerifyOutcome.NotClaude;
+                    }
                     else
-                        result = (true, version, "Anthropic, PBC 官方签名有效");
+                    {
+                        valid = true;
+                        outcome = VerifyOutcome.Valid;
+                    }
                 }
             }
             finally
@@ -254,23 +312,23 @@ public static class ClaudeCode
                 var after = new FileInfo(full);
                 if (!after.Exists || !NoReparsePointsInChain(full) ||
                     after.LastWriteTimeUtc.Ticks != ticksBefore || after.Length != lengthBefore)
-                    return (false, version, "文件在签名校验期间发生变化");
+                    return (false, version, L10n.T("文件在签名校验期间发生变化", "File changed during signature verification", "Файл изменился во время проверки подписи"));
                 lock (SignatureCacheSync)
                 {
                     if (SignatureCache.Count >= MaxSignatureCacheEntries && !SignatureCache.ContainsKey(full))
                         SignatureCache.Clear();
-                    SignatureCache[full] = new SignatureCacheEntry(ticksBefore, lengthBefore, result.Valid, result.Version, result.Detail);
+                    SignatureCache[full] = new SignatureCacheEntry(ticksBefore, lengthBefore, valid, version, outcome, trustStatus);
                 }
             }
             catch
             {
-                return (false, version, "签名校验失败");
+                return (false, version, L10n.T("签名校验失败", "Signature verification failed", "Ошибка проверки цифровой подписи"));
             }
-            return result;
+            return (valid, version, FormatOutcome(outcome, trustStatus));
         }
         catch
         {
-            return (false, version, "签名校验失败");
+            return (false, version, L10n.T("签名校验失败", "Signature verification failed", "Ошибка проверки цифровой подписи"));
         }
     }
 

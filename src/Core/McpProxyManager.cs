@@ -210,15 +210,15 @@ public static class McpProxyManager
         IReadOnlyList<string>? allowedConfigPaths = null)
     {
         if (string.IsNullOrWhiteSpace(serverName))
-            return new(false, "MCP 服务名称不能为空。");
+            return new(false, L10n.T("MCP 服务名称不能为空。", "MCP server name cannot be empty.", "Имя MCP-сервера не может быть пустым."));
         if (enable && port is < 30000 or > 46000)
-            return new(false, "专用通道端口必须位于 30000-46000 之间。");
+            return new(false, L10n.T("专用通道端口必须位于 30000-46000 之间。", "Dedicated tunnel port must be between 30000 and 46000.", "Порт выделенного туннеля должен быть в диапазоне 30000–46000."));
         if (!CliIntegration.IsSafeWriteTarget(configPath, out string fullConfigPath) ||
             !ClaudeCode.IsSafeLocalFile(fullConfigPath))
-            return new(false, "MCP 配置文件不存在、不受信任或包含符号链接，已拒绝修改。");
+            return new(false, L10n.T("MCP 配置文件不存在、不受信任或包含符号链接，已拒绝修改。", "MCP config file does not exist, is untrusted, or contains a symlink; modification refused.", "Файл конфигурации MCP отсутствует, не доверен или содержит символическую ссылку; отклонено."));
         if (allowedConfigPaths is not null &&
             !allowedConfigPaths.Any(p => p.Equals(fullConfigPath, StringComparison.OrdinalIgnoreCase)))
-            return new(false, "目标路径不在受信任的 Claude MCP 配置文件列表中，已拒绝修改。");
+            return new(false, L10n.T("目标路径不在受信任的 Claude MCP 配置文件列表中，已拒绝修改。", "Target path is not in the trusted Claude MCP config list; modification refused.", "Целевой путь не входит в список доверенных конфигураций Claude MCP; отклонено."));
 
         lock (Sync)
         {
@@ -232,16 +232,16 @@ public static class McpProxyManager
     internal static McpProxyActionResult SyncManagedPortAt(int newPort, string stateFilePath)
     {
         if (newPort is < 30000 or > 46000)
-            return new(false, "专用通道端口必须位于 30000-46000 之间。");
+            return new(false, L10n.T("专用通道端口必须位于 30000-46000 之间。", "Dedicated tunnel port must be between 30000 and 46000.", "Порт выделенного туннеля должен быть в диапазоне 30000–46000."));
 
         lock (Sync)
         {
             if (!File.Exists(stateFilePath))
-                return new(true, "当前无已启用的定向 MCP 代理。");
+                return new(true, L10n.T("当前无已启用的定向 MCP 代理。", "No targeted MCP proxies are currently enabled.", "Целевые прокси для MCP не включены."));
 
             var state = LoadState(stateFilePath);
             if (state.Managed.Count == 0)
-                return new(true, "当前无已启用的定向 MCP 代理。");
+                return new(true, L10n.T("当前无已启用的定向 MCP 代理。", "No targeted MCP proxies are currently enabled.", "Целевые прокси для MCP не включены."));
 
             int updated = 0, failed = 0;
             foreach (var entry in state.Managed.Values.ToArray())
@@ -254,10 +254,10 @@ public static class McpProxyManager
             }
 
             if (failed > 0 && updated == 0)
-                return new(false, $"未能同步更新定向 MCP 代理端口（{failed} 项失败）。");
+                return new(false, L10n.T($"未能同步更新定向 MCP 代理端口（{failed} 项失败）。", $"Failed to sync targeted MCP proxy port ({failed} failed).", $"Не удалось синхронизировать порт целевых MCP ({failed} ошибок)."));
             return new(true, updated > 0
-                ? $"已同步更新 {updated} 个 MCP 服务的定向代理端口至 127.0.0.1:{newPort}。"
-                : "所有已启用的定向 MCP 代理端口均为最新。");
+                ? L10n.T($"已同步更新 {updated} 个 MCP 服务的定向代理端口至 127.0.0.1:{newPort}。", $"Synced targeted proxy port for {updated} MCP server(s) to 127.0.0.1:{newPort}.", $"Порт целевого прокси обновлён для {updated} MCP-серверов на 127.0.0.1:{newPort}.")
+                : L10n.T("所有已启用的定向 MCP 代理端口均为最新。", "All targeted MCP proxy ports are already up to date.", "Порты всех включённых MCP-прокси уже актуальны."));
         }
     }
 
@@ -269,11 +269,11 @@ public static class McpProxyManager
         lock (Sync)
         {
             if (!File.Exists(stateFilePath))
-                return new(true, "当前无需要还原的定向 MCP 代理。");
+                return new(true, L10n.T("当前无需要还原的定向 MCP 代理。", "No targeted MCP proxies need restoration.", "Нет целевых MCP-прокси для восстановления."));
 
             var state = LoadState(stateFilePath);
             if (state.Managed.Count == 0)
-                return new(true, "当前无需要还原的定向 MCP 代理。");
+                return new(true, L10n.T("当前无需要还原的定向 MCP 代理。", "No targeted MCP proxies need restoration.", "Нет целевых MCP-прокси для восстановления."));
 
             int restored = 0, failed = 0;
             foreach (var (key, entry) in state.Managed.ToArray())
@@ -293,8 +293,8 @@ public static class McpProxyManager
             }
 
             if (failed > 0)
-                return new(false, $"已还原 {restored} 个 MCP 服务，{failed} 个未能还原，请检查配置文件权限与格式。");
-            return new(true, $"已还原全部 {restored} 个 MCP 服务的定向代理配置，重启对应 Claude 客户端后生效。");
+                return new(false, L10n.T($"已还原 {restored} 个 MCP 服务，{failed} 个未能还原，请检查配置文件权限与格式。", $"Restored {restored} MCP server(s); {failed} failed. Check config permissions and JSON format.", $"Восстановлено MCP: {restored}, с ошибкой: {failed}. Проверьте права и формат JSON."));
+            return new(true, L10n.T($"已还原全部 {restored} 个 MCP 服务的定向代理配置，重启对应 Claude 客户端后生效。", $"Restored all {restored} MCP server proxy config(s). Restart Claude to take effect.", $"Восстановлены настройки прокси для всех MCP ({restored}). Перезапустите Claude."));
         }
     }
 
@@ -310,10 +310,10 @@ public static class McpProxyManager
 
         if (root["mcpServers"] is not JsonObject servers ||
             servers[serverName] is not JsonObject serverObj)
-            return new(false, $"未在配置中找到 MCP 服务「{serverName}」。");
+            return new(false, L10n.T($"未在配置中找到 MCP 服务「{serverName}」。", $"MCP server '{serverName}' not found in config.", $"MCP-сервер «{serverName}» не найден в конфигурации."));
 
         if (serverObj["env"] is not null && serverObj["env"] is not JsonObject)
-            return new(false, $"MCP 服务「{serverName}」的 env 字段结构异常，已中止修改以避免覆盖配置。");
+            return new(false, L10n.T($"MCP 服务「{serverName}」的 env 字段结构异常，已中止修改以避免覆盖配置。", $"Unexpected env structure for MCP '{serverName}'; aborted to protect config.", $"Некорректное поле env у MCP «{serverName}»; изменение отменено."));
 
         var state = LoadState(stateFilePath);
         string key = StateKey(fullConfigPath, serverName);
@@ -321,7 +321,7 @@ public static class McpProxyManager
         if (enable)
         {
             if (!EnsureOneTimeBackup(fullConfigPath))
-                return new(false, "无法安全创建 .ppc-mcp-bak 原始备份文件，已中止修改。");
+                return new(false, L10n.T("无法安全创建 .ppc-mcp-bak 原始备份文件，已中止修改。", "Unable to create .ppc-mcp-bak backup; aborted.", "Не удалось создать резервную копию .ppc-mcp-bak; отменено."));
 
             var existingEnv = serverObj["env"] as JsonObject;
             if (!state.Managed.TryGetValue(key, out var managedEntry))
@@ -361,12 +361,15 @@ public static class McpProxyManager
                 WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
                 state.Managed[key] = managedEntry;
                 if (!TrySaveState(stateFilePath, state))
-                    return new(false, "已写入 MCP 配置，但保存管理状态文件失败。");
-                return new(true, $"已为 MCP「{serverName}」启用定向代理（127.0.0.1:{port}），重启对应 Claude 客户端后生效。");
+                    return new(false, L10n.T("已写入 MCP 配置，但保存管理状态文件失败。", "Updated MCP config, but failed to save managed state file.", "Конфигурация MCP обновлена, но не удалось сохранить файл состояния."));
+                return new(true, L10n.T(
+                    $"已为 MCP「{serverName}」启用定向代理（127.0.0.1:{port}），重启对应 Claude 客户端后生效。",
+                    $"Enabled targeted proxy (127.0.0.1:{port}) for MCP '{serverName}'. Restart Claude to apply.",
+                    $"Включён целевой прокси (127.0.0.1:{port}) для MCP «{serverName}». Перезапустите Claude."));
             }
             catch
             {
-                return new(false, "写入 MCP 配置文件失败，请检查文件权限或是否被占用。");
+                return new(false, L10n.T("写入 MCP 配置文件失败，请检查文件权限或是否被占用。", "Failed to write MCP config file; check permissions or file locks.", "Ошибка записи конфигурации MCP; проверьте права или блокировку файла."));
             }
         }
         else
@@ -407,11 +410,14 @@ public static class McpProxyManager
                         WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
                     state.Managed.Remove(key);
                     TrySaveState(stateFilePath, state);
-                    return new(true, $"已还原 MCP「{serverName}」的代理配置，重启对应 Claude 客户端后生效。");
+                    return new(true, L10n.T(
+                        $"已还原 MCP「{serverName}」的代理配置，重启对应 Claude 客户端后生效。",
+                        $"Restored proxy config for MCP '{serverName}'. Restart Claude to apply.",
+                        $"Настройки прокси для MCP «{serverName}» восстановлены. Перезапустите Claude."));
                 }
                 catch
                 {
-                    return new(false, "还原 MCP 配置文件失败，请检查文件权限。");
+                    return new(false, L10n.T("还原 MCP 配置文件失败，请检查文件权限。", "Failed to restore MCP config file; check permissions.", "Ошибка восстановления конфигурации MCP; проверьте права доступа."));
                 }
             }
 
@@ -433,16 +439,19 @@ public static class McpProxyManager
             }
 
             if (!changed)
-                return new(true, $"MCP「{serverName}」当前未配置本工具定向代理。");
+                return new(true, L10n.T($"MCP「{serverName}」当前未配置本工具定向代理。", $"MCP '{serverName}' does not have a targeted proxy configured.", $"Для MCP «{serverName}» целевой прокси не настроен."));
 
             try
             {
                 WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
-                return new(true, $"已清理 MCP「{serverName}」的本地代理配置，重启对应 Claude 客户端后生效。");
+                return new(true, L10n.T(
+                    $"已清理 MCP「{serverName}」的本地代理配置，重启对应 Claude 客户端后生效。",
+                    $"Cleared local proxy settings for MCP '{serverName}'. Restart Claude to apply.",
+                    $"Локальные настройки прокси для MCP «{serverName}» очищены. Перезапустите Claude."));
             }
             catch
             {
-                return new(false, "更新 MCP 配置文件失败，请检查文件权限。");
+                return new(false, L10n.T("更新 MCP 配置文件失败，请检查文件权限。", "Failed to update MCP config file; check permissions.", "Ошибка обновления конфигурации MCP; проверьте права доступа."));
             }
         }
     }
@@ -526,18 +535,18 @@ public static class McpProxyManager
             var info = new FileInfo(fullPath);
             if (info.Length > MaxConfigBytes)
             {
-                error = "现有 MCP 配置文件过大，已中止修改。";
+                error = L10n.T("现有 MCP 配置文件过大，已中止修改。", "Existing MCP config file is too large; aborted.", "Файл конфигурации MCP слишком велик; отменено.");
                 return false;
             }
             string raw = File.ReadAllText(fullPath, Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(raw))
             {
-                error = "现有 MCP 配置文件为空。";
+                error = L10n.T("现有 MCP 配置文件为空。", "Existing MCP config file is empty.", "Файл конфигурации MCP пуст.");
                 return false;
             }
             if (JsonNode.Parse(raw, null, StrictJson) is not JsonObject obj)
             {
-                error = "现有 MCP 配置文件根节点不是有效的 JSON 对象，已中止修改。";
+                error = L10n.T("现有 MCP 配置文件根节点不是有效的 JSON 对象，已中止修改。", "Existing MCP config root is not a JSON object; aborted.", "Корень конфигурации MCP не является JSON-объектом; отменено.");
                 return false;
             }
             root = obj;
@@ -545,12 +554,12 @@ public static class McpProxyManager
         }
         catch (JsonException)
         {
-            error = "现有 MCP 配置文件 JSON 格式无效，已中止修改以避免损坏配置。";
+            error = L10n.T("现有 MCP 配置文件 JSON 格式无效，已中止修改以避免损坏配置。", "Invalid JSON in MCP config file; aborted to prevent corruption.", "Некорректный JSON в файле MCP; изменение отменено.");
             return false;
         }
         catch
         {
-            error = "无法读取现有 MCP 配置文件，已中止修改。";
+            error = L10n.T("无法读取现有 MCP 配置文件，已中止修改。", "Unable to read existing MCP config file; aborted.", "Не удалось прочитать файл конфигурации MCP; отменено.");
             return false;
         }
     }
@@ -596,7 +605,7 @@ public static class McpProxyManager
                 string safeUrl = $"{uri.Scheme}://{uri.Host}{(uri.IsDefaultPort ? "" : ":" + uri.Port)}{uri.AbsolutePath}";
                 return Truncate(safeUrl, 120);
             }
-            return "未指定启动命令";
+            return L10n.T("未指定启动命令", "No command specified", "Команда не указана");
         }
 
         string displayCmd = rawCmd.Contains('\\') || rawCmd.Contains('/')

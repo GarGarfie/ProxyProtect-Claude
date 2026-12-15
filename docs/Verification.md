@@ -7,13 +7,13 @@
 ## 1. 安装与隔离预检
 
 1. **校验并安装发行包**：提供两种发行形式（安装前均应先核对 `.sha256` 校验值）：
-   - **安装程序（推荐）**：运行 `ProxyProtect-Claude-Setup-1.0.6-win-x64.exe`（未购买商业代码签名证书，Windows SmartScreen 提示时请先核对 SHA-256 再继续）。安装向导内部调用 `Install.ps1` 部署 `C:\Program Files\ProxyProtect-Claude` 与 `ProxyProtectClaude` 服务，不会向 `Program Files` 目录写入额外卸载器文件（保持 `install.json` 清单纯净），支持 Windows「设置 → 应用」标准卸载，且覆盖升级时仅当当前 `Claude.exe` SHA-256 与旧版一致时才自动保留 `Verified` 状态。
+   - **安装程序（推荐）**：运行 `ProxyProtect-Claude-Setup-1.1.0-win-x64.exe`（未购买商业代码签名证书，Windows SmartScreen 提示时请先核对 SHA-256 再继续）。安装向导内部调用 `Install.ps1` 部署 `C:\Program Files\ProxyProtect-Claude` 与 `ProxyProtectClaude` 服务，不会向 `Program Files` 目录写入额外卸载器文件（保持 `install.json` 清单纯净），支持 Windows「设置 → 应用」标准卸载，且覆盖升级时仅当当前 `Claude.exe` SHA-256 与旧版一致时才自动保留 `Verified` 状态。
    - **便携 ZIP 包（手动脚本安装）**：完整解压到受信任的本地固定磁盘目录（切勿移动单个可执行文件），使用同一 Windows 账户运行桌面端与管理员脚本。从网络下载的 ZIP 在 Windows 上可能带有 Mark-of-the-Web 标记，且默认 PowerShell ExecutionPolicy 可能阻止未签名脚本。核对 SHA-256 后，可先执行 `Unblock-File`，或在管理员 64 位 Windows PowerShell 5.1 中按单次进程绕过执行策略运行（`Set-Verification.ps1` 与 `Uninstall.ps1` 同理）：
 
 ~~~powershell
 # 核对 SHA-256（将文件名替换为实际下载的 .exe 或 .zip）
-Get-FileHash -LiteralPath .\ProxyProtect-Claude-Setup-1.0.6-win-x64.exe -Algorithm SHA256
-Get-FileHash -LiteralPath .\ProxyProtect-Claude-1.0.6-win-x64.zip -Algorithm SHA256
+Get-FileHash -LiteralPath .\ProxyProtect-Claude-Setup-1.1.0-win-x64.exe -Algorithm SHA256
+Get-FileHash -LiteralPath .\ProxyProtect-Claude-1.1.0-win-x64.zip -Algorithm SHA256
 
 # 若使用便携 ZIP 手动安装：进入解压目录，方式 A（解除脚本锁定）
 Unblock-File -LiteralPath .\Install.ps1, .\Set-Verification.ps1, .\Uninstall.ps1, .\ProxyProtect-Claude.Common.ps1

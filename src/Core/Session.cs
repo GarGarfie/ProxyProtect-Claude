@@ -99,7 +99,7 @@ internal sealed class Session : IDisposable
     private string upstreamMode = "direct", upstreamProtocol = "tcp", adapterName = "";
     private ulong interfaceLuid;
     private IPAddress[] workerLocalIps = [];
-    private string connection = "未观测";
+    private string connection = "";
     private (string Ip,string Country) lastExit = ("","");
     private bool lastBootGuard, bootGuardActive, eventsSubscribed;
     private long totalDrops, lastFetchedDrops = -1;
@@ -160,7 +160,7 @@ internal sealed class Session : IDisposable
 
     internal void NotifyNetworkChanged(string reason)
     {
-        Volatile.Write(ref networkChangedReason, string.IsNullOrWhiteSpace(reason) ? "网络或电源状态变化" : reason);
+        Volatile.Write(ref networkChangedReason, string.IsNullOrWhiteSpace(reason) ? L10n.T("网络或电源状态变化", "Network or power state changed", "Изменилось состояние сети или питания") : reason);
         Interlocked.Exchange(ref networkChangedPending, 1);
         Volatile.Write(ref nextProbe, 0);
     }
@@ -210,7 +210,7 @@ internal sealed class Session : IDisposable
         if (tunnel != null && tunnel.Pid != 0) previousPid = tunnel.Pid;
         tunnel?.Dispose();
         tunnel = null;
-        connection = "未观测";
+        connection = "";
         lastExit = ("","");
         upstream = null;
         upstreamPort = 0;
@@ -279,13 +279,16 @@ internal sealed class Session : IDisposable
         string asnOrg = Live ? org : "";
         string mitmWarning = Live ? (tunnel?.MitmWarning ?? "") : "";
         string http403Alert = Live && tunnel?.LastClaudeStatusCode == 403
-            ? "警告：claude.ai 返回 HTTP 403，当前出口 IP 可能已被 Anthropic/Cloudflare 限制访问，建议尽快更换节点。"
+            ? L10n.T(
+                "警告：claude.ai 返回 HTTP 403，当前出口 IP 可能已被 Anthropic/Cloudflare 限制访问，建议尽快更换节点。",
+                "Warning: claude.ai returned HTTP 403. Current exit IP may be blocked by Anthropic/Cloudflare — switch nodes promptly.",
+                "Предупреждение: claude.ai вернул HTTP 403. Текущий IP выхода может быть заблокирован Anthropic/Cloudflare — смените узел.")
             : "";
         return new(state, reason, candidate?.Mode ?? "", candidate?.Node ?? "", display.Item1, display.Item2,
             DateTime.Now, state != GuardState.Unknown, Live, baseline?.Approved == true && state != GuardState.Unknown,
             environment.ClaudeRunning())
         {
-            Connection = connection,
+            Connection = string.IsNullOrEmpty(connection) ? L10n.T("未观测", "Not observed", "Не наблюдалось") : connection,
             Alert = http403Alert,
             Location = Live ? loc : "",
             TunnelPort = Live ? port : 0,
@@ -373,13 +376,16 @@ internal sealed class Session : IDisposable
             lastExit = location.Result;
         if (!settings.AutoBlockUnsafeExit) return;
         if (tunnel?.LastClaudeStatusCode == 403)
-            throw new PolicyViolationError("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。");
+            throw new PolicyViolationError(L10n.T(
+                "出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。",
+                "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.",
+                "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
         if (lastExit.Ip.Length == 0) return;
         var verdict = ExitPolicy.Evaluate(lastExit.Ip, lastExit.Country,
             tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "",
             settings.AllowedCountries, settings.LockedExitIp, []);
         if (verdict.Violation)
-            throw new PolicyViolationError("出口风控已自动熔断：" + verdict.Reason);
+            throw new PolicyViolationError(L10n.T("出口风控已自动熔断：", "Exit risk breaker triggered: ", "Сработала автоблокировка выхода: ") + verdict.Reason);
     }
 
     private void VerifyConnections(bool closing, Settings settings)
@@ -394,9 +400,11 @@ internal sealed class Session : IDisposable
             port, closing ? null : upstream, closing ? 0 : upstreamPort, allowedCode, blockedCode,
             closing ? "direct" : upstreamMode, closing ? null : workerLocalIps);
         connection = observed.Summary;
-        if (!observed.Available) throw new AdapterError("当前无法核实进程连接，暂停放行。");
+        if (!observed.Available) throw new AdapterError(L10n.T("当前无法核实进程连接，暂停放行。", "Unable to verify process connections; traffic paused.", "Не удалось проверить соединения процессов; доступ приостановлен."));
         if (observed.Unsafe)
-            throw new AdapterError(observed.Summary + (closing ? "等待清理后复查。" : "已请求阻断。"));
+            throw new AdapterError(observed.Summary + (closing
+                ? L10n.T("等待清理后复查。", " Waiting for cleanup before recheck.", " Ожидание очистки перед повторной проверкой.")
+                : L10n.T("已请求阻断。", " Block requested.", " Запрошена блокировка.")));
         if (closing) previousPid = 0;
     }
 
@@ -405,7 +413,10 @@ internal sealed class Session : IDisposable
         if (manual) ClearPolicyLatch();
         var confirmed = await Deny();
         return Status(Selection.Inactive(confirmed, manual, false),
-            confirmed ? reason : "无法确认阻断。请检查保护服务、安装位置和 Claude 版本。");
+            confirmed ? reason : L10n.T(
+                "无法确认阻断。请检查保护服务、安装位置和 Claude 版本。",
+                "Unable to confirm block state. Check the guard service, install path, and Claude version.",
+                "Не удалось подтвердить блокировку. Проверьте службу защиты, путь установки и версию Claude."));
     }
 
     internal async Task<ExitReleaseResult> ReleaseAsync(CancellationToken token)
@@ -416,7 +427,7 @@ internal sealed class Session : IDisposable
         {
             guard.Dispose();
             baseline = null;
-            return new(true, true, "未检测到运行中的保护服务。");
+            return new(true, true, L10n.T("未检测到运行中的保护服务。", "No running guard service detected.", "Запущенная служба защиты не обнаружена."));
         }
         try
         {
@@ -424,14 +435,14 @@ internal sealed class Session : IDisposable
             guard.Dispose();
             baseline = null;
             return reply.Ok
-                ? new(true, false, "已自动解除本机持久阻断规则。")
-                : new(false, false, "未能自动解除系统阻断规则。");
+                ? new(true, false, L10n.T("已自动解除本机持久阻断规则。", "Persistent local block rules released automatically.", "Постоянные локальные правила блокировки сняты."))
+                : new(false, false, L10n.T("未能自动解除系统阻断规则。", "Failed to automatically release system block rules.", "Не удалось автоматически снять системные правила блокировки."));
         }
         catch
         {
             guard.Dispose();
             baseline = null;
-            return new(false, false, "未能自动解除系统阻断规则。");
+            return new(false, false, L10n.T("未能自动解除系统阻断规则。", "Failed to automatically release system block rules.", "Не удалось автоматически снять системные правила блокировки."));
         }
     }
 
@@ -451,26 +462,41 @@ internal sealed class Session : IDisposable
             if (lastStepUtc is { } prevUtc &&
                 NetworkEvents.DetectWallClockJump(prevUtc, nowUtc, lastStepUnbiasedMs, nowUnbiasedMs))
             {
-                NotifyNetworkChanged("系统休眠或唤醒后时间跳变");
+                NotifyNetworkChanged(L10n.T("系统休眠或唤醒后时间跳变", "System clock jumped after sleep/wake", "Скачок системного времени после сна/пробуждения"));
             }
             lastStepUtc = nowUtc;
             lastStepUnbiasedMs = nowUnbiasedMs;
             bool netChanged = Interlocked.Exchange(ref networkChangedPending, 0) == 1;
             if (!enabled && settings.FixedPort is >= 30000 and <= 46000 && port != settings.FixedPort)
                 port = settings.FixedPort;
-            if (manual) return await Halt("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", true);
+            if (manual) return await Halt(L10n.T(
+                "已手动阻断 Claude 联网。点击「恢复联网」后重新检测。",
+                "Claude network access is manually blocked. Click 'Resume' to re-check.",
+                "Доступ Claude к сети заблокирован вручную. Нажмите «Возобновить» для проверки."), true);
             if (!enabled && !guard.Connected) await Deny(extraPaths, settings.BootGuard);
             if (guard.Connected && !IdentityOk)
             {
                 ClearPolicyLatch();
                 await Deny(extraPaths, settings.BootGuard);
-                return Unknown("Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。");
+                return Unknown(L10n.T(
+                    "Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。",
+                    "Claude version or install path changed. Quit Claude and re-verify the installation.",
+                    "Версия или путь установки Claude изменились. Закройте Claude и повторите проверку."));
             }
             if (!configured && !selfTest)
-                return guard.Connected ? await Halt("请在代理管理中选择本机运行配置并保存。")
-                    : Unknown("尚未连接保护服务。请先配置代理，安装前可点击「立即自检」。");
+                return guard.Connected ? await Halt(L10n.T(
+                    "请在代理管理中选择本机运行配置并保存。",
+                    "Select your local proxy configuration in Proxy Management and save.",
+                    "Выберите локальный прокси в разделе «Прокси» и сохраните настройки."))
+                    : Unknown(L10n.T(
+                        "尚未连接保护服务。请先配置代理，安装前可点击「立即自检」。",
+                        "Guard service not connected. Configure your proxy first or run Quick Check.",
+                        "Служба защиты не подключена. Настройте прокси или нажмите «Проверка»."));
             if (settings.FixedPort != 0 && settings.FixedPort is < 30000 or > 46000)
-                throw new AdapterError("固定专用代理端口必须在 30000 到 46000 之间。");
+                throw new AdapterError(L10n.T(
+                    "固定专用代理端口必须在 30000 到 46000 之间。",
+                    "Fixed dedicated proxy port must be between 30000 and 46000.",
+                    "Фиксированный порт выделенного прокси должен быть в диапазоне 30000–46000."));
             var snap = await environment.Read(settings, token);
             currentSnap = snap;
             var bind = environment.Verify(settings, snap);
@@ -478,13 +504,19 @@ internal sealed class Session : IDisposable
             if (!guard.Connected || !IdentityOk)
             {
                 if (enabled || guard.Connected) await Deny(extraPaths, settings.BootGuard);
-                return Status(GuardState.Unknown, "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。", snap);
+                return Status(GuardState.Unknown, L10n.T(
+                    "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。",
+                    "Local proxy detected. Check Claude installation and launch from the Start Menu.",
+                    "Локальный прокси распознан. Проверьте установку Claude и запускайте из меню «Пуск»."), snap);
             }
             if (baseline!.Code == "Unverified")
             {
                 await Deny(extraPaths, settings.BootGuard);
                 return Status(guard.Connected && IdentityOk ? GuardState.Blocked : GuardState.Unknown,
-                    "当前 Claude 版本尚未通过抓包验证。请参考安装包中的验证指南。", snap);
+                    L10n.T(
+                        "当前 Claude 版本尚未通过抓包验证。请参考安装包中的验证指南。",
+                        "Current Claude version has not passed packet verification yet. See the verification guide.",
+                        "Текущая версия Claude ещё не прошла проверку трафика. См. руководство по проверке."), snap);
             }
             var rev = snap.Revision + "|" + bind;
             var policyKey = PolicyKey(settings);
@@ -504,9 +536,9 @@ internal sealed class Session : IDisposable
             }
             if (!selection.Observe(rev))
             {
-                if (!await Deny(extraPaths, settings.BootGuard)) return Unknown("无法确认旧连接已阻断。");
+                if (!await Deny(extraPaths, settings.BootGuard)) return Unknown(L10n.T("无法确认旧连接已阻断。", "Unable to confirm previous connections were blocked.", "Не удалось подтвердить блокировку старых соединений."));
                 selection.Observe(rev);
-                return Status(GuardState.Switching, "正在确认代理状态和节点选择。", snap);
+                return Status(GuardState.Switching, L10n.T("正在确认代理状态和节点选择。", "Confirming proxy state and active node.", "Проверка состояния прокси и выбранного узла."), snap);
             }
 
             RefreshCodeCache(settings, extraPaths);
@@ -514,12 +546,12 @@ internal sealed class Session : IDisposable
             if (!enabled)
             {
                 if (!selfTest && !netChanged && Environment.TickCount64 < nextAttempt)
-                    return Status(GuardState.Blocked, "上次连接失败，稍后自动重试。", snap);
+                    return Status(GuardState.Blocked, L10n.T("上次连接失败，稍后自动重试。", "Previous connection failed; retrying automatically shortly.", "Предыдущая попытка не удалась; повтор автоматически."), snap);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(8000);
                 var ct = timeout.Token;
                 VerifyConnections(true, settings);
-                update(Status(GuardState.Switching, "正在验证专用通道。", snap));
+                update(Status(GuardState.Switching, L10n.T("正在验证专用通道。", "Verifying dedicated tunnel.", "Проверка выделенного туннеля."), snap));
                 upstreamMode = snap.UpstreamMode;
                 upstreamProtocol = snap.UpstreamProtocol;
                 interfaceLuid = 0;
@@ -530,7 +562,7 @@ internal sealed class Session : IDisposable
                 {
                     case "direct":
                         upstream = await Tunnel.ResolveUpstream(snap, ct)
-                            ?? throw new AdapterError("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。");
+                            ?? throw new AdapterError(L10n.T("节点地址未解析为公共地址，请检查 DNS 或 TUN 设置。", "Node host did not resolve to a public IP; check DNS or TUN settings.", "Адрес узла не разрешился в публичный IP; проверьте DNS или TUN."));
                         environment.Route(upstream, bind);
                         upstreamPort = snap.Outbound["server_port"]!.GetValue<int>();
                         prepareHost = upstream.ToString();
@@ -539,7 +571,7 @@ internal sealed class Session : IDisposable
                         upstream = IPAddress.Loopback;
                         upstreamPort = snap.Port;
                         if (upstreamPort is < 1 or > 65535)
-                            throw new AdapterError("本机上游代理端口无效。");
+                            throw new AdapterError(L10n.T("本机上游代理端口无效。", "Local upstream proxy port is invalid.", "Неверный порт локального прокси."));
                         prepareHost = "127.0.0.1";
                         break;
                     case "interface":
@@ -552,18 +584,21 @@ internal sealed class Session : IDisposable
                             .OfType<IPAddress>()
                             .ToArray();
                         if (interfaceLuid == 0 || workerLocalIps.Length == 0)
-                            throw new AdapterError("所选 VPN 虚拟网卡缺少有效的接口标识或 IP 地址。");
+                            throw new AdapterError(L10n.T("所选 VPN 虚拟网卡缺少有效的接口标识或 IP 地址。", "Selected VPN virtual adapter lacks a valid interface ID or IP address.", "У выбранного VPN-адаптера отсутствует корректный идентификатор или IP-адрес."));
                         break;
                     default:
-                        throw new AdapterError("不支持的上游代理模式。");
+                        throw new AdapterError(L10n.T("不支持的上游代理模式。", "Unsupported upstream proxy mode.", "Неподдерживаемый режим прокси."));
                 }
                 if (settings.FixedPort is >= 30000 and <= 46000)
                 {
                     if (upstreamMode == "loopback" && settings.FixedPort == upstreamPort)
-                        throw new AdapterError("固定专用代理端口不能与上级本地代理端口相同。");
+                        throw new AdapterError(L10n.T("固定专用代理端口不能与上级本地代理端口相同。", "Fixed dedicated proxy port cannot match the upstream local proxy port.", "Фиксированный порт не может совпадать с портом локального прокси."));
                     port = settings.FixedPort;
                     if (!CanBind(port))
-                        throw new AdapterError($"固定专用代理端口 {port} 已被占用或被系统保留，请更换端口。");
+                        throw new AdapterError(L10n.T(
+                            $"固定专用代理端口 {port} 已被占用或被系统保留，请更换端口。",
+                            $"Fixed dedicated proxy port {port} is in use or reserved by Windows. Choose another port.",
+                            $"Фиксированный порт {port} занят или зарезервирован системой. Выберите другой порт."));
                 }
                 else
                 {
@@ -571,7 +606,7 @@ internal sealed class Session : IDisposable
                     {
                         port = PickPort(upstreamPort);
                         if (port == upstreamPort)
-                            throw new AdapterError("无法分配与上级代理不同的专用端口，请手动指定固定端口。");
+                            throw new AdapterError(L10n.T("无法分配与上级代理不同的专用端口，请手动指定固定端口。", "Cannot allocate a dedicated port distinct from the upstream proxy; set a fixed port manually.", "Не удалось подобрать свободный порт, отличный от локального прокси; задайте порт вручную."));
                     }
                     else if (!environment.ClaudeRunning() && !environment.ClaudeCodeRunning(extraPaths) &&
                         (repickPort || !CanBind(port)))
@@ -589,9 +624,9 @@ internal sealed class Session : IDisposable
                 tunnel = environment.CreateTunnel(port);
                 await tunnel.Start(Tunnel.Configuration(snap, upstream, port, bind), ct);
                 repickPort = false;
-                if (!await tunnel.Probe(ct)) throw new AdapterError("专用通道未通过 HTTPS 连通性检测。");
+                if (!await tunnel.Probe(ct)) throw new AdapterError(L10n.T("专用通道未通过 HTTPS 连通性检测。", "Dedicated tunnel failed HTTPS connectivity check.", "Выделенный туннель не прошёл проверку HTTPS."));
                 if (settings.AutoBlockUnsafeExit && tunnel.LastClaudeStatusCode == 403)
-                    throw new PolicyViolationError("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。");
+                    throw new PolicyViolationError(L10n.T("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。", "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.", "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
                 if (settings.AutoBlockUnsafeExit)
                 {
                     (string Ip, string Country) exit;
@@ -603,15 +638,15 @@ internal sealed class Session : IDisposable
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch { exit = ("", ""); }
                     if (tunnel.LastClaudeStatusCode == 403)
-                        throw new PolicyViolationError("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。");
+                        throw new PolicyViolationError(L10n.T("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。", "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.", "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
                     if (exit.Ip.Length == 0 || exit.Country.Length != 2)
-                        throw new PolicyViolationError("出口风控已自动熔断：无法核对当前出口地区或 IP。");
+                        throw new PolicyViolationError(L10n.T("出口风控已自动熔断：无法核对当前出口地区或 IP。", "Exit risk breaker triggered: unable to verify current exit country or IP.", "Сработала автоблокировка выхода: не удалось определить регион или IP выхода."));
                     lastExit = exit;
                     CheckExitPolicy(settings);
                 }
                 var latest = await environment.Read(settings, ct);
                 if (latest.Revision != snap.Revision || environment.Verify(settings, latest) != bind || !IdentityOk)
-                    throw new AdapterError("检测期间节点或应用发生变化，正在重新确认。");
+                    throw new AdapterError(L10n.T("检测期间节点或应用发生变化，正在重新确认。", "Node or application state changed during verification; rechecking.", "Узел или состояние приложения изменились во время проверки; перепроверка."));
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyConnections(false, settings);
                 SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
@@ -627,11 +662,14 @@ internal sealed class Session : IDisposable
                 if (netChanged && (settings.AutoBlockUnsafeExit || upstreamMode is "loopback" or "interface"))
                 {
                     ClearPolicyLatch();
-                    string changeReason = Volatile.Read(ref networkChangedReason) ?? "网络或电源状态变化";
+                    string changeReason = Volatile.Read(ref networkChangedReason) ?? L10n.T("网络或电源状态变化", "Network or power state changed", "Изменилось состояние сети или питания");
                     if (!await Deny(extraPaths, settings.BootGuard))
-                        return Unknown("网络变化后无法确认旧连接已阻断。");
+                        return Unknown(L10n.T("网络变化后无法确认旧连接已阻断。", "Unable to confirm previous connections were blocked after network change.", "Не удалось подтвердить блокировку старых соединений после смены сети."));
                     selection.Observe(rev);
-                    return Status(GuardState.Switching, $"{changeReason}，正在重新核验专用通道与出口。", snap);
+                    return Status(GuardState.Switching, L10n.T(
+                        $"{changeReason}，正在重新核验专用通道与出口。",
+                        $"{changeReason}; re-verifying dedicated tunnel and exit.",
+                        $"{changeReason}; повторная проверка туннеля и выхода."), snap);
                 }
                 bool upstreamValid = upstreamMode switch
                 {
@@ -640,7 +678,7 @@ internal sealed class Session : IDisposable
                     "interface" => interfaceLuid != 0 && workerLocalIps.Length > 0,
                     _ => false
                 };
-                if (!Live || !upstreamValid) throw new AdapterError("专用代理已退出或端口归属异常。");
+                if (!Live || !upstreamValid) throw new AdapterError(L10n.T("专用代理已退出或端口归属异常。", "Dedicated proxy exited or port ownership changed.", "Выделенный прокси завершился или сменился владелец порта."));
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyConnections(false, settings);
                 CheckExitPolicy(settings);
@@ -663,7 +701,7 @@ internal sealed class Session : IDisposable
                         }
                         else if (++consecutiveProbeFailures >= 2)
                         {
-                            throw new AdapterError("专用通道连通性检测失败。");
+                            throw new AdapterError(L10n.T("专用通道连通性检测失败。", "Dedicated tunnel connectivity check failed.", "Сбой проверки подключения выделенного туннеля."));
                         }
                         else
                         {
@@ -687,8 +725,8 @@ internal sealed class Session : IDisposable
             }
 
             return baseline.Approved
-                ? Status(GuardState.Protected, "当前节点、专用通道与系统规则已通过检查。", snap)
-                : Status(GuardState.Audit, "隔离测试中，实际流量路径尚未通过抓包验证。", snap);
+                ? Status(GuardState.Protected, L10n.T("当前节点、专用通道与系统规则已通过检查。", "Active node, dedicated tunnel, and WFP rules verified.", "Узел, выделенный туннель и правила WFP проверены."), snap)
+                : Status(GuardState.Audit, L10n.T("隔离测试中，实际流量路径尚未通过抓包验证。", "Isolation test mode; live packet verification pending.", "Режим теста изоляции; проверка трафика ещё не завершена."), snap);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -703,33 +741,33 @@ internal sealed class Session : IDisposable
             policyLatchedReason = ex.Message;
             var confirmed = await Deny(extraPaths, settings.BootGuard);
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, ex.Message +
-                (!confirmed ? " 未确认系统阻断。" : ""), currentSnap);
+                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap);
         }
         catch (Exception ex)
         {
             if (tunnel is not null) nextAttempt = Environment.TickCount64 + 5000;
-            var message = ex is AdapterError ? ex.Message : "连接检测失败，请检查代理、网络与保护服务。";
+            var message = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
             var confirmed = await Deny(extraPaths, settings.BootGuard);
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, message +
-                (!confirmed ? " 未确认系统阻断。" : ""));
+                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""));
         }
     }
 
     public string Launch()
     {
-        if (!Live || !IdentityOk) return "当前通道或应用版本未通过验证。";
-        if (environment.ClaudeRunning()) return "Claude 已运行。请先完全退出，再从受保护入口启动。";
+        if (!Live || !IdentityOk) return L10n.T("当前通道或应用版本未通过验证。", "Current tunnel or Claude installation is not verified.", "Текущий туннель или установка Claude не прошли проверку.");
+        if (environment.ClaudeRunning()) return L10n.T("Claude 已运行。请先完全退出，再从受保护入口启动。", "Claude is already running. Quit it completely and launch from here.", "Claude уже запущен. Полностью закройте его и запустите отсюда.");
         ClaudePackage.Launch(port, baseline?.ClaudePath);
-        return "已向 Windows 发送启动请求。";
+        return L10n.T("已向 Windows 发送启动请求。", "Launch request sent to Windows.", "Запрос на запуск отправлен в Windows.");
     }
 
     public string LaunchCodeTerminal(Settings settings)
     {
-        if (!Live || !IdentityOk) return "当前通道或应用版本未通过验证。";
-        if (!settings.ProtectClaudeCode) return "尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。";
+        if (!Live || !IdentityOk) return L10n.T("当前通道或应用版本未通过验证。", "Current tunnel or Claude installation is not verified.", "Текущий туннель или установка Claude не прошли проверку.");
+        if (!settings.ProtectClaudeCode) return L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках.");
         var extra = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
         var primary = ClaudeCode.SelectPrimary(environment.DiscoverClaudeCode(extra));
-        if (primary is null) return "未找到通过 Anthropic 官方签名的 claude.exe。请检查安装或自定义路径。";
+        if (primary is null) return L10n.T("未找到通过 Anthropic 官方签名的 claude.exe。请检查安装或自定义路径。", "No officially Anthropic-signed claude.exe found. Check your installation or custom paths.", "Не найден claude.exe с официальной подписью Anthropic. Проверьте установку или пользовательские пути.");
         string proxy = $"http://127.0.0.1:{port}";
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
         {
@@ -751,7 +789,7 @@ internal sealed class Session : IDisposable
         info.Environment.Remove("all_proxy");
         info.Environment["PPC_CLAUDE_EXE"] = primary.Path;
         using var process = Process.Start(info) ?? throw new InvalidOperationException();
-        return "已在新终端窗口中通过专用通道启动 Claude Code。";
+        return L10n.T("已在新终端窗口中通过专用通道启动 Claude Code。", "Launched Claude Code through the dedicated tunnel in a new terminal.", "Claude Code запущен через выделенный туннель в новом окне терминала.");
     }
 
     public void Dispose()

@@ -62,38 +62,54 @@ internal sealed class TrafficAudit
 
     internal IReadOnlyList<Finding> Results(bool? nodeRequiresDns, TrafficSample sample, string upstreamMode = "direct")
     {
-        const string window = "近 60 秒，最多 192 条/日志";
+        string window = L10n.T("近 60 秒，最多 192 条/日志", "last 60s, up to 192 events/log", "последние 60 с, до 192 событий");
         string tcpEvidence = tcpDenied + tcpAllowed > 0
-            ? $" 外部 TCP 审计记录中，拦截 {tcpDenied}，许可 {tcpAllowed}。许可不代表已建立。"
-            : securityRead ? " 未查到外部 TCP 审计记录。" : " 安全日志不可用或不完整。";
+            ? L10n.T(
+                $" 外部 TCP 审计记录中，拦截 {tcpDenied}，许可 {tcpAllowed}。许可不代表已建立。",
+                $" External TCP audit events: {tcpDenied} blocked, {tcpAllowed} permitted (permit does not imply established).",
+                $" События аудита внешнего TCP: заблокировано {tcpDenied}, разрешено {tcpAllowed} (разрешение не означает соединение).")
+            : securityRead
+                ? L10n.T(" 未查到外部 TCP 审计记录。", " No external TCP audit events found.", " Событий аудита внешнего TCP не найдено.")
+                : L10n.T(" 安全日志不可用或不完整。", " Security event log unavailable or incomplete.", " Журнал безопасности недоступен или неполон.");
         string bootstrap = upstreamMode switch
         {
-            "loopback" => "使用上级本地代理，专用通道无需系统 DNS 解析。",
-            "interface" => "VPN 虚拟网卡模式由专用通道经 DoH 解析，无需系统 DNS。",
+            "loopback" => L10n.T("使用上级本地代理，专用通道无需系统 DNS 解析。", "Using upstream local proxy; dedicated worker requires no system DNS. ", "Используется локальный прокси; системный DNS воркеру не требуется. "),
+            "interface" => L10n.T("VPN 虚拟网卡模式由专用通道经 DoH 解析，无需系统 DNS。", "VPN interface mode resolves via DoH inside the worker; no system DNS required. ", "В режиме VPN-адаптера резолвинг идёт по DoH; системный DNS не требуется. "),
             _ => nodeRequiresDns switch
             {
-                true => "节点使用域名，建连前需系统解析。",
-                false => "节点使用 IP，无需解析节点域名。",
-                _ => "节点解析方式未知。"
+                true => L10n.T("节点使用域名，建连前需系统解析。", "Node uses a domain name; system DNS needed before connecting. ", "Узел задан доменом; перед подключением нужен системный DNS. "),
+                false => L10n.T("节点使用 IP，无需解析节点域名。", "Node uses a numeric IP; no node DNS lookup needed. ", "Узел задан IP-адресом; DNS-запрос для узла не требуется. "),
+                _ => L10n.T("节点解析方式未知。", "Node DNS requirement unknown. ", "Способ разрешения адреса узла неизвестен. ")
             }
         };
-        string dns = dnsSent > 0 ? $"系统为受保护进程发出 {dnsSent} 次聊天域名解析。"
-            : dnsUnknown > 0 ? $"发现 {dnsUnknown} 次聊天域名解析发出记录，发起进程未知。"
-            : dnsLocal > 0 ? "有聊天域名解析记录，发起进程与是否发往网络未知。"
-            : dnsRead ? "未查到聊天域名记录，实际解析路径未知。" : "DNS 日志未启用、不可读或样本不足。";
-        string udp = (udpDenied + udpAllowed > 0 ? $"UDP 拦截 {udpDenied}，许可 {udpAllowed}。"
-            : securityRead ? "未查到 UDP 审计记录。" : "UDP 拦截与许可记录不足。") +
-            (udpSent > 0 ? $"内核记录外发 {udpSent} 次，其中 UDP/443 为 {udp443} 次，协议待核实。"
-             : kernelRead ? "未观测到内核外发记录，实际发送未知。" : "内核发送记录不足，实际发送未知。");
+        string dns = dnsSent > 0
+            ? L10n.T($"系统为受保护进程发出 {dnsSent} 次聊天域名解析。", $"System issued {dnsSent} Claude domain DNS query(ies) for protected processes.", $"Система отправила {dnsSent} DNS-запрос(ов) доменов Claude для защищаемых процессов.")
+            : dnsUnknown > 0
+                ? L10n.T($"发现 {dnsUnknown} 次聊天域名解析发出记录，发起进程未知。", $"Observed {dnsUnknown} Claude domain DNS query(ies) with unknown caller PID.", $"Зафиксировано {dnsUnknown} DNS-запрос(ов) доменов Claude с неизвестным процессом.")
+                : dnsLocal > 0
+                    ? L10n.T("有聊天域名解析记录，发起进程与是否发往网络未知。", "Local Claude domain DNS cache event seen; caller and wire emission unknown.", "Обнаружены локальные события DNS для доменов Claude; источник и выход в сеть неизвестны.")
+                    : dnsRead
+                        ? L10n.T("未查到聊天域名记录，实际解析路径未知。", "No Claude domain DNS records found; actual path unknown.", "Записей DNS для доменов Claude не найдено.")
+                        : L10n.T("DNS 日志未启用、不可读或样本不足。", "DNS Client Operational log disabled, unreadable, or insufficient samples.", "Журнал DNS Client отключён, недоступен или недостаточно данных.");
+        string udp = (udpDenied + udpAllowed > 0
+            ? L10n.T($"UDP 拦截 {udpDenied}，许可 {udpAllowed}。", $"UDP: {udpDenied} blocked, {udpAllowed} permitted. ", $"UDP: заблокировано {udpDenied}, разрешено {udpAllowed}. ")
+            : securityRead
+                ? L10n.T("未查到 UDP 审计记录。", "No UDP audit events found. ", "Событий аудита UDP не найдено. ")
+                : L10n.T("UDP 拦截与许可记录不足。", "Insufficient UDP security audit records. ", "Недостаточно записей аудита UDP. ")) +
+            (udpSent > 0
+                ? L10n.T($"内核记录外发 {udpSent} 次，其中 UDP/443 为 {udp443} 次，协议待核实。", $"Kernel recorded {udpSent} outbound UDP packet(s) ({udp443} on UDP/443); protocol unverified.", $"Ядро зафиксировало {udpSent} исходящих UDP-пакетов ({udp443} на порт 443).")
+                : kernelRead
+                    ? L10n.T("未观测到内核外发记录，实际发送未知。", "No kernel outbound UDP events observed.", "Исходящих UDP-событий ядра не наблюдалось.")
+                    : L10n.T("内核发送记录不足，实际发送未知。", "Kernel network trace unavailable; actual UDP emission unknown.", "Журнал Kernel-Network недоступен; отправка UDP неизвестна."));
         return [
             new("02", sample.Unsafe ? "异常" : tcpAllowed > 0 || tcpDenied > 0 ? "提醒" :
                 sample.Available && sample.Observed ? "通过" : "未知",
-                sample.Summary + tcpEvidence, "可识别进程的 TCP 快照及安全日志，" + window),
-            new("05", dnsSent > 0 ? "提醒" : "未知", bootstrap + dns, "DNS Client 3010/3008，" + window),
+                sample.Summary + tcpEvidence, L10n.T($"可识别进程的 TCP 快照及安全日志，{window}", $"Process TCP snapshot & Security log ({window})", $"Снимок TCP процессов и журнал безопасности ({window})")),
+            new("05", dnsSent > 0 ? "提醒" : "未知", bootstrap + dns, L10n.T($"DNS Client 3010/3008，{window}", $"DNS Client 3010/3008 ({window})", $"DNS Client 3010/3008 ({window})")),
             new("06", sample.IPv6Unsafe ? "异常" : sample.IPv6Observed ? "通过" : "未知",
-                sample.IPv6, "Windows IPv6 TCP 快照，按进程和端点核对"),
+                sample.IPv6, L10n.T("Windows IPv6 TCP 快照，按进程和端点核对", "Windows IPv6 TCP snapshot by process and endpoint", "Снимок TCP IPv6 Windows по процессам и адресам")),
             new("07", udpSent > 0 ? "异常" : udpDenied + udpAllowed > 0 ? "提醒" : "未知",
-                udp, "安全日志与 Kernel-Network 42/58，" + window)
+                udp, L10n.T($"安全日志与 Kernel-Network 42/58，{window}", $"Security log & Kernel-Network 42/58 ({window})", $"Журнал безопасности и Kernel-Network 42/58 ({window})"))
         ];
     }
 

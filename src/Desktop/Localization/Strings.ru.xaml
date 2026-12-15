@@ -1,0 +1,212 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <!-- Common toggles & actions -->
+    <sys:String x:Key="S_GuideExpand">Причина и решение ▾</sys:String>
+    <sys:String x:Key="S_GuideCollapse">Скрыть ▴</sys:String>
+    <sys:String x:Key="S_HeroGuideExpand">Причина и рекомендации ▾</sys:String>
+    <sys:String x:Key="S_HeroGuideCollapse">Скрыть советы ▴</sys:String>
+    <sys:String x:Key="S_OpenFolder">Папка</sys:String>
+    <sys:String x:Key="S_OpenFolderA11y">Показать файл в Проводнике</sys:String>
+    <sys:String x:Key="S_Copy">Копировать</sys:String>
+    <sys:String x:Key="S_Close">Закрыть</sys:String>
+    <sys:String x:Key="S_SaveAsJson">Сохранить JSON</sys:String>
+
+    <!-- Sidebar -->
+    <sys:String x:Key="S_NavHome">Обзор</sys:String>
+    <sys:String x:Key="S_NavProxy">Прокси</sys:String>
+    <sys:String x:Key="S_NavCheck">Диагностика</sys:String>
+    <sys:String x:Key="S_NavLog">Журнал</sys:String>
+    <sys:String x:Key="S_NavSettings">Настройки</sys:String>
+    <sys:String x:Key="S_ProtectedScope">Контур защиты</sys:String>
+    <sys:String x:Key="S_InvalidCodeTip">Нажмите, чтобы перейти к проблемному claude.exe</sys:String>
+    <sys:String x:Key="S_InvalidCodeA11y">Показать проблемные копии Claude Code</sys:String>
+    <sys:String x:Key="S_NewVersionHint">Доступна новая версия</sys:String>
+    <sys:String x:Key="S_UpdateNowShort">Обновить</sys:String>
+
+    <!-- Top bar -->
+    <sys:String x:Key="S_PreviewReport">Отчёт</sys:String>
+    <sys:String x:Key="S_PreviewReportA11y">Предпросмотр диагностического отчёта</sys:String>
+    <sys:String x:Key="S_QuickCheck">Проверка</sys:String>
+    <sys:String x:Key="S_QuickCheckTip">Перейти в Диагностику и выполнить быструю проверку</sys:String>
+    <sys:String x:Key="S_SafeBrowser">Браузер</sys:String>
+    <sys:String x:Key="S_LaunchCode">Claude Code</sys:String>
+    <sys:String x:Key="S_LaunchClaude">Запустить</sys:String>
+
+    <!-- Dashboard -->
+    <sys:String x:Key="S_OpenProxySettings">Настройки прокси</sys:String>
+    <sys:String x:Key="S_OpenSettings">Открыть настройки</sys:String>
+    <sys:String x:Key="S_ViewGuide">Инструкция проверки</sys:String>
+    <sys:String x:Key="S_GuideShort">Инструкция</sys:String>
+    <sys:String x:Key="S_ServiceTitle">Фоновая служба защиты</sys:String>
+    <sys:String x:Key="S_NotInstalled">Не установлена</sys:String>
+    <sys:String x:Key="S_InstallServiceOneClick">Установить службу</sys:String>
+    <sys:String x:Key="S_ServiceSettings">Настройки службы</sys:String>
+    <sys:String x:Key="S_ServiceSetupDesc">Портативная версия по умолчанию не устанавливает системную службу. Установите её для включения правил Windows WFP и доступа Claude через туннель.</sys:String>
+    <sys:String x:Key="S_CleanOrphans">Очистить процессы</sys:String>
+    <sys:String x:Key="S_ViewDetails">Подробнее</sys:String>
+    <sys:String x:Key="S_ConnectionDetails">Параметры подключения</sys:String>
+    <sys:String x:Key="S_FieldClient">Прокси-клиент</sys:String>
+    <sys:String x:Key="S_FieldNode">Текущий узел</sys:String>
+    <sys:String x:Key="S_FieldMode">Режим</sys:String>
+    <sys:String x:Key="S_FieldCountry">Регион выхода</sys:String>
+    <sys:String x:Key="S_FieldIp">Внешний IP</sys:String>
+    <sys:String x:Key="S_FieldLastCheck">Проверка</sys:String>
+    <sys:String x:Key="S_FieldLocalPort">Выделенный порт</sys:String>
+    <sys:String x:Key="S_CopyProxyEnv">Копировать env</sys:String>
+    <sys:String x:Key="S_ProtectionChecks">Проверки защиты</sys:String>
+    <sys:String x:Key="S_ServiceLink">Служба</sys:String>
+    <sys:String x:Key="S_ServiceRunning">Служба активна</sys:String>
+    <sys:String x:Key="S_PolicySyncedBadge">Политика синхр.</sys:String>
+    <sys:String x:Key="S_ActualConnection">Фактический маршрут</sys:String>
+    <sys:String x:Key="S_NotObserved">Нет данных</sys:String>
+
+    <!-- Dashboard below fold -->
+    <sys:String x:Key="S_CompStatusTitle">Защищённые компоненты</sys:String>
+    <sys:String x:Key="S_RefreshStatus">Обновить</sys:String>
+    <sys:String x:Key="S_ConfigurePath">Пути</sys:String>
+    <sys:String x:Key="S_ProxyEngine">Прокси-движок (sing-box)</sys:String>
+    <sys:String x:Key="S_LiveTcpTitle">Активные TCP-соединения</sys:String>
+    <sys:String x:Key="S_NoConnections">Активных TCP-соединений защищённых процессов не обнаружено.</sys:String>
+    <sys:String x:Key="S_WfpDropTitle">Журнал блокировок ядра (WFP)</sys:String>
+    <sys:String x:Key="S_NoDrops">Попыток прямого обхода, заблокированных ядром, не зафиксировано.</sys:String>
+    <sys:String x:Key="S_EnvRiskTitle">Среда и риски утечек</sys:String>
+    <sys:String x:Key="S_ChildMcpTitle">Дочерние процессы и MCP</sys:String>
+    <sys:String x:Key="S_NoChildLeak">Прямых внешних подключений дочерних процессов Claude не найдено.</sys:String>
+    <sys:String x:Key="S_ChildLeakGuideText">Почему разделено по рискам: сторонние локальные MCP (GitHub, API документации и т.п.) обычно не влияют на риск блокировки Anthropic. Опасность утечки реального IP создают только прямые подключения к диапазонам Anthropic / Cloudflare или браузерная автоматизация без прокси. При необходимости включите адресный прокси для нужного MCP:</sys:String>
+    <sys:String x:Key="S_ConfigureMcpProxy">Настроить адресный прокси MCP →</sys:String>
+    <sys:String x:Key="S_CoworkVmStatus">Cowork VM</sys:String>
+    <sys:String x:Key="S_CoworkGuideText">Справка: служба CoworkVMService в режиме ожидания не создаёт прямого трафика. Если запущена Linux-ВМ Cowork, правила WFP на хосте контролируют процессы хоста (включая cowork-svc.exe), а для трафика внутри ВМ включите глобальный режим TUN в прокси-клиенте.</sys:String>
+    <sys:String x:Key="S_DesktopPolicyStatus">Политика Desktop</sys:String>
+    <sys:String x:Key="S_ExitStabilityStatus">Стабильность IP</sys:String>
+    <sys:String x:Key="S_StabilityGuideText">Рекомендация: частая смена стран и IP за 48ч/30д повышает риск проверок аккаунта. Используйте 1–2 стабильных резидентных/ISP-узла одного региона, не меняйте страну посреди сессии и при желании задайте правила в «Настройки → Контроль выхода».</sys:String>
+    <sys:String x:Key="S_EnvPollutionStatus">Переменные среды</sys:String>
+    <sys:String x:Key="S_PollutionGuideText">Решение: остаточные ANTHROPIC_BASE_URL, внешний HTTP_PROXY или обход защищённых доменов в NO_PROXY могут увести Claude Code мимо выделенного туннеля. Проверьте переменные среды Windows и ~/.claude/settings.json или синхронизируйте настройки через CLI-интеграцию.</sys:String>
+    <sys:String x:Key="S_GoCliIntegration">Перейти к CLI-интеграции →</sys:String>
+    <sys:String x:Key="S_HomeFooter">Защищает Claude Desktop (включая вспомогательные процессы и блокировку cowork-svc.exe на хосте) и проверенные подписью копии Claude Code / CLI; внешние браузеры, Linux-ВМ Cowork и сторонние локальные MCP-утилиты находятся вне изоляции одного процесса.</sys:String>
+
+    <!-- Proxy Page -->
+    <sys:String x:Key="S_ProxySourceTitle">Источник прокси и VPN</sys:String>
+    <sys:String x:Key="S_AutoDetectProxy">Автоопределение прокси</sys:String>
+    <sys:String x:Key="S_ProxySourceNote">Переключайте узлы или подключайте VPN в вашем основном клиенте. Программа читает активную конфигурацию, локальный порт или виртуальный адаптер только на чтение, не меняя правила других приложений.</sys:String>
+    <sys:String x:Key="S_ClientMihomo">Семейство Clash / Mihomo</sys:String>
+    <sys:String x:Key="S_ClientSingBox">Ядро sing-box</sys:String>
+    <sys:String x:Key="S_ClientLocalProxy">Локальный прокси</sys:String>
+    <sys:String x:Key="S_ClientVpn">VPN-адаптер (TUN)</sys:String>
+    <sys:String x:Key="S_ConfigFileLabel">Текущий файл конфигурации</sys:String>
+    <sys:String x:Key="S_BrowseFile">Выбрать файл</sys:String>
+    <sys:String x:Key="S_AutoFind">Найти</sys:String>
+    <sys:String x:Key="S_ControllerAddrLabel">Локальный API управления (необязательно)</sys:String>
+    <sys:String x:Key="S_ControllerAddrHint">Оставьте пустым для чтения из конфигурации. При ручном вводе используйте 127.0.0.1 и порт, например 127.0.0.1:9090.</sys:String>
+    <sys:String x:Key="S_GroupNameLabel">Группа правил в режиме Rule</sys:String>
+    <sys:String x:Key="S_GroupNameHint">Укажите точное название группы из конфигурации (включая символы). В режиме Global используется группа GLOBAL.</sys:String>
+    <sys:String x:Key="S_UpstreamSourceLabel">Источник вышестоящего прокси</sys:String>
+    <sys:String x:Key="S_LocalProxyAuto">Автоматически следовать системному прокси Windows (рекомендуется)</sys:String>
+    <sys:String x:Key="S_LocalProxyManual">Указать локальный порт вручную</sys:String>
+    <sys:String x:Key="S_LocalProxyAddrLabel">Адрес локального прокси (только 127.0.0.1 / localhost)</sys:String>
+    <sys:String x:Key="S_AutoDetect">Определить</sys:String>
+    <sys:String x:Key="S_LocalProxyAddrHint">Например 127.0.0.1:7890 или 127.0.0.1:10808. Системный прокси не требуется, учётные данные не сохраняются.</sys:String>
+    <sys:String x:Key="S_VpnAdapterLabel">Имя VPN-адаптера (оставьте пустым для автоопределения маршрута по умолчанию)</sys:String>
+    <sys:String x:Key="S_RefreshAdapters">Обновить список</sys:String>
+    <sys:String x:Key="S_LinkModeTitle">Режим следования</sys:String>
+    <sys:String x:Key="S_ModeSystemProxy">Системный прокси</sys:String>
+    <sys:String x:Key="S_ModeTun">Виртуальный адаптер TUN</sys:String>
+    <sys:String x:Key="S_LinkModeNote">По умолчанию требуется включённый системный прокси. Режим TUN проверяет виртуальный адаптер и маршрут без отката на системный прокси.</sys:String>
+    <sys:String x:Key="S_SaveAndCheck">Сохранить и проверить</sys:String>
+
+    <!-- Diagnostics Page -->
+    <sys:String x:Key="S_SelectCheckScope">Область диагностики</sys:String>
+    <sys:String x:Key="S_CliSelfTest">Команды CLI</sys:String>
+    <sys:String x:Key="S_CheckScopeNote">Быстрая проверка проверяет локальные правила и изоляцию. Проверка туннеля и глубокая сетевая проверка требуют подтверждения и идут строго через выделенный туннель.</sys:String>
+    <sys:String x:Key="S_CheckLocal">Быстрая проверка</sys:String>
+    <sys:String x:Key="S_CheckTunnel">Проверка туннеля</sys:String>
+    <sys:String x:Key="S_CheckDeep">Глубокая проверка</sys:String>
+    <sys:String x:Key="S_OpenInExternalBrowser">Открыть во внешнем браузере</sys:String>
+    <sys:String x:Key="S_OfficialRegions">Поддерживаемые регионы</sys:String>
+    <sys:String x:Key="S_WebRtcCheck">Тест WebRTC</sys:String>
+    <sys:String x:Key="S_ProtectionDetailsExpander">Детали защиты и верификации</sys:String>
+    <sys:String x:Key="S_RefreshProtection">Обновить статус</sys:String>
+    <sys:String x:Key="S_ExitLookupCaveat">Проверка внешнего IP отражает адрес в момент запроса и не доказывает маршрутизацию всех соединений.</sys:String>
+    <sys:String x:Key="S_FilterAll">Все</sys:String>
+    <sys:String x:Key="S_FilterAttention">Внимание</sys:String>
+    <sys:String x:Key="S_FilterAttentionTip">Ошибки, предупреждения и неизвестные результаты</sys:String>
+    <sys:String x:Key="S_FilterStale">Повторить</sys:String>
+    <sys:String x:Key="S_FilterStaleTip">Устаревшие результаты или изменилась среда</sys:String>
+    <sys:String x:Key="S_FilterPending">Ожидают</sys:String>
+    <sys:String x:Key="S_EmptyFilter">Нет проверок по выбранному фильтру.</sys:String>
+    <sys:String x:Key="S_TroubleshootTitle">Шаги устранения проблем</sys:String>
+    <sys:String x:Key="S_TroubleshootSteps">1. Запустите прокси-клиент с системным прокси или TUN и выберите рабочий узел.&#10;2. Сохраните конфигурацию в разделе «Прокси» и запустите быструю проверку совместимости.&#10;3. Прочитайте инструкцию, установите службу защиты, закройте портативную версию из трея и запустите установленную.&#10;4. Оранжевый статус предназначен только для тестового захвата трафика. Подтвердите версию перед ежедневной работой.</sys:String>
+
+    <!-- Log Page -->
+    <sys:String x:Key="S_RecentEvents">Последние события</sys:String>
+    <sys:String x:Key="S_ClearLogs">Очистить</sys:String>
+    <sys:String x:Key="S_ExportLogs">Экспорт CSV</sys:String>
+    <sys:String x:Key="S_NoLogs">Событий защиты пока нет</sys:String>
+
+    <!-- Settings Page -->
+    <sys:String x:Key="S_LangAuto">Авто (система)</sys:String>
+    <sys:String x:Key="S_LangHint">Язык применяется мгновенно без перезапуска окна и не прерывает активный защитный туннель.</sys:String>
+    <sys:String x:Key="S_ServiceCardNote">Для установки постоянных сетевых правил WFP требуются права администратора. После установки закройте портативную версию из трея и запустите приложение из установленного каталога.</sys:String>
+    <sys:String x:Key="S_CheckCompat">Совместимость</sys:String>
+    <sys:String x:Key="S_InstallService">Установить службу</sys:String>
+    <sys:String x:Key="S_BootGuardCheck">Защита на этапе загрузки Windows (WFP Boot-Time)</sys:String>
+    <sys:String x:Key="S_BootGuardNote">Блокирует выход Claude в сеть ещё на этапе инициализации BFE до готовности службы защиты и туннеля. Применяется сразу.</sys:String>
+    <sys:String x:Key="S_SyncPolicyCheck">Синхронизировать политику прокси Claude Desktop (безопасный запуск из Пуска / панели задач)</sys:String>
+    <sys:String x:Key="S_SyncPolicyNote">Записывает HKCU\SOFTWARE\Policies\Claude\egressProxyUrl и автоматически восстанавливает при выходе. Политики администратора не перезаписываются.</sys:String>
+    <sys:String x:Key="S_ClaudeCodeTitle">Защита Claude Code / CLI</sys:String>
+    <sys:String x:Key="S_RefreshDiscovery">Сканировать</sys:String>
+    <sys:String x:Key="S_CopySettingsJson">Копировать settings.json</sys:String>
+    <sys:String x:Key="S_ProtectClaudeCodeCheck">Включить защиту Claude Code / CLI (только официальная подпись Anthropic)</sys:String>
+    <sys:String x:Key="S_FixedPortLabel">Фиксированный порт туннеля (необязательно, 30000–46000; пусто = авто)</sys:String>
+    <sys:String x:Key="S_ExtraPathsLabel">Дополнительные пути claude.exe (необязательно, по одному в строке, до 8)</sys:String>
+    <sys:String x:Key="S_ClaudeCodeHint">В терминале запускайте .\ppc.exe claude [аргументы]; для встроенного Code в Claude Desktop и расширений IDE задайте фиксированный порт и скопируйте фрагмент в ~/.claude/settings.json.</sys:String>
+    <sys:String x:Key="S_CliIntegrationTitle">Быстрая интеграция CLI / Shell</sys:String>
+    <sys:String x:Key="S_RefreshIntegration">Обновить</sys:String>
+    <sys:String x:Key="S_PsWrapperTitle">Функция-обёртка PowerShell $PROFILE</sys:String>
+    <sys:String x:Key="S_HookGateTitle">Двойной Hook-фильтр Claude Code (SessionStart + UserPromptSubmit)</sys:String>
+    <sys:String x:Key="S_IdeEnvTitle">Синхронизация среды IDE (VS Code / Cursor / JetBrains)</sys:String>
+    <sys:String x:Key="S_WslStatusTitle">Статус прокси WSL2</sys:String>
+    <sys:String x:Key="S_CopyWslSnippet">Копировать WSL2</sys:String>
+    <sys:String x:Key="S_EcosystemRulesTitle">Правила маршрутизации доменов Claude</sys:String>
+    <sys:String x:Key="S_EcosystemRulesHint">Включает 12 основных и проверочных доменов (claude.ai, api.anthropic.com, Cloudflare, Stripe, Persona) для согласованной маршрутизации браузера и прокси.</sys:String>
+    <sys:String x:Key="S_CopyClashRules">Правила Clash</sys:String>
+    <sys:String x:Key="S_CopySingBoxRules">Правила sing-box</sys:String>
+    <sys:String x:Key="S_CopyV2rayRules">Домены v2rayN</sys:String>
+    <sys:String x:Key="S_McpProxyTitle">Адресный прокси для локальных MCP</sys:String>
+    <sys:String x:Key="S_RefreshList">Обновить</sys:String>
+    <sys:String x:Key="S_RestoreAll">Сбросить все</sys:String>
+    <sys:String x:Key="S_McpProxyNote">По умолчанию MCP не изменяются. Отмечайте только MCP-серверы, которым нужен зарубежный выход или есть риск утечки IP (браузерная автоматизация, веб-парсинг); локальные файлы и БД оставьте снятыми. Перезапустите Claude для применения.</sys:String>
+    <sys:String x:Key="S_McpSuggested">Рекомендуется</sys:String>
+    <sys:String x:Key="S_StartupExitTitle">Запуск, выход и уведомления</sys:String>
+    <sys:String x:Key="S_AutoStartCheck">Запускать свёрнутым в трей при входе в Windows</sys:String>
+    <sys:String x:Key="S_NotificationsCheck">Показывать уведомления при смене статуса защиты</sys:String>
+    <sys:String x:Key="S_BlockOnExitCheck">Сохранять постоянные правила блокировки после выхода (снимите для разблокировки)</sys:String>
+    <sys:String x:Key="S_BlockOnExitNote">Включено по умолчанию для защиты от случайных прямых соединений после закрытия. Если снять галочку, выход из трея снимет правила WFP до следующего запуска.</sys:String>
+    <sys:String x:Key="S_ExitPolicyTitle">Контроль выхода и автоблокировка</sys:String>
+    <sys:String x:Key="S_ExitPolicyHint">Автоматически проверяет внешний IP, геолокацию и тип ASN через выделенный туннель и предупреждает при смене адреса на том же узле.</sys:String>
+    <sys:String x:Key="S_AutoBlockUnsafeCheck">Автоблокировка при попадании в неподдерживаемый регион или нарушении политики</sys:String>
+    <sys:String x:Key="S_AutoBlockUnsafeNote">Мгновенно отключает Claude, если внешний IP попал в запрещённый регион, вышел за пределы списка стран или сменился зафиксированный IP.</sys:String>
+    <sys:String x:Key="S_AllowedCountriesLabel">Разрешённые коды стран (необязательно)</sys:String>
+    <sys:String x:Key="S_AllowedCountriesHint">Коды ISO через запятую, например US,JP,TW (пусто = без ограничений)</sys:String>
+    <sys:String x:Key="S_LockedExitIpLabel">Фиксированный IP или CIDR (необязательно)</sys:String>
+    <sys:String x:Key="S_LockedExitIpHint">Например 203.0.113.10 или 203.0.113.0/24 (пусто = не фиксировать)</sys:String>
+    <sys:String x:Key="S_RetentionTitle">Срок хранения локального журнала</sys:String>
+    <sys:String x:Key="S_Keep24h">24 часа</sys:String>
+    <sys:String x:Key="S_Keep7d">7 дней</sys:String>
+    <sys:String x:Key="S_Keep30d">30 дней</sys:String>
+    <sys:String x:Key="S_KeepForever">Бессрочно</sys:String>
+    <sys:String x:Key="S_RetentionHint">Журнал и экспортированные CSV могут содержать полные внешние IP-адреса. Уменьшение срока удалит старые записи.</sys:String>
+    <sys:String x:Key="S_CleanupTitle">Безопасная очистка следов входа</sys:String>
+    <sys:String x:Key="S_CleanupNote">Сначала выполняется аудит каталогов входа и кэша Claude Desktop только на чтение без удаления файлов. Перед очисткой закройте Claude Desktop; конфигурации MCP (claude_desktop_config.json), git-worktrees.json, Local State, Preferences и сессии Claude Code всегда сохраняются.</sys:String>
+    <sys:String x:Key="S_InspectCleanup">Проверить следы входа</sys:String>
+    <sys:String x:Key="S_ApplyCleanup">Очистить следы входа (сохранить MCP и файлы)</sys:String>
+    <sys:String x:Key="S_CleanupDefaultSummary">Нажмите «Проверить следы входа» для безопасного сканирования каталога Claude Desktop; кнопка очистки станет активна только при наличии элементов.</sys:String>
+    <sys:String x:Key="S_VersionUpdateTitle">Версия и обновления</sys:String>
+    <sys:String x:Key="S_CurrentVersion">Текущая версия</sys:String>
+    <sys:String x:Key="S_AutoCheckUpdatesCheck">Автоматически проверять обновления при запуске (каждые 6 часов)</sys:String>
+    <sys:String x:Key="S_UpdateDefaultStatus">Нажмите «Проверить обновления» для поиска последнего релиза на GitHub.</sys:String>
+    <sys:String x:Key="S_CheckUpdate">Проверить обновления</sys:String>
+    <sys:String x:Key="S_ApplyUpdate">Обновить сейчас</sys:String>
+    <sys:String x:Key="S_ReleaseNotes">Описание релиза</sys:String>
+    <sys:String x:Key="S_SettingsFooter">ProxyProtect-Claude снижает риск случайной утечки реального IP, но не может гарантировать отсутствие ограничений аккаунта.</sys:String>
+</ResourceDictionary>

@@ -1,0 +1,212 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <!-- Common toggles & actions -->
+    <sys:String x:Key="S_GuideExpand">Why &amp; Fix ▾</sys:String>
+    <sys:String x:Key="S_GuideCollapse">Hide ▴</sys:String>
+    <sys:String x:Key="S_HeroGuideExpand">Why &amp; How to Fix ▾</sys:String>
+    <sys:String x:Key="S_HeroGuideCollapse">Hide Guide ▴</sys:String>
+    <sys:String x:Key="S_OpenFolder">Open Folder</sys:String>
+    <sys:String x:Key="S_OpenFolderA11y">Reveal file in File Explorer</sys:String>
+    <sys:String x:Key="S_Copy">Copy</sys:String>
+    <sys:String x:Key="S_Close">Close</sys:String>
+    <sys:String x:Key="S_SaveAsJson">Save as JSON</sys:String>
+
+    <!-- Sidebar -->
+    <sys:String x:Key="S_NavHome">Dashboard</sys:String>
+    <sys:String x:Key="S_NavProxy">Proxy</sys:String>
+    <sys:String x:Key="S_NavCheck">Diagnostics</sys:String>
+    <sys:String x:Key="S_NavLog">History</sys:String>
+    <sys:String x:Key="S_NavSettings">Settings</sys:String>
+    <sys:String x:Key="S_ProtectedScope">Protected Scope</sys:String>
+    <sys:String x:Key="S_InvalidCodeTip">Click to locate invalid claude.exe path and cause</sys:String>
+    <sys:String x:Key="S_InvalidCodeA11y">View invalid Claude Code binaries</sys:String>
+    <sys:String x:Key="S_NewVersionHint">Update available</sys:String>
+    <sys:String x:Key="S_UpdateNowShort">Update</sys:String>
+
+    <!-- Top bar -->
+    <sys:String x:Key="S_PreviewReport">Preview Report</sys:String>
+    <sys:String x:Key="S_PreviewReportA11y">Preview diagnostic report</sys:String>
+    <sys:String x:Key="S_QuickCheck">Quick Check</sys:String>
+    <sys:String x:Key="S_QuickCheckTip">Open Diagnostics and run local checks</sys:String>
+    <sys:String x:Key="S_SafeBrowser">Safe Browser</sys:String>
+    <sys:String x:Key="S_LaunchCode">Claude Code</sys:String>
+    <sys:String x:Key="S_LaunchClaude">Launch Claude</sys:String>
+
+    <!-- Dashboard -->
+    <sys:String x:Key="S_OpenProxySettings">Proxy Settings</sys:String>
+    <sys:String x:Key="S_OpenSettings">Open Settings</sys:String>
+    <sys:String x:Key="S_ViewGuide">Verification Guide</sys:String>
+    <sys:String x:Key="S_GuideShort">Guide</sys:String>
+    <sys:String x:Key="S_ServiceTitle">Background Protection Service</sys:String>
+    <sys:String x:Key="S_NotInstalled">Not Installed</sys:String>
+    <sys:String x:Key="S_InstallServiceOneClick">Install Service</sys:String>
+    <sys:String x:Key="S_ServiceSettings">Service Settings</sys:String>
+    <sys:String x:Key="S_ServiceSetupDesc">Portable builds do not pre-install the system service. Install it to enable persistent Windows WFP anti-leak rules and allow Claude through the tunnel.</sys:String>
+    <sys:String x:Key="S_CleanOrphans">Clean Orphans</sys:String>
+    <sys:String x:Key="S_ViewDetails">Details</sys:String>
+    <sys:String x:Key="S_ConnectionDetails">Connection Details</sys:String>
+    <sys:String x:Key="S_FieldClient">Proxy Client</sys:String>
+    <sys:String x:Key="S_FieldNode">Current Node</sys:String>
+    <sys:String x:Key="S_FieldMode">Mode</sys:String>
+    <sys:String x:Key="S_FieldCountry">Exit Region</sys:String>
+    <sys:String x:Key="S_FieldIp">Exit IP</sys:String>
+    <sys:String x:Key="S_FieldLastCheck">Last Checked</sys:String>
+    <sys:String x:Key="S_FieldLocalPort">Dedicated Local Port</sys:String>
+    <sys:String x:Key="S_CopyProxyEnv">Copy Proxy Env</sys:String>
+    <sys:String x:Key="S_ProtectionChecks">Protection Checks</sys:String>
+    <sys:String x:Key="S_ServiceLink">Service</sys:String>
+    <sys:String x:Key="S_ServiceRunning">Service Running</sys:String>
+    <sys:String x:Key="S_PolicySyncedBadge">Policy Synced</sys:String>
+    <sys:String x:Key="S_ActualConnection">Observed Route</sys:String>
+    <sys:String x:Key="S_NotObserved">Not observed</sys:String>
+
+    <!-- Dashboard below fold -->
+    <sys:String x:Key="S_CompStatusTitle">Protected Components</sys:String>
+    <sys:String x:Key="S_RefreshStatus">Refresh</sys:String>
+    <sys:String x:Key="S_ConfigurePath">Configure Paths</sys:String>
+    <sys:String x:Key="S_ProxyEngine">Proxy Engine (sing-box)</sys:String>
+    <sys:String x:Key="S_LiveTcpTitle">Live Active TCP Connections</sys:String>
+    <sys:String x:Key="S_NoConnections">No active TCP connections observed for protected processes.</sys:String>
+    <sys:String x:Key="S_WfpDropTitle">Live Kernel Block Log (WFP)</sys:String>
+    <sys:String x:Key="S_NoDrops">No direct outbound attempts blocked by the kernel.</sys:String>
+    <sys:String x:Key="S_EnvRiskTitle">Environment &amp; Anti-Leak Risk</sys:String>
+    <sys:String x:Key="S_ChildMcpTitle">Child Process &amp; MCP Outbound</sys:String>
+    <sys:String x:Key="S_NoChildLeak">No direct external connections from Claude child processes.</sys:String>
+    <sys:String x:Key="S_ChildLeakGuideText">Why tiered: Third-party local MCP or dev tools (e.g. GitHub, docs APIs) rarely affect Anthropic account risk. Only direct traffic to Anthropic / Cloudflare IP ranges or unproxied browser automation poses a host-IP leak risk. Enable targeted per-MCP proxying if needed:</sys:String>
+    <sys:String x:Key="S_ConfigureMcpProxy">Configure Targeted MCP Proxy →</sys:String>
+    <sys:String x:Key="S_CoworkVmStatus">Cowork VM</sys:String>
+    <sys:String x:Key="S_CoworkGuideText">Note: CoworkVMService in background standby creates no direct outbound traffic when unused. If a Cowork Linux VM is active, host-level WFP covers host processes (including cowork-svc.exe), while traffic inside the Linux VM requires global TUN mode in your proxy client.</sys:String>
+    <sys:String x:Key="S_DesktopPolicyStatus">Desktop Proxy Policy</sys:String>
+    <sys:String x:Key="S_ExitStabilityStatus">Exit IP Stability</sys:String>
+    <sys:String x:Key="S_StabilityGuideText">Tip: Frequent cross-region or multi-IP hops within 48h/30d increase account risk flags. Stick to 1–2 stable residential/ISP nodes in the same region, avoid switching mid-session, or set region/IP rules in Settings → Exit Risk &amp; Circuit Breaker.</sys:String>
+    <sys:String x:Key="S_EnvPollutionStatus">Env Pollution Audit</sys:String>
+    <sys:String x:Key="S_PollutionGuideText">Fix: Leftover ANTHROPIC_BASE_URL, external HTTP_PROXY, or NO_PROXY overrides for protected domains can route Claude Code away from the dedicated tunnel. Check Windows user environment variables and ~/.claude/settings.json, or sync IDE anti-leak env via CLI Integration.</sys:String>
+    <sys:String x:Key="S_GoCliIntegration">Open CLI Integration →</sys:String>
+    <sys:String x:Key="S_HomeFooter">Protects Claude Desktop (including bundled helpers and host-side cowork-svc.exe blocking) and signature-verified Claude Code / CLI binaries; external browsers, Cowork Linux VM, and third-party local MCP tools are outside single-process isolation.</sys:String>
+
+    <!-- Proxy Page -->
+    <sys:String x:Key="S_ProxySourceTitle">Proxy &amp; VPN Source</sys:String>
+    <sys:String x:Key="S_AutoDetectProxy">Auto-Detect Proxy</sys:String>
+    <sys:String x:Key="S_ProxySourceNote">Switch nodes or connect VPN in your original client. ProxyProtect-Claude reads your active config, local proxy port, or virtual adapter read-only without changing rules for other apps.</sys:String>
+    <sys:String x:Key="S_ClientMihomo">Clash / Mihomo Family</sys:String>
+    <sys:String x:Key="S_ClientSingBox">Generic sing-box Core</sys:String>
+    <sys:String x:Key="S_ClientLocalProxy">Generic Local Proxy</sys:String>
+    <sys:String x:Key="S_ClientVpn">Generic VPN Adapter</sys:String>
+    <sys:String x:Key="S_ConfigFileLabel">Active Runtime Configuration File</sys:String>
+    <sys:String x:Key="S_BrowseFile">Browse</sys:String>
+    <sys:String x:Key="S_AutoFind">Auto Find</sys:String>
+    <sys:String x:Key="S_ControllerAddrLabel">Local Control API Address (Optional)</sys:String>
+    <sys:String x:Key="S_ControllerAddrHint">Leave blank to read from the runtime config. If set manually, use 127.0.0.1 and port, e.g. 127.0.0.1:9090.</sys:String>
+    <sys:String x:Key="S_GroupNameLabel">Policy Group to Follow in Rule Mode</sys:String>
+    <sys:String x:Key="S_GroupNameHint">Enter the exact group name from your config (including symbols). Global mode follows the GLOBAL group.</sys:String>
+    <sys:String x:Key="S_UpstreamSourceLabel">Upstream Proxy Source</sys:String>
+    <sys:String x:Key="S_LocalProxyAuto">Follow Windows System Proxy automatically (Recommended)</sys:String>
+    <sys:String x:Key="S_LocalProxyManual">Specify local proxy port manually</sys:String>
+    <sys:String x:Key="S_LocalProxyAddrLabel">Local Proxy Address (127.0.0.1 / localhost only)</sys:String>
+    <sys:String x:Key="S_AutoDetect">Auto-Detect</sys:String>
+    <sys:String x:Key="S_LocalProxyAddrHint">Example: 127.0.0.1:7890 or 127.0.0.1:10808. System proxy is not required and credentials are never stored.</sys:String>
+    <sys:String x:Key="S_VpnAdapterLabel">VPN Virtual Adapter Name (Leave blank to auto-detect default-route VPN)</sys:String>
+    <sys:String x:Key="S_RefreshAdapters">Refresh Adapters</sys:String>
+    <sys:String x:Key="S_LinkModeTitle">Follow Mode</sys:String>
+    <sys:String x:Key="S_ModeSystemProxy">System Proxy</sys:String>
+    <sys:String x:Key="S_ModeTun">TUN Virtual Adapter</sys:String>
+    <sys:String x:Key="S_LinkModeNote">System Proxy mode requires Windows system proxy enabled. TUN mode verifies virtual adapter and route without falling back to system proxy.</sys:String>
+    <sys:String x:Key="S_SaveAndCheck">Save &amp; Verify</sys:String>
+
+    <!-- Diagnostics Page -->
+    <sys:String x:Key="S_SelectCheckScope">Diagnostic Scope</sys:String>
+    <sys:String x:Key="S_CliSelfTest">CLI Commands</sys:String>
+    <sys:String x:Key="S_CheckScopeNote">Quick Check verifies local rules and isolation using saved settings. Tunnel and Deep Network checks require confirmation and run strictly through the dedicated tunnel.</sys:String>
+    <sys:String x:Key="S_CheckLocal">Local Quick Check</sys:String>
+    <sys:String x:Key="S_CheckTunnel">Tunnel Check</sys:String>
+    <sys:String x:Key="S_CheckDeep">Deep Network Check</sys:String>
+    <sys:String x:Key="S_OpenInExternalBrowser">Open in external browser</sys:String>
+    <sys:String x:Key="S_OfficialRegions">Supported Regions</sys:String>
+    <sys:String x:Key="S_WebRtcCheck">WebRTC Self-Test</sys:String>
+    <sys:String x:Key="S_ProtectionDetailsExpander">Protection &amp; Verification Details</sys:String>
+    <sys:String x:Key="S_RefreshProtection">Refresh State</sys:String>
+    <sys:String x:Key="S_ExitLookupCaveat">Exit IP lookup only reflects the IP at query time and does not prove all traffic uses the proxy.</sys:String>
+    <sys:String x:Key="S_FilterAll">All</sys:String>
+    <sys:String x:Key="S_FilterAttention">Attention</sys:String>
+    <sys:String x:Key="S_FilterAttentionTip">Failed, warning, or unknown checks</sys:String>
+    <sys:String x:Key="S_FilterStale">Retest Needed</sys:String>
+    <sys:String x:Key="S_FilterStaleTip">Expired checks or environment changed</sys:String>
+    <sys:String x:Key="S_FilterPending">Pending</sys:String>
+    <sys:String x:Key="S_EmptyFilter">No checks match the current filter.</sys:String>
+    <sys:String x:Key="S_TroubleshootTitle">Troubleshooting Steps</sys:String>
+    <sys:String x:Key="S_TroubleshootSteps">1. Start your proxy client with System Proxy or TUN enabled and select a working node.&#10;2. Save the active config in Proxy settings, then run Local Quick Check to verify compatibility.&#10;3. Read the Verification Guide, install the protection service, exit the portable build, and launch from the installed folder.&#10;4. Orange Audit state is for isolated capture testing only. Complete verification before daily use.</sys:String>
+
+    <!-- Log Page -->
+    <sys:String x:Key="S_RecentEvents">Recent Events</sys:String>
+    <sys:String x:Key="S_ClearLogs">Clear History</sys:String>
+    <sys:String x:Key="S_ExportLogs">Export CSV</sys:String>
+    <sys:String x:Key="S_NoLogs">No protection events recorded yet</sys:String>
+
+    <!-- Settings Page -->
+    <sys:String x:Key="S_LangAuto">Auto (System)</sys:String>
+    <sys:String x:Key="S_LangHint">Language switches immediately with no window restart and zero interruption to the active protection tunnel.</sys:String>
+    <sys:String x:Key="S_ServiceCardNote">Requires administrator privileges to install persistent WFP network rules for all users' Claude packages and the dedicated worker. After installing, exit the portable build from the tray and launch from the installed folder.</sys:String>
+    <sys:String x:Key="S_CheckCompat">Check Compatibility</sys:String>
+    <sys:String x:Key="S_InstallService">Install Service</sys:String>
+    <sys:String x:Key="S_BootGuardCheck">Enable Boot-Time Anti-Leak (WFP Boot-Time)</sys:String>
+    <sys:String x:Key="S_BootGuardNote">Blocks Claude outbound traffic during early Windows BFE boot until the protection service and tunnel are ready. Applies immediately.</sys:String>
+    <sys:String x:Key="S_SyncPolicyCheck">Sync official Claude Desktop proxy policy (safe launch from Start Menu / Taskbar)</sys:String>
+    <sys:String x:Key="S_SyncPolicyNote">Writes HKCU\SOFTWARE\Policies\Claude\egressProxyUrl and restores it automatically on exit. Existing admin policies are never overwritten. Applies immediately.</sys:String>
+    <sys:String x:Key="S_ClaudeCodeTitle">Claude Code / CLI Protection</sys:String>
+    <sys:String x:Key="S_RefreshDiscovery">Rescan</sys:String>
+    <sys:String x:Key="S_CopySettingsJson">Copy settings.json Snippet</sys:String>
+    <sys:String x:Key="S_ProtectClaudeCodeCheck">Enable Claude Code / CLI protection (official Anthropic signatures only)</sys:String>
+    <sys:String x:Key="S_FixedPortLabel">Fixed Dedicated Proxy Port (Optional, 30000–46000; blank = automatic)</sys:String>
+    <sys:String x:Key="S_ExtraPathsLabel">Extra claude.exe Paths (Optional, one per line, up to 8)</sys:String>
+    <sys:String x:Key="S_ClaudeCodeHint">Run .\ppc.exe claude [args] in terminal; for Claude Desktop bundled Code or IDE extensions, set a fixed port and copy the snippet into ~/.claude/settings.json.</sys:String>
+    <sys:String x:Key="S_CliIntegrationTitle">CLI / Shell Quick Integration</sys:String>
+    <sys:String x:Key="S_RefreshIntegration">Refresh Status</sys:String>
+    <sys:String x:Key="S_PsWrapperTitle">PowerShell $PROFILE Wrapper Function</sys:String>
+    <sys:String x:Key="S_HookGateTitle">Claude Code Dual Hook Gate (SessionStart + UserPromptSubmit)</sys:String>
+    <sys:String x:Key="S_IdeEnvTitle">IDE Extension (VS Code / Cursor / JetBrains) Anti-Leak Env Sync</sys:String>
+    <sys:String x:Key="S_WslStatusTitle">WSL2 Proxy Status</sys:String>
+    <sys:String x:Key="S_CopyWslSnippet">Copy WSL2 Snippet</sys:String>
+    <sys:String x:Key="S_EcosystemRulesTitle">Claude Ecosystem Domain Routing Rules</sys:String>
+    <sys:String x:Key="S_EcosystemRulesHint">Covers 12 core and verification domains (claude.ai, api.anthropic.com, Cloudflare, Stripe, Persona) to align browser and proxy routing.</sys:String>
+    <sys:String x:Key="S_CopyClashRules">Copy Clash Rules</sys:String>
+    <sys:String x:Key="S_CopySingBoxRules">Copy sing-box Rules</sys:String>
+    <sys:String x:Key="S_CopyV2rayRules">Copy v2rayN Domains</sys:String>
+    <sys:String x:Key="S_McpProxyTitle">Targeted Per-MCP Proxy</sys:String>
+    <sys:String x:Key="S_RefreshList">Refresh List</sys:String>
+    <sys:String x:Key="S_RestoreAll">Restore All</sys:String>
+    <sys:String x:Key="S_McpProxyNote">No MCP config is modified by default. Check only MCP servers that need remote access or pose a host-IP leak risk (e.g. browser automation, web fetch); leave purely local file/DB MCPs unchecked. Restart Claude to apply.</sys:String>
+    <sys:String x:Key="S_McpSuggested">Recommended</sys:String>
+    <sys:String x:Key="S_StartupExitTitle">Startup, Exit &amp; Notifications</sys:String>
+    <sys:String x:Key="S_AutoStartCheck">Launch minimized to system tray at Windows sign-in</sys:String>
+    <sys:String x:Key="S_NotificationsCheck">Show system notifications when protection state changes</sys:String>
+    <sys:String x:Key="S_BlockOnExitCheck">Keep persistent WFP block rules after exiting (uncheck to unblock on exit)</sys:String>
+    <sys:String x:Key="S_BlockOnExitNote">Enabled by default to prevent accidental direct leaks after closing the app. When unchecked, exiting from the tray removes WFP block rules until next launch.</sys:String>
+    <sys:String x:Key="S_ExitPolicyTitle">Exit Risk &amp; Circuit Breaker</sys:String>
+    <sys:String x:Key="S_ExitPolicyHint">Automatically queries exit IP, location, and ASN tier via the dedicated tunnel once ready, alerting if the exit changes on the same node.</sys:String>
+    <sys:String x:Key="S_AutoBlockUnsafeCheck">Auto-block when exit enters an unsupported region or violates policy</sys:String>
+    <sys:String x:Key="S_AutoBlockUnsafeNote">Immediately cuts off Claude when the exit IP lands in an unsupported region, outside the country allowlist, or deviates from the locked IP.</sys:String>
+    <sys:String x:Key="S_AllowedCountriesLabel">Allowed Exit Country Codes (Optional)</sys:String>
+    <sys:String x:Key="S_AllowedCountriesHint">Comma-separated ISO codes, e.g. US,JP,TW (blank = no limit)</sys:String>
+    <sys:String x:Key="S_LockedExitIpLabel">Locked Exit IP or CIDR (Optional)</sys:String>
+    <sys:String x:Key="S_LockedExitIpHint">e.g. 203.0.113.10 or 203.0.113.0/24 (blank = unlocked)</sys:String>
+    <sys:String x:Key="S_RetentionTitle">Local History Retention</sys:String>
+    <sys:String x:Key="S_Keep24h">24 Hours</sys:String>
+    <sys:String x:Key="S_Keep7d">7 Days</sys:String>
+    <sys:String x:Key="S_Keep30d">30 Days</sys:String>
+    <sys:String x:Key="S_KeepForever">Forever</sys:String>
+    <sys:String x:Key="S_RetentionHint">Local history and exported CSV files may include full exit IP addresses. Shortening retention prunes older entries.</sys:String>
+    <sys:String x:Key="S_CleanupTitle">Safe Local Login Trace Cleanup</sys:String>
+    <sys:String x:Key="S_CleanupNote">Runs a read-only audit of Claude Desktop login sessions, device tokens, and cache directories first without deleting anything. Close Claude Desktop before cleaning; always preserves MCP configs (claude_desktop_config.json), git-worktrees.json, Local State, Preferences, and Claude Code sessions.</sys:String>
+    <sys:String x:Key="S_InspectCleanup">Audit Local Login Traces</sys:String>
+    <sys:String x:Key="S_ApplyCleanup">Clean Login Traces (Keep MCP &amp; Work Files)</sys:String>
+    <sys:String x:Key="S_CleanupDefaultSummary">Click "Audit Local Login Traces" to scan Claude Desktop data read-only; cleanup unlocks only when cleanable items are confirmed.</sys:String>
+    <sys:String x:Key="S_VersionUpdateTitle">Version &amp; Updates</sys:String>
+    <sys:String x:Key="S_CurrentVersion">Current Version</sys:String>
+    <sys:String x:Key="S_AutoCheckUpdatesCheck">Check for updates automatically on startup (every 6 hours)</sys:String>
+    <sys:String x:Key="S_UpdateDefaultStatus">Click "Check Updates" to look up the latest GitHub release.</sys:String>
+    <sys:String x:Key="S_CheckUpdate">Check Updates</sys:String>
+    <sys:String x:Key="S_ApplyUpdate">Update Now</sys:String>
+    <sys:String x:Key="S_ReleaseNotes">Release Notes</sys:String>
+    <sys:String x:Key="S_SettingsFooter">ProxyProtect-Claude reduces accidental direct-IP leak risk and cannot guarantee against account restrictions.</sys:String>
+</ResourceDictionary>

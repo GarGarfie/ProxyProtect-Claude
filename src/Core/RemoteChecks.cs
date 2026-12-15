@@ -24,14 +24,14 @@ internal static class RemoteChecks
         token.ThrowIfCancellationRequested();
         string source = id switch
         {
-            "12" => "claude.ai、api.country.is",
-            "13" or "22" => InternetSource,
+            "12" => L10n.Current == AppLanguage.Zh ? "claude.ai、api.country.is" : "claude.ai, api.country.is",
+            "13" or "22" => L10n.Current == AppLanguage.Zh ? InternetSource : "api.country.is, proxycheck.io",
             "16" or "17" => "claude.ai",
             "18" => "status.claude.com",
             _ => throw new ArgumentOutOfRangeException(nameof(id))
         };
         Finding Unknown(string text) => new(id, "未知", text, source);
-        if (!tunnel.Healthy) return Unknown("专用通道未就绪，已跳过。");
+        if (!tunnel.Healthy) return Unknown(L10n.T("专用通道未就绪，已跳过。", "Dedicated tunnel not ready; skipped.", "Выделенный туннель не готов; пропущено."));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token, tunnel.Lifetime);
         timeout.CancelAfter(TimeSpan.FromSeconds(9));
         try
@@ -41,32 +41,36 @@ internal static class RemoteChecks
             var result = id == "16" ? await Measure(tunnel, timeout.Token)
                 : await Inspect(id, client, tunnel.Details, timeout.Token, () => capturedIssuer);
             token.ThrowIfCancellationRequested();
-            return tunnel.Healthy ? result : Unknown("专用通道发生变化，结果已作废。");
+            return tunnel.Healthy ? result : Unknown(L10n.T("专用通道发生变化，结果已作废。", "Dedicated tunnel changed; result discarded.", "Выделенный туннель изменился; результат аннулирован."));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (OperationCanceledException)
         {
-            return Unknown(tunnel.Lifetime.IsCancellationRequested ? "专用通道已关闭。" : "检测请求超时。");
+            return Unknown(tunnel.Lifetime.IsCancellationRequested
+                ? L10n.T("专用通道已关闭。", "Dedicated tunnel closed.", "Выделенный туннель закрыт.")
+                : L10n.T("检测请求超时。", "Diagnostic request timed out.", "Истекло время ожидания запроса."));
         }
         catch (HttpRequestException ex)
         {
-            return Unknown(ex.StatusCode is { } code ? $"查询失败，HTTP {(int)code}。" :
-                ex.HttpRequestError == HttpRequestError.SecureConnectionError ? "TLS 验证或握手失败。" :
-                "未能通过专用通道完成请求。");
+            return Unknown(ex.StatusCode is { } code
+                ? L10n.T($"查询失败，HTTP {(int)code}。", $"Query failed with HTTP {(int)code}.", $"Ошибка запроса: HTTP {(int)code}.")
+                : ex.HttpRequestError == HttpRequestError.SecureConnectionError
+                    ? L10n.T("TLS 验证或握手失败。", "TLS verification or handshake failed.", "Ошибка проверки или рукопожатия TLS.")
+                    : L10n.T("未能通过专用通道完成请求。", "Request via dedicated tunnel failed.", "Не удалось выполнить запрос через выделенный туннель."));
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException
             or IOException or SocketException or AuthenticationException or FormatException)
         {
-            return Unknown("连接中断或服务未返回可核实的数据。");
+            return Unknown(L10n.T("连接中断或服务未返回可核实的数据。", "Connection interrupted or unverifiable response data.", "Соединение прервано или получены некорректные данные."));
         }
     }
 
     internal static async Task<Finding> RunStatusViaLocalProxy(int proxyPort, int ownerPid, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        const string source = "status.claude.com（经本机代理）";
+        string source = L10n.T("status.claude.com（经本机代理）", "status.claude.com (via local proxy)", "status.claude.com (через локальный прокси)");
         if (proxyPort is < 1 or > 65535 || ownerPid <= 0 || LocalPorts.Owner(proxyPort) != ownerPid)
-            return new("18", "未知", "本机代理不可用，已跳过联网请求。", "status.claude.com");
+            return new("18", "未知", L10n.T("本机代理不可用，已跳过联网请求。", "Local proxy unavailable; online check skipped.", "Локальный прокси недоступен; онлайн-проверка пропущена."), "status.claude.com");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(6));
@@ -106,23 +110,25 @@ internal static class RemoteChecks
             token.ThrowIfCancellationRequested();
             return LocalPorts.Owner(proxyPort) == ownerPid
                 ? result with { Source = source }
-                : new("18", "未知", "本机代理监听进程发生变化，结果已作废。", source);
+                : new("18", "未知", L10n.T("本机代理监听进程发生变化，结果已作废。", "Local proxy listener process changed; result discarded.", "Процесс локального прокси изменился; результат аннулирован."), source);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (OperationCanceledException)
         {
-            return new("18", "未知", "经本机代理检测请求超时。", source);
+            return new("18", "未知", L10n.T("经本机代理检测请求超时。", "Request via local proxy timed out.", "Истекло время ожидания запроса через локальный прокси."), source);
         }
         catch (HttpRequestException ex)
         {
-            return new("18", "未知", ex.StatusCode is { } code ? $"查询失败，HTTP {(int)code}。" :
-                ex.HttpRequestError == HttpRequestError.SecureConnectionError ? "TLS 验证或握手失败。" :
-                "未能通过本机代理完成请求。", source);
+            return new("18", "未知", ex.StatusCode is { } code
+                ? L10n.T($"查询失败，HTTP {(int)code}。", $"Query failed with HTTP {(int)code}.", $"Ошибка запроса: HTTP {(int)code}.")
+                : ex.HttpRequestError == HttpRequestError.SecureConnectionError
+                    ? L10n.T("TLS 验证或握手失败。", "TLS verification or handshake failed.", "Ошибка проверки или рукопожатия TLS.")
+                    : L10n.T("未能通过本机代理完成请求。", "Request via local proxy failed.", "Не удалось выполнить запрос через локальный прокси."), source);
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException
             or IOException or SocketException or AuthenticationException or FormatException)
         {
-            return new("18", "未知", "连接中断或服务未返回可核实的数据。", source);
+            return new("18", "未知", L10n.T("连接中断或服务未返回可核实的数据。", "Connection interrupted or unverifiable response data.", "Соединение прервано или получены некорректные данные."), source);
         }
     }
 
@@ -138,24 +144,38 @@ internal static class RemoteChecks
             string issuer = getTlsIssuer?.Invoke() ?? "";
             var (suspicious, keyword) = ExitPolicy.DetectSuspiciousTlsIssuer(issuer);
             if (suspicious)
-                return new(id, "异常", $"HTTP {code}，检测到可疑 TLS 证书签发者（{keyword}），疑似被 MITM/抓包或企业代理拦截。", "claude.ai");
+                return new(id, "异常", L10n.T(
+                    $"HTTP {code}，检测到可疑 TLS 证书签发者（{keyword}），疑似被 MITM/抓包或企业代理拦截。",
+                    $"HTTP {code}; suspicious TLS certificate issuer detected ({keyword}) — possible MITM or corporate proxy interception.",
+                    $"HTTP {code}; подозрительный издатель TLS-сертификата ({keyword}) — возможен перехват MITM/корпоративным прокси."), "claude.ai");
             bool challenge = Tunnel.IsCloudflareChallenge(response);
             if (code == 403)
             {
                 return challenge
-                    ? new(id, "信息", "HTTP 403，Cloudflare 匿名人机验证（正常现象，非出口封禁）。仅反映本次匿名请求。", "claude.ai")
-                    : new(id, "提醒", "HTTP 403，站点拒绝访问（当前出口 IP 可能受限）。仅反映本次匿名请求。", "claude.ai");
+                    ? new(id, "信息", L10n.T(
+                        "HTTP 403，Cloudflare 匿名人机验证（正常现象，非出口封禁）。仅反映本次匿名请求。",
+                        "HTTP 403 — Cloudflare anonymous challenge (normal for unauthenticated probes, not an IP ban). Reflects this probe only.",
+                        "HTTP 403 — анонимная проверка Cloudflare (норма для анонимного запроса, не бан IP). Относится только к этой проверке."), "claude.ai")
+                    : new(id, "提醒", L10n.T(
+                        "HTTP 403，站点拒绝访问（当前出口 IP 可能受限）。仅反映本次匿名请求。",
+                        "HTTP 403 — Access denied (current exit IP may be restricted). Reflects this probe only.",
+                        "HTTP 403 — доступ запрещён (текущий IP выхода может быть ограничен). Относится только к этой проверке."), "claude.ai");
             }
-            string message = challenge ? "需要网页验证" : code switch
-            {
-                >= 200 and < 300 => "站点有响应",
-                >= 300 and < 400 => "收到重定向，未跟随",
-                429 => "请求频率受限",
-                >= 500 and < 600 => "服务端或网关异常",
-                _ => "站点未接受该请求"
-            };
+            string message = challenge
+                ? L10n.T("需要网页验证", "Web challenge required", "Требуется веб-проверка")
+                : code switch
+                {
+                    >= 200 and < 300 => L10n.T("站点有响应", "Site responded normally", "Сайт отвечает нормально"),
+                    >= 300 and < 400 => L10n.T("收到重定向，未跟随", "Redirect received (not followed)", "Получено перенаправление (не выполнено)"),
+                    429 => L10n.T("请求频率受限", "Rate limited", "Превышен лимит запросов"),
+                    >= 500 and < 600 => L10n.T("服务端或网关异常", "Server or gateway error", "Ошибка сервера или шлюза"),
+                    _ => L10n.T("站点未接受该请求", "Request not accepted by site", "Запрос не принят сайтом")
+                };
             string level = challenge || !response.IsSuccessStatusCode ? "提醒" : "通过";
-            return new(id, level, $"HTTP {code}，{message}。仅反映本次匿名请求。", "claude.ai");
+            return new(id, level, L10n.T(
+                $"HTTP {code}，{message}。仅反映本次匿名请求。",
+                $"HTTP {code}: {message}. Reflects this anonymous probe only.",
+                $"HTTP {code}: {message}. Относится только к этому анонимному запросу."), "claude.ai");
         }
         if (id == "18")
         {
@@ -163,17 +183,18 @@ internal static class RemoteChecks
             var root = doc.RootElement;
             var updated = Field(Field(root, "page"), "updated_at");
             string when = updated.ValueKind == JsonValueKind.String && updated.TryGetDateTimeOffset(out var time)
-                ? $"页面更新于 {time.LocalDateTime:yyyy-MM-dd HH:mm}" : "页面更新时间未知";
+                ? L10n.T($"页面更新于 {time.LocalDateTime:yyyy-MM-dd HH:mm}", $"Page updated at {time.LocalDateTime:yyyy-MM-dd HH:mm}", $"Обновлено {time.LocalDateTime:yyyy-MM-dd HH:mm}")
+                : L10n.T("页面更新时间未知", "Update time unknown", "Время обновления неизвестно");
             var (level, summary) = Field(Field(root, "status"), "indicator").GetString() switch
             {
-                "none" => ("通过", "官方未报告故障"),
-                "minor" => ("提醒", "官方报告性能下降"),
-                "major" => ("提醒", "官方报告部分服务中断"),
-                "critical" => ("提醒", "官方报告严重故障"),
-                "maintenance" => ("提醒", "官方报告维护中"),
-                _ => ("未知", "无法识别官方状态")
+                "none" => ("通过", L10n.T("官方未报告故障", "All systems operational", "Сбоев не зафиксировано")),
+                "minor" => ("提醒", L10n.T("官方报告性能下降", "Degraded performance reported", "Зафиксировано снижение производительности")),
+                "major" => ("提醒", L10n.T("官方报告部分服务中断", "Partial outage reported", "Зафиксирован частичный сбой")),
+                "critical" => ("提醒", L10n.T("官方报告严重故障", "Major outage reported", "Зафиксирован критический сбой")),
+                "maintenance" => ("提醒", L10n.T("官方报告维护中", "Scheduled maintenance in progress", "Проводится плановое обслуживание")),
+                _ => ("未知", L10n.T("无法识别官方状态", "Unable to parse official status", "Не удалось распознать официальный статус"))
             };
-            return new(id, level, $"{summary}。{when}。", "status.claude.com");
+            return new(id, level, L10n.T($"{summary}。{when}。", $"{summary}. {when}.", $"{summary}. {when}."), "status.claude.com");
         }
         using var country = Parse(await client.GetStringAsync(Country, token));
         var address = PublicAddress(Field(country.RootElement, "ip").GetString());
@@ -183,13 +204,16 @@ internal static class RemoteChecks
             var ip = trace.Split('\n', StringSplitOptions.TrimEntries)
                 .SingleOrDefault(line => line.StartsWith("ip=", StringComparison.Ordinal));
             var target = PublicAddress(ip?[3..]);
-            var pair = $"目标站 {AddressLabel(target)}，通用查询 {AddressLabel(address)}。";
-            const string source = "claude.ai、api.country.is";
+            var pair = L10n.T(
+                $"目标站 {AddressLabel(target)}，通用查询 {AddressLabel(address)}。",
+                $"Target {AddressLabel(target)}, lookup {AddressLabel(address)}. ",
+                $"Цель {AddressLabel(target)}, проверка {AddressLabel(address)}. ");
+            string source = L10n.Current == AppLanguage.Zh ? "claude.ai、api.country.is" : "claude.ai, api.country.is";
             if (target.AddressFamily != address.AddressFamily)
-                return new(id, "未知", pair + "地址族不同，不能直接比较。", source);
+                return new(id, "未知", pair + L10n.T("地址族不同，不能直接比较。", "Address families differ; cannot compare directly.", "Разные семейства адресов; прямое сравнение невозможно."), source);
             return target.Equals(address)
-                ? new(id, "通过", pair + "本次两处出口相同。", source)
-                : new(id, "提醒", pair + "出口不同，请复查分流或动态出口。", source);
+                ? new(id, "通过", pair + L10n.T("本次两处出口相同。", "Both sources observed the same exit IP.", "Оба источника зафиксировали одинаковый IP выхода."), source)
+                : new(id, "提醒", pair + L10n.T("出口不同，请复查分流或动态出口。", "Exit IPs differ; check split-routing or rotating exits.", "IP выхода различаются; проверьте правила маршрутизации или ротацию."), source);
         }
         if (id is "13" or "22") return await details.Query(id, address, client, token);
         throw new ArgumentOutOfRangeException(nameof(id));
@@ -215,9 +239,9 @@ internal static class RemoteChecks
     {
         private readonly SemaphoreSlim gate = new(1);
         private (IPAddress Address, long Time, Finding Other)? cached;
-        private (IPAddress Address, string Location, string Asn, string Org)? geoCache;
-        private volatile string lastLocation = "", lastAsn = "", lastOrg = "";
-        internal string LastLocation => lastLocation;
+        private (IPAddress Address, string? Code, string? Country, string? Region, string? City, string Asn, string Org)? geoCache;
+        private volatile string lastCode = "", lastCountry = "", lastRegion = "", lastCity = "", lastAsn = "", lastOrg = "";
+        internal string LastLocation => LocationFormatter.Format(lastCode, lastCountry, lastRegion, lastCity);
         internal string LastAsn => lastAsn;
         internal string LastOrg => lastOrg;
 
@@ -234,16 +258,28 @@ internal static class RemoteChecks
             return (asn, org);
         }
 
+        private void CapturePlace(string? code, string? country, string? region, string? city)
+        {
+            if (string.IsNullOrEmpty(code) && string.IsNullOrEmpty(country) &&
+                string.IsNullOrEmpty(region) && string.IsNullOrEmpty(city))
+                return;
+            lastCode = code ?? "";
+            lastCountry = country ?? "";
+            lastRegion = region ?? "";
+            lastCity = city ?? "";
+        }
+
         internal async Task<Finding> Query(string id, IPAddress ip, HttpClient client, CancellationToken token)
         {
             await gate.WaitAsync(token);
             try
             {
+                string src = L10n.Current == AppLanguage.Zh ? InternetSource : "api.country.is, proxycheck.io";
                 if (cached is { } previous && previous.Other.Id == id && previous.Address.Equals(ip)
                     && Stopwatch.GetElapsedTime(previous.Time) < TimeSpan.FromSeconds(30))
                 {
                     cached = null;
-                    return previous.Other with { Source = InternetSource + "（30 秒内同出口结果）" };
+                    return previous.Other with { Source = src + L10n.T("（30 秒内同出口结果）", " (cached within 30s)", " (кэш 30 с)") };
                 }
                 cached = null;
                 using var response = await client.GetAsync(Network + ip, token);
@@ -253,12 +289,12 @@ internal static class RemoteChecks
                     throw new InvalidDataException();
                 var data = doc.RootElement.EnumerateObject().Single(p =>
                     IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
-                var location = ParseLocation(data);
+                var place = ExtractLocationParts(data);
                 var (asn, org) = CaptureNetworkMeta(data);
-                if (location.Length > 0)
+                if (!string.IsNullOrEmpty(place.Code) || !string.IsNullOrEmpty(place.Country) || !string.IsNullOrEmpty(place.City))
                 {
-                    lastLocation = location;
-                    geoCache = (ip, location, asn, org);
+                    CapturePlace(place.Code, place.Country, place.Region, place.City);
+                    geoCache = (ip, place.Code, place.Country, place.Region, place.City, asn, org);
                 }
                 var info = NetworkInfo(data, ip);
                 var labels = Reputation(data, ip);
@@ -270,18 +306,17 @@ internal static class RemoteChecks
 
         internal async Task<string> ResolveLocation(IPAddress ip, string? countryCode, HttpClient client, CancellationToken token)
         {
-            string fallback = LocationFormatter.Format(countryCode, null, null, null);
             await gate.WaitAsync(token);
             try
             {
                 if (geoCache is { } hit && hit.Address.Equals(ip))
                 {
-                    if (hit.Location.Length > 0) lastLocation = hit.Location;
+                    CapturePlace(hit.Code ?? countryCode, hit.Country, hit.Region, hit.City);
                     if (hit.Asn.Length > 0) lastAsn = hit.Asn;
                     if (hit.Org.Length > 0) lastOrg = hit.Org;
-                    return hit.Location;
+                    return LastLocation;
                 }
-                string location = fallback;
+                string? code = countryCode, country = null, region = null, city = null;
                 try
                 {
                     using var response = await client.GetAsync(Network + ip, token);
@@ -291,19 +326,38 @@ internal static class RemoteChecks
                     {
                         var data = doc.RootElement.EnumerateObject().Single(p =>
                             IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
-                        var parsed = ParseLocation(data, countryCode);
-                        if (parsed.Length > 0) location = parsed;
+                        var parsed = ExtractLocationParts(data, countryCode);
+                        code = parsed.Code ?? countryCode;
+                        country = parsed.Country;
+                        region = parsed.Region;
+                        city = parsed.City;
                         var (asn, org) = CaptureNetworkMeta(data);
-                        geoCache = (ip, location, asn, org);
+                        geoCache = (ip, code, country, region, city, asn, org);
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch { }
-                if (location.Length > 0) lastLocation = location;
-                return location;
+                CapturePlace(code, country, region, city);
+                return LastLocation;
             }
             finally { gate.Release(); }
         }
+    }
+
+    private static (string? Code, string? Country, string? Region, string? City) ExtractLocationParts(
+        JsonElement data, string? fallbackCountryCode = null)
+    {
+        var place = Field(data, "location");
+        var codeField = Field(place, "country_code");
+        string? rawCode = codeField.ValueKind == JsonValueKind.String ? codeField.GetString()?.Trim() : null;
+        string? code = rawCode is { Length: 2 } && rawCode.All(char.IsAsciiLetter)
+            ? rawCode.ToUpperInvariant() : null;
+        if (code is null && fallbackCountryCode is { Length: 2 } && fallbackCountryCode.All(char.IsAsciiLetter))
+            code = fallbackCountryCode.ToUpperInvariant();
+        string? country = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
+        string? region = Label(Field(place, "region_name")) ?? Label(Field(place, "region"));
+        string? city = Label(Field(place, "city_name")) ?? Label(Field(place, "city"));
+        return (code, country, region, city);
     }
 
     private static readonly Regex Ipv4Label = new(@"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)",
@@ -322,17 +376,8 @@ internal static class RemoteChecks
 
     internal static string ParseLocation(JsonElement data, string? fallbackCountryCode = null)
     {
-        var place = Field(data, "location");
-        var codeField = Field(place, "country_code");
-        string? rawCode = codeField.ValueKind == JsonValueKind.String ? codeField.GetString()?.Trim() : null;
-        string? code = rawCode is { Length: 2 } && rawCode.All(char.IsAsciiLetter)
-            ? rawCode.ToUpperInvariant() : null;
-        if (code is null && fallbackCountryCode is { Length: 2 } && fallbackCountryCode.All(char.IsAsciiLetter))
-            code = fallbackCountryCode.ToUpperInvariant();
-        string? country = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
-        string? region = Label(Field(place, "region_name")) ?? Label(Field(place, "region"));
-        string? city = Label(Field(place, "city_name")) ?? Label(Field(place, "city"));
-        return LocationFormatter.Format(code, country, region, city);
+        var parts = ExtractLocationParts(data, fallbackCountryCode);
+        return LocationFormatter.Format(parts.Code, parts.Country, parts.Region, parts.City);
     }
 
     private static Finding NetworkInfo(JsonElement data, IPAddress ip)
@@ -347,25 +392,35 @@ internal static class RemoteChecks
             || !uint.TryParse(asn.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out _)) asn = null;
         var type = Label(Field(net, "type")) switch
         {
-            "Residential" => "住宅", "Business" => "企业", "Wireless" => "无线", "Hosting" => "托管", _ => null
+            "Residential" => L10n.T("住宅", "Residential", "Резидентный"),
+            "Business" => L10n.T("企业", "Business", "Корпоративный"),
+            "Wireless" => L10n.T("无线", "Wireless", "Мобильный"),
+            "Hosting" => L10n.T("托管", "Hosting", "Хостинг"),
+            _ => null
         };
         string level = area is null && city is null && isp is null && asn is null && type is null ? "未知" : "信息";
-        return new("13", level, $"{AddressLabel(ip)}，{area ?? "地区未知"} / {city ?? "城市未知"}，" +
-            $"{isp ?? "运营商未知"}，{asn ?? "ASN 未知"}，{type ?? "类型未知"}。", InternetSource);
+        string src = L10n.Current == AppLanguage.Zh ? InternetSource : "api.country.is, proxycheck.io";
+        return new("13", level, L10n.T(
+            $"{AddressLabel(ip)}，{area ?? "地区未知"} / {city ?? "城市未知"}，{isp ?? "运营商未知"}，{asn ?? "ASN 未知"}，{type ?? "类型未知"}。",
+            $"{AddressLabel(ip)}, {area ?? "unknown region"} / {city ?? "unknown city"}, {isp ?? "unknown ISP"}, {asn ?? "unknown ASN"}, {type ?? "unknown type"}.",
+            $"{AddressLabel(ip)}, {area ?? "регион неизв."} / {city ?? "город неизв."}, {isp ?? "провайдер неизв."}, {asn ?? "ASN неизв."}, {type ?? "тип неизв."}."), src);
     }
 
     private static Finding Reputation(JsonElement data, IPAddress ip)
     {
         var flags = Field(data, "detections");
+        string yes = L10n.T("是", "Yes", "Да");
+        string no = L10n.T("否", "No", "Нет");
+        string unk = L10n.T("未知", "Unknown", "Неизв.");
         string Flag(string name) => Field(flags, name).ValueKind switch
         {
-            JsonValueKind.True => "是", JsonValueKind.False => "否", _ => "未知"
+            JsonValueKind.True => yes, JsonValueKind.False => no, _ => unk
         };
         var history = Field(data, "attack_history");
-        string count = "未知";
+        string count = unk;
         if (history.ValueKind == JsonValueKind.Null && flags.ValueKind == JsonValueKind.Object)
         {
-            count = "0 次";
+            count = L10n.T("0 次", "0", "0");
         }
         else if (history.ValueKind == JsonValueKind.Object)
         {
@@ -373,17 +428,24 @@ internal static class RemoteChecks
             var counts = total.ValueKind == JsonValueKind.Undefined
                 ? history.EnumerateObject().Select(p => p.Value).ToArray() : [total];
             if (counts.Length > 0 && counts.All(v => v.ValueKind == JsonValueKind.Number
-                && v.TryGetUInt32(out _))) count = counts.Sum(v => (long)v.GetUInt32()) + " 次";
+                && v.TryGetUInt32(out _)))
+            {
+                long sum = counts.Sum(v => (long)v.GetUInt32());
+                count = L10n.T($"{sum} 次", $"{sum}", $"{sum}");
+            }
         }
         string[] tags = [Flag("hosting"), Flag("proxy"), Flag("tor"), Flag("vpn")];
-        string level = tags.All(t => t == "未知") && count == "未知" ? "未知" : "信息";
-        return new("22", level, $"{AddressLabel(ip)}，托管 {tags[0]}，代理 {tags[1]}，Tor {tags[2]}，VPN {tags[3]}，" +
-            $"第三方滥用记录 {count}。仅供参考。", InternetSource);
+        string level = tags.All(t => t == unk) && count == unk ? "未知" : "信息";
+        string src = L10n.Current == AppLanguage.Zh ? InternetSource : "api.country.is, proxycheck.io";
+        return new("22", level, L10n.T(
+            $"{AddressLabel(ip)}，托管 {tags[0]}，代理 {tags[1]}，Tor {tags[2]}，VPN {tags[3]}，第三方滥用记录 {count}。仅供参考。",
+            $"{AddressLabel(ip)}: Hosting {tags[0]}, Proxy {tags[1]}, Tor {tags[2]}, VPN {tags[3]}, Abuse reports {count}. For reference only.",
+            $"{AddressLabel(ip)}: Хостинг {tags[0]}, Прокси {tags[1]}, Tor {tags[2]}, VPN {tags[3]}, Жалобы {count}. Только для справки."), src);
     }
 
     private static async Task<Finding> Measure(Tunnel tunnel, CancellationToken token)
     {
-        string stage = "代理连接";
+        string stage = L10n.T("代理连接", "Proxy CONNECT", "Подключение прокси");
         try
         {
             var clock = Stopwatch.StartNew();
@@ -391,28 +453,35 @@ internal static class RemoteChecks
             await proxy.WriteAsync("CONNECT claude.ai:443 HTTP/1.1\r\nHost: claude.ai:443\r\n\r\n"u8.ToArray(), token);
             await ReadConnect(proxy, token);
             long connect = clock.ElapsedMilliseconds;
-            stage = "TLS 握手";
+            stage = L10n.T("TLS 握手", "TLS handshake", "TLS-рукопожатие");
             using var tls = new SslStream(proxy);
             var options = Tunnel.TlsOptions();
             options.TargetHost = "claude.ai";
             await tls.AuthenticateAsClientAsync(options, token);
             long handshake = clock.ElapsedMilliseconds - connect;
-            stage = "等待首字节";
+            stage = L10n.T("等待首字节", "TTFB wait", "Ожидание первого байта");
             await tls.WriteAsync("HEAD / HTTP/1.1\r\nHost: claude.ai\r\nConnection: close\r\n\r\n"u8.ToArray(), token);
             var b = new byte[1];
             await tls.ReadExactlyAsync(b, token);
             if (b[0] != 'H') throw new InvalidDataException();
             long first = clock.ElapsedMilliseconds - handshake - connect;
-            string slow = connect >= handshake && connect >= first ? "代理连接" : handshake >= first ? "TLS 握手" : "首字节";
-            return new("16", "信息", $"代理 CONNECT {connect} ms，TLS {handshake} ms，首字节 {first} ms。耗时最长为{slow}。", "claude.ai");
+            string slow = connect >= handshake && connect >= first
+                ? L10n.T("代理连接", "Proxy CONNECT", "Подключение прокси")
+                : handshake >= first
+                    ? L10n.T("TLS 握手", "TLS handshake", "TLS-рукопожатие")
+                    : L10n.T("首字节", "TTFB", "Первый байт");
+            return new("16", "信息", L10n.T(
+                $"代理 CONNECT {connect} ms，TLS {handshake} ms，首字节 {first} ms。耗时最长为{slow}。",
+                $"Proxy CONNECT {connect} ms, TLS {handshake} ms, TTFB {first} ms. Slowest stage: {slow}.",
+                $"CONNECT {connect} мс, TLS {handshake} мс, первый байт {first} мс. Дольше всего: {slow}."), "claude.ai");
         }
         catch (OperationCanceledException)
         {
-            return new("16", "未知", $"{stage}超时或检测已取消。", "claude.ai");
+            return new("16", "未知", L10n.T($"{stage}超时或检测已取消。", $"{stage} timed out or cancelled.", $"{stage}: таймаут или отмена."), "claude.ai");
         }
         catch (Exception ex) when (ex is IOException or AuthenticationException or SocketException or InvalidDataException)
         {
-            return new("16", "未知", $"{stage}未完成。", "claude.ai");
+            return new("16", "未知", L10n.T($"{stage}未完成。", $"{stage} did not complete.", $"{stage} не завершено."), "claude.ai");
         }
     }
 
@@ -472,17 +541,26 @@ internal static class RemoteChecks
 
     internal static Finding ClassifyIpv6DirectProbe(IReadOnlyList<IPAddress> localGlobalV6, IPAddress? directEgressV6)
     {
-        const string source = "api6.ipify.org、icanhazip.com";
+        string source = L10n.Current == AppLanguage.Zh ? "api6.ipify.org、icanhazip.com" : "api6.ipify.org, icanhazip.com";
         if (directEgressV6 is not null)
             return new("27", "提醒",
-                $"本机存在可直连公网的 IPv6 出口（{directEgressV6}），建议在网卡关闭 IPv6 或确保代理完整接管双栈；受保护的 Claude 进程已由 WFP 封锁 IPv6。",
+                L10n.T(
+                    $"本机存在可直连公网的 IPv6 出口（{directEgressV6}），建议在网卡关闭 IPv6 或确保代理完整接管双栈；受保护的 Claude 进程已由 WFP 封锁 IPv6。",
+                    $"Host has direct public IPv6 egress ({directEgressV6}). Disable IPv6 on the NIC or ensure dual-stack proxying; protected Claude processes already block IPv6 via WFP.",
+                    $"На хосте есть прямой публичный выход IPv6 ({directEgressV6}). Отключите IPv6 на адаптере или проксируйте оба стека; для Claude IPv6 уже заблокирован WFP."),
                 source);
         if (localGlobalV6.Count > 0)
             return new("27", "通过",
-                $"本机检测到 {localGlobalV6.Count} 个公网 IPv6 地址，但直连公网 IPv6 探测未连通（已阻断或无公网路由）；受保护的 Claude 进程已由 WFP 封锁 IPv6。",
+                L10n.T(
+                    $"本机检测到 {localGlobalV6.Count} 个公网 IPv6 地址，但直连公网 IPv6 探测未连通（已阻断或无公网路由）；受保护的 Claude 进程已由 WFP 封锁 IPv6。",
+                    $"Detected {localGlobalV6.Count} public IPv6 address(es), but direct IPv6 egress failed (blocked or unrouted); protected Claude processes block IPv6 via WFP.",
+                    $"Обнаружено публичных адресов IPv6: {localGlobalV6.Count}, но прямой выход IPv6 недоступен; для Claude IPv6 заблокирован WFP."),
                 source);
         return new("27", "通过",
-            "本机未检测到公网 IPv6 地址，且直连 IPv6 探测无出口。",
+            L10n.T(
+                "本机未检测到公网 IPv6 地址，且直连 IPv6 探测无出口。",
+                "No public IPv6 address detected and direct IPv6 probe returned no egress.",
+                "Публичных адресов IPv6 не обнаружено, прямой выход IPv6 отсутствует."),
             source);
     }
 

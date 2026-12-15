@@ -14,6 +14,14 @@ public static class ExitPolicy
     public const string TierResidentialIsp = "住宅/ISP";
     public const string TierUnknown = "未知";
 
+    public static string DisplayTier(string? tier) => tier switch
+    {
+        TierResidentialIsp => L10n.T("住宅/ISP", "Residential / ISP", "Резидентный / ISP"),
+        TierCommercialDatacenter => L10n.T("商业机房", "Commercial Datacenter", "Коммерческий дата-центр"),
+        TierHighRiskDatacenter => L10n.T("高风险机房/数据中心", "High-Risk Datacenter", "Дата-центр (высокий риск)"),
+        _ => L10n.T("未知网络属性", "Unknown Network", "Неизвестная сеть")
+    };
+
     public static readonly string[] EcosystemDomains =
     [
         "claude.ai",
@@ -299,36 +307,60 @@ public static class ExitPolicy
         var violations = new List<string>();
 
         if (code.Length == 2 && UnsupportedCountries.Contains(code))
-            violations.Add($"出口地区 {code} 属于 Anthropic 不支持区域，存在封号风险");
+            violations.Add(L10n.T(
+                $"出口地区 {code} 属于 Anthropic 不支持区域，存在封号风险",
+                $"Exit region {code} is unsupported by Anthropic and carries high ban risk",
+                $"Регион выхода {code} не поддерживается Anthropic (высокий риск блокировки)"));
 
         if (!string.IsNullOrWhiteSpace(allowedCountries))
         {
             if (!ValidAllowedCountries(allowedCountries))
-                violations.Add("允许国家/地区白名单格式无效，已按严格模式阻断");
+                violations.Add(L10n.T(
+                    "允许国家/地区白名单格式无效，已按严格模式阻断",
+                    "Invalid allowed country/region whitelist format; blocked in strict mode",
+                    "Неверный формат белого списка стран/регионов; заблокировано в строгом режиме"));
             else
             {
                 var allowList = ParseAllowedCountries(allowedCountries);
                 if (code.Length != 2)
-                    violations.Add("未能识别当前出口国家/地区，无法核验地区白名单");
+                    violations.Add(L10n.T(
+                        "未能识别当前出口国家/地区，无法核验地区白名单",
+                        "Unable to determine current exit country/region for whitelist check",
+                        "Не удалось определить страну выхода для проверки белого списка"));
                 else if (!allowList.Contains(code, StringComparer.OrdinalIgnoreCase))
-                    violations.Add($"出口地区 {code} 不在允许列表（{string.Join(", ", allowList)}）内");
+                {
+                    string joined = string.Join(", ", allowList);
+                    violations.Add(L10n.T(
+                        $"出口地区 {code} 不在允许列表（{joined}）内",
+                        $"Exit region {code} is not in the allowed list ({joined})",
+                        $"Регион выхода {code} не входит в разрешённый список ({joined})"));
+                }
             }
         }
 
         if (!string.IsNullOrWhiteSpace(lockedExitIp))
         {
             if (!ValidLockedExitIp(lockedExitIp))
-                violations.Add("锁定出口 IP/CIDR 策略格式无效，已按严格模式阻断");
+                violations.Add(L10n.T(
+                    "锁定出口 IP/CIDR 策略格式无效，已按严格模式阻断",
+                    "Invalid locked exit IP/CIDR format; blocked in strict mode",
+                    "Неверный формат правила IP/CIDR выхода; заблокировано в строгом режиме"));
             else if (string.IsNullOrWhiteSpace(ip))
-                violations.Add("未获取到当前出口 IP，无法核验锁定出口策略");
+                violations.Add(L10n.T(
+                    "未获取到当前出口 IP，无法核验锁定出口策略",
+                    "Current exit IP unavailable; cannot verify locked exit policy",
+                    "Текущий IP выхода недоступен; невозможно проверить политику фиксации IP"));
             else if (!MatchesIpOrCidr(ip, lockedExitIp))
-                violations.Add($"当前出口 IP（{ip.Trim()}）与锁定策略（{lockedExitIp.Trim()}）不匹配");
+                violations.Add(L10n.T(
+                    $"当前出口 IP（{ip.Trim()}）与锁定策略（{lockedExitIp.Trim()}）不匹配",
+                    $"Current exit IP ({ip.Trim()}) does not match locked policy ({lockedExitIp.Trim()})",
+                    $"Текущий IP выхода ({ip.Trim()}) не соответствует правилу ({lockedExitIp.Trim()})"));
         }
 
         if (violations.Count > 0)
-            return new ExitPolicyVerdict(false, true, string.Join("；", violations) + "。", asnTier, geoAlert);
+            return new ExitPolicyVerdict(false, true, string.Join(L10n.T("；", "; ", "; "), violations) + L10n.T("。", ".", "."), asnTier, geoAlert);
 
-        return new ExitPolicyVerdict(true, false, "出口策略校验通过。", asnTier, geoAlert);
+        return new ExitPolicyVerdict(true, false, L10n.T("出口策略校验通过。", "Exit policy verified.", "Политика выхода пройдена."), asnTier, geoAlert);
     }
 
     public static string ClassifyAsn(string? asn, string? org)
@@ -387,12 +419,24 @@ public static class ExitPolicy
         // Sliding 2-hour window: >= 2 distinct countries
         int maxTwoHour = MaxDistinctInWindow(events, TimeSpan.FromHours(2), out var twoHourCountries);
         if (maxTwoHour >= 2)
-            return $"近 7 天内检测到 2 小时内跨 {maxTwoHour} 个国家/地区切换（{string.Join(" → ", twoHourCountries)}），存在高频跨区风控风险。";
+        {
+            string route = string.Join(" → ", twoHourCountries);
+            return L10n.T(
+                $"近 7 天内检测到 2 小时内跨 {maxTwoHour} 个国家/地区切换（{route}），存在高频跨区风控风险。",
+                $"Detected {maxTwoHour} exit regions within 2 hours ({route}) in the past 7 days — high geo-velocity risk.",
+                $"За 7 дней зафиксировано переключение между {maxTwoHour} регионами за 2 часа ({route}) — высокий риск антифрода.");
+        }
 
         // Sliding 24-hour window: >= 3 distinct countries
         int maxDay = MaxDistinctInWindow(events, TimeSpan.FromHours(24), out var dayCountries);
         if (maxDay >= 3)
-            return $"近 7 天内检测到 24 小时内跨 {maxDay} 个国家/地区切换（{string.Join(" → ", dayCountries)}），存在高频跨区风控风险。";
+        {
+            string route = string.Join(" → ", dayCountries);
+            return L10n.T(
+                $"近 7 天内检测到 24 小时内跨 {maxDay} 个国家/地区切换（{route}），存在高频跨区风控风险。",
+                $"Detected {maxDay} exit regions within 24 hours ({route}) in the past 7 days — high geo-velocity risk.",
+                $"За 7 дней зафиксировано переключение между {maxDay} регионами за 24 часа ({route}) — высокий риск антифрода.");
+        }
 
         return "";
     }
@@ -407,12 +451,21 @@ public static class ExitPolicy
         bool aligned = hours >= range.Min - 0.01 && hours <= range.Max + 0.01;
         string localLabel = FormatOffset(hours);
         if (aligned)
-            return (true, true, $"本机时区（{localLabel}）与出口地区 {code} 一致。");
+            return (true, true, L10n.T(
+                $"本机时区（{localLabel}）与出口地区 {code} 一致。",
+                $"Local timezone ({localLabel}) matches exit region {code}.",
+                $"Локальный часовой пояс ({localLabel}) соответствует региону выхода {code}."));
 
         string expected = Math.Abs(range.Min - range.Max) < 0.01
             ? FormatOffset(range.Min)
-            : $"{FormatOffset(range.Min)} 至 {FormatOffset(range.Max)}";
-        return (true, false, $"本机时区（{localLabel}）与出口地区 {code} 常见时区（{expected}）不一致，建议核查浏览器时区指纹。");
+            : L10n.T(
+                $"{FormatOffset(range.Min)} 至 {FormatOffset(range.Max)}",
+                $"{FormatOffset(range.Min)} to {FormatOffset(range.Max)}",
+                $"от {FormatOffset(range.Min)} до {FormatOffset(range.Max)}");
+        return (true, false, L10n.T(
+            $"本机时区（{localLabel}）与出口地区 {code} 常见时区（{expected}）不一致，建议核查浏览器时区指纹。",
+            $"Local timezone ({localLabel}) differs from typical {code} range ({expected}); check browser timezone fingerprint.",
+            $"Локальный часовой пояс ({localLabel}) не совпадает с поясами {code} ({expected}); проверьте отпечаток времени браузера."));
     }
 
     public static IpStabilityReport EvaluateIpStability(string? currentIp,
@@ -448,7 +501,7 @@ public static class ExitPolicy
         int d48 = set48h.Count;
         int d30 = set30d.Count;
         if (d30 == 0)
-            return new IpStabilityReport(0, 0, "未知", "暂无可用出口 IP 记录。", false);
+            return new IpStabilityReport(0, 0, "未知", L10n.T("暂无可用出口 IP 记录。", "No exit IP history recorded yet.", "История IP выхода пока отсутствует."), false);
 
         string tier = d30 switch
         {
@@ -457,17 +510,30 @@ public static class ExitPolicy
             <= 6 => "警告",
             _ => "严重"
         };
+        string tierDisplay = tier switch
+        {
+            "稳定" => L10n.T("稳定", "Stable", "Стабильно"),
+            "注意" => L10n.T("注意", "Notice", "Умеренно"),
+            "警告" => L10n.T("警告", "Warning", "Предупреждение"),
+            _ => L10n.T("严重", "Severe", "Критично")
+        };
 
         if (d48 >= 3)
         {
             string level = d30 >= 7 ? "严重" : "警告";
             return new IpStabilityReport(d48, d30, level,
-                $"48 小时内出口 IP 变动 {d48} 次，请检查节点是否自动轮换。近 30 天累计 {d30} 个不同出口 IP（{tier}）。", true);
+                L10n.T(
+                    $"48 小时内出口 IP 变动 {d48} 次，请检查节点是否自动轮换。近 30 天累计 {d30} 个不同出口 IP（{tierDisplay}）。",
+                    $"{d48} distinct exit IPs in the past 48h — check for auto-rotating nodes. {d30} distinct IPs over 30d ({tierDisplay}).",
+                    $"За 48 ч зафиксировано {d48} разных IP выхода — проверьте авторотацию узлов. За 30 дн.: {d30} IP ({tierDisplay})."), true);
         }
 
         bool warning = d30 >= 4;
         return new IpStabilityReport(d48, d30, tier,
-            $"近 30 天使用 {d30} 个出口 IP（{tier}），近 48 小时 {d48} 个。", warning);
+            L10n.T(
+                $"近 30 天使用 {d30} 个出口 IP（{tierDisplay}），近 48 小时 {d48} 个。",
+                $"{d30} exit IP(s) over 30d ({tierDisplay}); {d48} in the past 48h.",
+                $"За 30 дн. использовано {d30} IP выхода ({tierDisplay}), за 48 ч — {d48}."), warning);
     }
 
     public static (bool Suspicious, string MatchedKeyword) DetectSuspiciousTlsIssuer(string? issuer)

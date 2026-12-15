@@ -14,6 +14,7 @@ static void Check(bool pass, string name)
 {
     if (!pass) throw new InvalidOperationException(name);
 }
+L10n.SetLanguage(AppLanguage.Zh);
 WfpTests.Run();
 Console.WriteLine("PASS native WFP ABI, rule identities, port reservation and exact exceptions (offline)");
 ClaudeCodeCases.Run();

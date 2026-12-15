@@ -76,21 +76,27 @@ internal static class NetworkChecks
         {
             var defaults = adapters.Where(a => a.IsDefaultRoute).ToArray();
             if (defaults.Length != 1)
-                throw new AdapterError("未检测到接管默认路由的 VPN 虚拟网卡，请先连接 VPN 或手动选择虚拟网卡。");
+                throw new AdapterError(L10n.T(
+                    "未检测到接管默认路由的 VPN 虚拟网卡，请先连接 VPN 或手动选择虚拟网卡。",
+                    "No VPN virtual adapter holding the default route detected. Connect your VPN or select an adapter manually.",
+                    "Виртуальный VPN-адаптер с маршрутом по умолчанию не найден. Подключите VPN или выберите адаптер вручную."));
             return defaults[0];
         }
         var target = preferredName.Trim();
         return adapters.FirstOrDefault(a => a.Name.Equals(target, StringComparison.OrdinalIgnoreCase))
-            ?? throw new AdapterError("未找到活动中的指定 VPN 虚拟网卡，请确认 VPN 已连接。");
+            ?? throw new AdapterError(L10n.T(
+                "未找到活动中的指定 VPN 虚拟网卡，请确认 VPN 已连接。",
+                "Selected VPN virtual adapter is not active. Verify your VPN is connected.",
+                "Выбранный VPN-адаптер не активен. Убедитесь, что VPN подключён."));
     }
 
     public static void VerifyVirtualInterface(ulong luid, string adapterName)
     {
         if (luid == 0)
-            throw new AdapterError("所选 VPN 虚拟网卡已断开或不可用。");
+            throw new AdapterError(L10n.T("所选 VPN 虚拟网卡已断开或不可用。", "Selected VPN virtual adapter is disconnected or unavailable.", "Выбранный VPN-адаптер отключён или недоступен."));
         var row = new InterfaceRow { Luid = luid };
         if (GetIfEntry2(ref row) != 0 || !IsVirtualRow(in row))
-            throw new AdapterError("所选 VPN 虚拟网卡已断开或不可用。");
+            throw new AdapterError(L10n.T("所选 VPN 虚拟网卡已断开或不可用。", "Selected VPN virtual adapter is disconnected or unavailable.", "Выбранный VPN-адаптер отключён или недоступен."));
     }
 
     public static (string Protocol, string Endpoint, int Port, int OwnerPid, string ProcessName)? DetectLocalProxy()
@@ -128,9 +134,15 @@ internal static class NetworkChecks
                 throw new AdapterError(error);
             int owner = LocalPorts.Owner(port);
             if (owner <= 0)
-                throw new AdapterError($"本机系统代理端口 127.0.0.1:{port} 当前无监听进程。");
+                throw new AdapterError(L10n.T(
+                    $"本机系统代理端口 127.0.0.1:{port} 当前无监听进程。",
+                    $"No process is currently listening on system proxy port 127.0.0.1:{port}.",
+                    $"На порту системного прокси 127.0.0.1:{port} сейчас нет активного процесса."));
             if (IsProtectedSelf(owner))
-                throw new AdapterError("本机代理端口不能指向 RouteProtect 专用代理或 Claude 自身。");
+                throw new AdapterError(L10n.T(
+                    "本机代理端口不能指向 RouteProtect 专用代理或 Claude 自身。",
+                    "Local proxy port cannot point to ProxyProtect's own dedicated proxy or Claude.",
+                    "Порт локального прокси не может указывать на выделенный прокси ProxyProtect или сам Claude."));
             return ("http", port, owner, LocalPorts.OwnerProcessName(port) ?? "");
         }
         else
@@ -138,9 +150,15 @@ internal static class NetworkChecks
             var (proto, port) = ParseLoopbackProxyEndpoint(settings.ProxyEndpoint, settings.ProxyProtocol);
             int owner = LocalPorts.Owner(port);
             if (owner <= 0)
-                throw new AdapterError($"指定的本机代理端口 127.0.0.1:{port} 当前无监听进程。");
+                throw new AdapterError(L10n.T(
+                    $"指定的本机代理端口 127.0.0.1:{port} 当前无监听进程。",
+                    $"No process is currently listening on local proxy port 127.0.0.1:{port}.",
+                    $"На указанном локальном порту прокси 127.0.0.1:{port} нет активного процесса."));
             if (IsProtectedSelf(owner))
-                throw new AdapterError("本机代理端口不能指向 RouteProtect 专用代理或 Claude 自身。");
+                throw new AdapterError(L10n.T(
+                    "本机代理端口不能指向 RouteProtect 专用代理或 Claude 自身。",
+                    "Local proxy port cannot point to ProxyProtect's own dedicated proxy or Claude.",
+                    "Порт локального прокси не может указывать на выделенный прокси ProxyProtect или сам Claude."));
             return (proto, port, owner, LocalPorts.OwnerProcessName(port) ?? "");
         }
     }
@@ -148,8 +166,12 @@ internal static class NetworkChecks
     internal static (string Protocol, int Port) ParseLoopbackProxyEndpoint(string raw, string? defaultProtocol)
     {
         string text = raw.Trim();
+        string badProtoMsg = L10n.T(
+            "仅支持本机 HTTP 或 SOCKS5 代理地址（如 127.0.0.1:7890）。",
+            "Only local HTTP or SOCKS5 proxy addresses are supported (e.g. 127.0.0.1:7890).",
+            "Поддерживаются только локальные HTTP или SOCKS5 прокси (например, 127.0.0.1:7890).");
         if (text.Length == 0 || text.Any(char.IsControl) || text.Contains('@') || text.Contains(' '))
-            throw new AdapterError("仅支持本机 HTTP 或 SOCKS5 代理地址（如 127.0.0.1:7890）。");
+            throw new AdapterError(badProtoMsg);
 
         string proto = (defaultProtocol ?? "").Trim().ToLowerInvariant() is "socks" or "socks5" ? "socks" : "http";
         int schemeIdx = text.IndexOf("://", StringComparison.Ordinal);
@@ -160,19 +182,22 @@ internal static class NetworkChecks
             {
                 "http" => "http",
                 "socks" or "socks5" => "socks",
-                _ => throw new AdapterError("仅支持本机 HTTP 或 SOCKS5 代理地址（如 127.0.0.1:7890）。")
+                _ => throw new AdapterError(badProtoMsg)
             };
             text = text[(schemeIdx + 3)..];
         }
         if (text.Contains('/'))
-            throw new AdapterError("仅支持本机 HTTP 或 SOCKS5 代理地址（如 127.0.0.1:7890）。");
+            throw new AdapterError(badProtoMsg);
         var pair = text.Split(':', 2);
         if (pair.Length != 2 ||
             !(pair[0] == "127.0.0.1" || pair[0].Equals("localhost", StringComparison.OrdinalIgnoreCase)) ||
             pair[1].Length == 0 || pair[1][0] == '0' ||
             !int.TryParse(pair[1], NumberStyles.None, CultureInfo.InvariantCulture, out int port) ||
             port is < 1 or > 65535)
-            throw new AdapterError("仅支持本机回环地址与有效端口（127.0.0.1:端口 或 localhost:端口）。");
+            throw new AdapterError(L10n.T(
+                "仅支持本机回环地址与有效端口（127.0.0.1:端口 或 localhost:端口）。",
+                "Only loopback addresses with a valid port are supported (127.0.0.1:port or localhost:port).",
+                "Поддерживаются только адреса loopback с корректным портом (127.0.0.1:порт или localhost:порт)."));
         return (proto, port);
     }
 
@@ -190,24 +215,24 @@ internal static class NetworkChecks
     private static bool TryReadSystemProxyPort(out int port, out string error)
     {
         port = 0;
-        error = "无法读取系统代理设置。";
+        error = L10n.T("无法读取系统代理设置。", "Unable to read Windows System Proxy settings.", "Не удалось прочитать настройки системного прокси Windows.");
         using var policy = Registry.LocalMachine.OpenSubKey(
             @"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings");
         if (policy?.GetValue("ProxySettingsPerUser") is 0)
         {
-            error = "系统使用计算机级代理策略，无法验证用户级代理。";
+            error = L10n.T("系统使用计算机级代理策略，无法验证用户级代理。", "Windows uses machine-wide proxy policy; per-user proxy cannot be verified.", "В системе действует политика прокси уровня компьютера; пользовательский прокси не проверяется.");
             return false;
         }
         using var key = Registry.CurrentUser.OpenSubKey(
             @"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
         if (key?.GetValue("ProxyEnable") is not 1)
         {
-            error = "系统代理已关闭。请开启代理客户端的系统代理，或手动指定本机代理端口。";
+            error = L10n.T("系统代理已关闭。请开启代理客户端的系统代理，或手动指定本机代理端口。", "System Proxy is disabled. Enable it in your proxy client or enter a local proxy port.", "Системный прокси отключён. Включите его в прокси-клиенте или укажите локальный порт вручную.");
             return false;
         }
         if (!string.IsNullOrWhiteSpace(key.GetValue("AutoConfigURL") as string))
         {
-            error = "检测到 PAC 配置。请切换到固定的本机系统代理，或手动指定本机代理端口。";
+            error = L10n.T("检测到 PAC 配置。请切换到固定的本机系统代理，或手动指定本机代理端口。", "PAC script detected. Switch to a fixed local System Proxy or enter a local proxy port.", "Обнаружен PAC-скрипт. Переключитесь на фиксированный системный прокси или укажите порт вручную.");
             return false;
         }
         string text = (key.GetValue("ProxyServer") as string)?.Trim() ?? "";
@@ -221,7 +246,7 @@ internal static class NetworkChecks
             var split = field.Split('=', 2);
             if (split.Length != 2 || !seen.Add(split[0]) || !TryParseLoopbackHostPort(split[1], out int p))
             {
-                error = "系统代理未指向本机固定端口。请检查代理设置或手动指定端口。";
+                error = L10n.T("系统代理未指向本机固定端口。请检查代理设置或手动指定端口。", "System Proxy does not point to a fixed local port. Check settings or specify a port.", "Системный прокси не указывает на фиксированный локальный порт.");
                 return false;
             }
             switch (split[0].ToLowerInvariant())
@@ -230,7 +255,7 @@ internal static class NetworkChecks
                 case "https": httpsPort = p; break;
                 case "socks": case "ftp": break;
                 default:
-                    error = "系统代理未指向本机固定端口。请检查代理设置或手动指定端口。";
+                    error = L10n.T("系统代理未指向本机固定端口。请检查代理设置或手动指定端口。", "System Proxy does not point to a fixed local port. Check settings or specify a port.", "Системный прокси не указывает на фиксированный локальный порт.");
                     return false;
             }
         }
@@ -239,7 +264,7 @@ internal static class NetworkChecks
             port = httpPort;
             return true;
         }
-        error = "系统代理未同时指向同一本机 HTTP/HTTPS 端口。请检查设置或手动指定端口。";
+        error = L10n.T("系统代理未同时指向同一本机 HTTP/HTTPS 端口。请检查设置或手动指定端口。", "System Proxy HTTP and HTTPS do not point to the same local port. Check settings or specify a port.", "HTTP и HTTPS в системном прокси указывают на разные локальные порты.");
         return false;
     }
 
@@ -262,7 +287,7 @@ internal static class NetworkChecks
             {
                 if (snapshot.UpstreamOwnerPid <= 0 || LocalPorts.Owner(snapshot.Port) != snapshot.UpstreamOwnerPid ||
                     IsProtectedSelf(snapshot.UpstreamOwnerPid))
-                    throw new AdapterError("本机代理监听进程已退出或发生变化。");
+                    throw new AdapterError(L10n.T("本机代理监听进程已退出或发生变化。", "Local proxy listener exited or changed.", "Процесс локального прокси завершился или изменился."));
                 if (string.IsNullOrWhiteSpace(settings.ProxyEndpoint))
                     VerifySystemProxyRegistry(snapshot.Port, snapshot.UpstreamOwnerPid);
                 return "";
@@ -280,14 +305,14 @@ internal static class NetworkChecks
                 owner = LocalPorts.Owner(snapshot.Port);
                 if (owner == 0 || (snapshot.UpstreamOwnerPid > 0 && owner != snapshot.UpstreamOwnerPid) ||
                     !LocalPorts.IsCore(snapshot.Port, "v2rayN"))
-                    throw new AdapterError("Xray 代理端口必须由受支持的内核监听。");
+                    throw new AdapterError(L10n.T("Xray 代理端口必须由受支持的内核监听。", "Xray proxy port must be owned by a supported core process.", "Порт Xray должен принадлежать поддерживаемому ядру."));
             }
             else
             {
                 owner = LocalPorts.Owner(snapshot.ApiPort);
                 if (owner == 0 || owner != LocalPorts.Owner(snapshot.Port) || snapshot.Port == snapshot.ApiPort ||
                     !LocalPorts.IsCore(snapshot.ApiPort, settings.Client))
-                    throw new AdapterError("代理与控制端口必须由同一个受支持的内核监听。");
+                    throw new AdapterError(L10n.T("代理与控制端口必须由同一个受支持的内核监听。", "Proxy and controller ports must be owned by the same supported core process.", "Порты прокси и управления должны принадлежать одному поддерживаемому ядру."));
             }
 
             if (settings.Client == "v2rayN")
@@ -297,7 +322,7 @@ internal static class NetworkChecks
                 try
                 {
                     if (!processes.Any(p => p.SessionId == self.SessionId && !p.HasExited))
-                        throw new AdapterError("当前会话的 v2rayN 已退出。");
+                        throw new AdapterError(L10n.T("当前会话的 v2rayN 已退出。", "v2rayN is no longer running in this session.", "v2rayN завершил работу в текущем сеансе."));
                 }
                 finally { foreach (var process in processes) process.Dispose(); }
             }
@@ -307,7 +332,7 @@ internal static class NetworkChecks
             return "";
         }
         catch (AdapterError) { throw; }
-        catch { throw new AdapterError("无法验证本机代理状态或活动网络接口。"); }
+        catch { throw new AdapterError(L10n.T("无法验证本机代理状态或活动网络接口。", "Unable to verify local proxy state or active network interface.", "Не удалось проверить состояние локального прокси или сетевого интерфейса.")); }
     }
 
     private static void VerifySystemProxyRegistry(int port, int owner)
@@ -315,7 +340,7 @@ internal static class NetworkChecks
         using var policy = Registry.LocalMachine.OpenSubKey(
             @"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings");
         if (policy?.GetValue("ProxySettingsPerUser") is 0)
-            throw new AdapterError("系统使用计算机级代理策略，无法验证用户级代理。");
+            throw new AdapterError(L10n.T("系统使用计算机级代理策略，无法验证用户级代理。", "Windows uses machine-wide proxy policy; per-user proxy cannot be verified.", "В системе действует политика прокси уровня компьютера; пользовательский прокси не проверяется."));
         using var key = Registry.CurrentUser.OpenSubKey(
             @"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
         VerifyProxy(key?.GetValue("ProxyEnable") is 1,
@@ -326,9 +351,9 @@ internal static class NetworkChecks
     internal static void VerifyProxy(bool enabled, string? server, string? pac, int port,
         Func<int, bool>? sameCore = null)
     {
-        if (!enabled) throw new AdapterError("系统代理已关闭。请开启所选客户端的系统代理。");
+        if (!enabled) throw new AdapterError(L10n.T("系统代理已关闭。请开启所选客户端的系统代理。", "System Proxy is disabled. Enable System Proxy in your selected client.", "Системный прокси отключён. Включите его в выбранном клиенте."));
         if (!string.IsNullOrWhiteSpace(pac))
-            throw new AdapterError("检测到 PAC 配置。请切换到固定的本机系统代理。");
+            throw new AdapterError(L10n.T("检测到 PAC 配置。请切换到固定的本机系统代理。", "PAC script detected. Switch to a fixed local System Proxy.", "Обнаружен PAC-скрипт. Переключитесь на фиксированный локальный прокси."));
         bool Matches(string value) =>
             value == $"127.0.0.1:{port}" || value.Equals($"localhost:{port}", StringComparison.OrdinalIgnoreCase);
         bool LocalEndpoint(string value) =>
@@ -337,11 +362,12 @@ internal static class NetworkChecks
         if (Matches(text)) return;
         var fields = text.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string mismatchMsg = L10n.T("系统代理与所选客户端的监听地址不匹配。", "System Proxy does not match the selected client's listening address.", "Системный прокси не соответствует адресу выбранного клиента.");
         foreach (string field in fields)
         {
             var split = field.Split('=', 2);
             if (split.Length != 2 || !names.Add(split[0]))
-                throw new AdapterError("系统代理与所选客户端的监听地址不匹配。");
+                throw new AdapterError(mismatchMsg);
             bool valid = split[0].ToLowerInvariant() switch
             {
                 "http" or "https" => Matches(split[1]),
@@ -349,10 +375,10 @@ internal static class NetworkChecks
                 _ => false
             };
             if (!valid)
-                throw new AdapterError("系统代理与所选客户端的监听地址不匹配。");
+                throw new AdapterError(mismatchMsg);
         }
         if (!names.Contains("http") || !names.Contains("https"))
-            throw new AdapterError("系统代理未同时覆盖 HTTP 与 HTTPS。");
+            throw new AdapterError(L10n.T("系统代理未同时覆盖 HTTP 与 HTTPS。", "System Proxy does not cover both HTTP and HTTPS.", "Системный прокси не покрывает одновременно HTTP и HTTPS."));
     }
 
     internal static string TunUplink(string expected)
@@ -361,7 +387,7 @@ internal static class NetworkChecks
         // no connection, DNS lookup or test packet is generated.
         int first = BestInterface(IPAddress.Parse("23.0.0.1"));
         if (first != BestInterface(IPAddress.Parse("151.101.0.1")) || IsHardware(first))
-            throw new AdapterError("TUN 未接管默认路由或存在多个出口。");
+            throw new AdapterError(L10n.T("TUN 未接管默认路由或存在多个出口。", "TUN does not hold the default route or multiple uplinks exist.", "TUN не перехватывает маршрут по умолчанию или обнаружено несколько выходов."));
         var up = NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up && n.Supports(NetworkInterfaceComponent.IPv4))
             .ToArray();
@@ -369,14 +395,14 @@ internal static class NetworkChecks
         if (tun == null || tun.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
             (expected != "" && !tun.Name.Equals(expected, StringComparison.OrdinalIgnoreCase)) ||
             (expected == "" && !KnownTun(tun)))
-            throw new AdapterError("活动虚拟网卡与代理客户端的 TUN 不匹配。");
+            throw new AdapterError(L10n.T("活动虚拟网卡与代理客户端的 TUN 不匹配。", "Active virtual adapter does not match the proxy client's TUN interface.", "Активный виртуальный адаптер не соответствует TUN-интерфейсу клиента."));
         var physical = up.Where(n =>
         {
             var ip = n.GetIPProperties();
             return ip.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork) &&
                 IsHardware(ip.GetIPv4Properties().Index);
         }).ToArray();
-        if (physical.Length != 1) throw new AdapterError("无法确定唯一活动的物理上联网卡。");
+        if (physical.Length != 1) throw new AdapterError(L10n.T("无法确定唯一活动的物理上联网卡。", "Unable to identify a single active physical uplink adapter.", "Не удалось определить единственный активный физический сетевой адаптер."));
         return physical[0].Name;
     }
 
@@ -391,26 +417,26 @@ internal static class NetworkChecks
     {
         try
         {
-            if (!GuardProtocol.PublicIp(server)) throw new AdapterError("节点解析到本地、保留或虚拟地址。");
+            if (!GuardProtocol.PublicIp(server)) throw new AdapterError(L10n.T("节点解析到本地、保留或虚拟地址。", "Node resolved to a local, reserved, or virtual address.", "Узел разрешился в локальный, зарезервированный или виртуальный адрес."));
             if (bindName == "")
             {
                 if (!IsHardware(BestInterface(server)))
-                    throw new AdapterError("节点路由经过虚拟网卡。请检查是否需要启用 TUN 模式。");
+                    throw new AdapterError(L10n.T("节点路由经过虚拟网卡。请检查是否需要启用 TUN 模式。", "Node route passes through a virtual adapter. Check whether TUN mode should be enabled.", "Маршрут до узла идёт через виртуальный адаптер. Проверьте режим TUN."));
                 return;
             }
             var nic = NetworkInterface.GetAllNetworkInterfaces().SingleOrDefault(n =>
                 n.OperationalStatus == OperationalStatus.Up && n.Name.Equals(bindName, StringComparison.OrdinalIgnoreCase));
-            if (nic == null) throw new AdapterError("绑定的物理网卡已断开。");
+            if (nic == null) throw new AdapterError(L10n.T("绑定的物理网卡已断开。", "Bound physical uplink adapter is disconnected.", "Привязанный физический сетевой адаптер отключён."));
             var props = nic.GetIPProperties();
             int index = server.AddressFamily == AddressFamily.InterNetwork
                 ? props.GetIPv4Properties().Index : props.GetIPv6Properties().Index;
             if (!IsHardware(index) ||
                 GetBestRoute2(0, index, 0, SockAddr(server), 0, out var route, out _) != 0 ||
                 route.InterfaceIndex != index)
-                throw new AdapterError("节点无法通过指定物理网卡出站。");
+                throw new AdapterError(L10n.T("节点无法通过指定物理网卡出站。", "Node cannot egress through the specified physical adapter.", "Узел не может выходить через указанный физический адаптер."));
         }
         catch (AdapterError) { throw; }
-        catch { throw new AdapterError("无法验证节点出站路由。"); }
+        catch { throw new AdapterError(L10n.T("无法验证节点出站路由。", "Unable to verify outbound route to node.", "Не удалось проверить исходящий маршрут до узла.")); }
     }
 
     private static bool IsVirtualRow(in InterfaceRow row) =>
@@ -420,14 +446,14 @@ internal static class NetworkChecks
     {
         var row = new InterfaceRow { InterfaceIndex = index };
         if (index <= 0 || GetIfEntry2(ref row) != 0 || row.OperStatus != 1)
-            throw new AdapterError("当前接口不可用。");
+            throw new AdapterError(L10n.T("当前接口不可用。", "Network interface is unavailable.", "Сетевой интерфейс недоступен."));
         return (row.Flags & 1) != 0;
     }
 
     internal static int BestInterface(IPAddress destination)
     {
         if (GetBestInterfaceEx(SockAddr(destination), out int index) != 0 || index <= 0)
-            throw new AdapterError("找不到有效的出站路由。");
+            throw new AdapterError(L10n.T("找不到有效的出站路由。", "No valid outbound route found.", "Действующий исходящий маршрут не найден."));
         return index;
     }
 

@@ -159,7 +159,7 @@ public static class DesktopCleanup
         if (hasReparse)
         {
             return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                "检测到目标目录树内包含符号链接或目录联接（ReparsePoint），已拒绝清理。");
+                L10n.T("检测到目标目录树内包含符号链接或目录联接（ReparsePoint），已拒绝清理。", "Symlink or junction (ReparsePoint) detected inside target tree; cleanup refused.", "В целевом каталоге обнаружена символическая ссылка (ReparsePoint); очистка отклонена."));
         }
 
         long totalBytes = 0;
@@ -171,7 +171,7 @@ public static class DesktopCleanup
             if (subReparse)
             {
                 return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                    "检测到子目录包含符号链接或目录联接（ReparsePoint），已拒绝清理。");
+                    L10n.T("检测到子目录包含符号链接或目录联接（ReparsePoint），已拒绝清理。", "Symlink or junction (ReparsePoint) detected in subdirectory; cleanup refused.", "В подкаталоге обнаружена символическая ссылка (ReparsePoint); очистка отклонена."));
             }
         }
         foreach (var file in targetFiles)
@@ -185,16 +185,23 @@ public static class DesktopCleanup
         if (configReparse)
         {
             return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                "检测到 config.json 为符号链接，已拒绝清理。");
+                L10n.T("检测到 config.json 为符号链接，已拒绝清理。", "config.json is a symlink; cleanup refused.", "config.json является символической ссылкой; очистка отклонена."));
         }
 
         string[] preserved = FindPreservedFiles(root);
         int count = targetNames.Count + (configKeys.Length > 0 ? 1 : 0);
         string summary = count == 0
-            ? "未发现需要清理的 Claude Desktop 登录与缓存残留。"
-            : $"只读扫描完成：发现 {targetNames.Count} 项缓存/会话残留（约 {FormatBytes(totalBytes)}）" +
-              (configKeys.Length > 0 ? $" 及 {configKeys.Length} 个 config.json 登录键" : "") +
-              $"；将完整保留 {preserved.Length} 项关键配置文件。";
+            ? L10n.T("未发现需要清理的 Claude Desktop 登录与缓存残留。", "No Claude Desktop login or cache leftovers found to clean.", "Остаточных файлов входа и кэша Claude Desktop не обнаружено.")
+            : L10n.T(
+                $"只读扫描完成：发现 {targetNames.Count} 项缓存/会话残留（约 {FormatBytes(totalBytes)}）" +
+                  (configKeys.Length > 0 ? $" 及 {configKeys.Length} 个 config.json 登录键" : "") +
+                  $"；将完整保留 {preserved.Length} 项关键配置文件。",
+                $"Read-only scan complete: found {targetNames.Count} cache/session item(s) (~{FormatBytes(totalBytes)})" +
+                  (configKeys.Length > 0 ? $" and {configKeys.Length} config.json login key(s)" : "") +
+                  $"; {preserved.Length} critical config file(s) will be preserved.",
+                $"Сканирование завершено: найдено {targetNames.Count} элементов кэша/сеанса (~{FormatBytes(totalBytes)})" +
+                  (configKeys.Length > 0 ? $" и {configKeys.Length} ключей входа config.json" : "") +
+                  $"; {preserved.Length} важных файлов будут сохранены.");
 
         return new DesktopCleanupReport(false, discovered, root, targetNames.Count, totalBytes,
             [.. targetNames], configKeys, preserved, summary);
@@ -211,25 +218,27 @@ public static class DesktopCleanup
         if (running)
         {
             return new DesktopCleanupReport(false, discovered, rootPath ?? "", 0, 0, [], [], [],
-                "Claude Desktop 正在运行，请先完全退出后再执行登录残留清理。");
+                L10n.T("Claude Desktop 正在运行，请先完全退出后再执行登录残留清理。", "Claude Desktop is running. Quit it completely before cleaning login leftovers.", "Claude Desktop запущен. Полностью закройте его перед очисткой."));
         }
 
         if (string.IsNullOrWhiteSpace(rootPath))
         {
             return new DesktopCleanupReport(false, discovered, "", 0, 0, [], [], [],
-                "未指定要清理的 Claude Desktop 数据目录，已拒绝清理。");
+                L10n.T("未指定要清理的 Claude Desktop 数据目录，已拒绝清理。", "No Claude Desktop data directory specified; cleanup refused.", "Каталог данных Claude Desktop не указан; очистка отклонена."));
         }
 
         if (!TryResolveTargetRoot(rootPath, discovered, out string root, out string resolveErr))
         {
             return new DesktopCleanupReport(false, discovered, "", 0, 0, [], [], [],
-                string.IsNullOrEmpty(resolveErr) ? "目标目录不在受信任的 Claude Desktop 数据目录列表中，已拒绝清理。" : resolveErr);
+                string.IsNullOrEmpty(resolveErr)
+                    ? L10n.T("目标目录不在受信任的 Claude Desktop 数据目录列表中，已拒绝清理。", "Target directory is not in the trusted Claude Desktop root list; cleanup refused.", "Целевой каталог не входит в список доверенных каталогов Claude Desktop; отклонено.")
+                    : resolveErr);
         }
 
         if (!NoReparsePointsInChain(root) || ContainsForbiddenSegment(root))
         {
             return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], [],
-                "目标目录路径不受信任或包含符号链接，已中止清理。");
+                L10n.T("目标目录路径不受信任或包含符号链接，已中止清理。", "Target directory path is untrusted or contains a symlink; cleanup aborted.", "Путь к каталогу не доверен или содержит символическую ссылку; отменено."));
         }
 
         // Pre-validate the entire target tree for reparse points BEFORE deleting a single byte.
@@ -237,7 +246,7 @@ public static class DesktopCleanup
         if (hasTopReparse)
         {
             return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                "检测到目标目录包含符号链接或目录联接（ReparsePoint），已中止清理且未删除任何文件。");
+                L10n.T("检测到目标目录包含符号链接或目录联接（ReparsePoint），已中止清理且未删除任何文件。", "ReparsePoint detected in target directory; aborted with zero files deleted.", "Обнаружена символическая ссылка (ReparsePoint); очистка отменена, файлы не удалялись."));
         }
 
         foreach (var dir in targetDirs)
@@ -246,7 +255,7 @@ public static class DesktopCleanup
             if (subReparse)
             {
                 return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                    "检测到目标子目录树内存在符号链接或目录联接（ReparsePoint），已中止清理且未删除任何文件。");
+                    L10n.T("检测到目标子目录树内存在符号链接或目录联接（ReparsePoint），已中止清理且未删除任何文件。", "ReparsePoint detected in target subtree; aborted with zero files deleted.", "В подкаталоге обнаружена символическая ссылка; очистка отменена, файлы не удалялись."));
             }
         }
         foreach (var file in targetFiles)
@@ -254,7 +263,7 @@ public static class DesktopCleanup
             if (IsReparsePoint(file))
             {
                 return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                    "检测到目标文件为符号链接，已中止清理且未删除任何文件。");
+                    L10n.T("检测到目标文件为符号链接，已中止清理且未删除任何文件。", "Target file is a symlink; aborted with zero files deleted.", "Целевой файл является символической ссылкой; очистка отменена."));
             }
         }
 
@@ -262,7 +271,7 @@ public static class DesktopCleanup
         if (File.Exists(configPath) && IsReparsePoint(configPath))
         {
             return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                "检测到 config.json 为符号链接，已中止清理且未删除任何文件。");
+                L10n.T("检测到 config.json 为符号链接，已中止清理且未删除任何文件。", "config.json is a symlink; aborted with zero files deleted.", "config.json является символической ссылкой; очистка отменена."));
         }
 
         // Hash all existing preserved files BEFORE deletion.
@@ -270,7 +279,7 @@ public static class DesktopCleanup
         if (preservedReparse)
         {
             return new DesktopCleanupReport(false, discovered, root, 0, 0, [], [], FindPreservedFiles(root),
-                "检测到保留配置文件为符号链接，已中止清理。");
+                L10n.T("检测到保留配置文件为符号链接，已中止清理。", "Preserved config file is a symlink; cleanup aborted.", "Сохраняемый файл конфигурации является символической ссылкой; отменено."));
         }
 
         var deletedTargets = new List<string>();
@@ -341,14 +350,24 @@ public static class DesktopCleanup
         {
             return new DesktopCleanupReport(false, discovered, root, deletedTargets.Count, reclaimedBytes,
                 [.. deletedTargets], strippedKeys, preservedList,
-                "清理后保留文件完整性校验异常，请立即核查 Claude Desktop 配置文件。");
+                L10n.T("清理后保留文件完整性校验异常，请立即核查 Claude Desktop 配置文件。", "Post-cleanup integrity check failed for preserved files; inspect Claude Desktop config immediately.", "Ошибка проверки целостности сохранённых файлов; немедленно проверьте конфигурацию Claude Desktop."));
         }
 
         string summary = failures == 0
-            ? $"清理完成：已移除 {deletedTargets.Count} 项残留（释放 {FormatBytes(reclaimedBytes)}）" +
-              (strippedKeys.Length > 0 ? $"，并从 config.json 清除 {strippedKeys.Length} 个登录键" : "") +
-              $"；{preservedList.Length} 项关键配置 SHA-256 校验未变更。"
-            : $"清理部分完成：已移除 {deletedTargets.Count} 项残留（释放 {FormatBytes(reclaimedBytes)}），{failures} 项因占用或权限未删除；保留配置完整性已验证。";
+            ? L10n.T(
+                $"清理完成：已移除 {deletedTargets.Count} 项残留（释放 {FormatBytes(reclaimedBytes)}）" +
+                  (strippedKeys.Length > 0 ? $"，并从 config.json 清除 {strippedKeys.Length} 个登录键" : "") +
+                  $"；{preservedList.Length} 项关键配置 SHA-256 校验未变更。",
+                $"Cleanup complete: removed {deletedTargets.Count} item(s) ({FormatBytes(reclaimedBytes)} reclaimed)" +
+                  (strippedKeys.Length > 0 ? $" and stripped {strippedKeys.Length} config.json login key(s)" : "") +
+                  $"; {preservedList.Length} preserved config(s) verified intact by SHA-256.",
+                $"Очистка завершена: удалено {deletedTargets.Count} элементов (освобождено {FormatBytes(reclaimedBytes)})" +
+                  (strippedKeys.Length > 0 ? $" и очищено {strippedKeys.Length} ключей входа в config.json" : "") +
+                  $"; целостность {preservedList.Length} сохранённых файлов подтверждена SHA-256.")
+            : L10n.T(
+                $"清理部分完成：已移除 {deletedTargets.Count} 项残留（释放 {FormatBytes(reclaimedBytes)}），{failures} 项因占用或权限未删除；保留配置完整性已验证。",
+                $"Partial cleanup: removed {deletedTargets.Count} item(s) ({FormatBytes(reclaimedBytes)} reclaimed), {failures} skipped (locked or permission denied); preserved files verified intact.",
+                $"Частичная очистка: удалено {deletedTargets.Count} элементов ({FormatBytes(reclaimedBytes)}), пропущено {failures} (заняты или нет прав); сохранённые файлы не повреждены.");
 
         return new DesktopCleanupReport(true, discovered, root, deletedTargets.Count, reclaimedBytes,
             [.. deletedTargets], strippedKeys, preservedList, summary);
@@ -360,7 +379,7 @@ public static class DesktopCleanup
         error = "";
         if (discovered.Length == 0)
         {
-            error = "未检测到可清理的 Claude Desktop 本地数据目录。";
+            error = L10n.T("未检测到可清理的 Claude Desktop 本地数据目录。", "No Claude Desktop local data directory found.", "Локальный каталог данных Claude Desktop не найден.");
             return false;
         }
         if (string.IsNullOrWhiteSpace(requested))
@@ -370,7 +389,7 @@ public static class DesktopCleanup
         }
         if (!TryNormalizeFixedLocalPath(requested, out string full) || ContainsForbiddenSegment(full))
         {
-            error = "指定路径不受信任，已拒绝访问。";
+            error = L10n.T("指定路径不受信任，已拒绝访问。", "Specified path is untrusted; access refused.", "Указанный путь не является доверенным; доступ отклонён.");
             return false;
         }
         foreach (var root in discovered)
@@ -381,7 +400,7 @@ public static class DesktopCleanup
                 return true;
             }
         }
-        error = "指定目录不在已发现的 Claude Desktop 数据目录范围内，已拒绝清理。";
+        error = L10n.T("指定目录不在已发现的 Claude Desktop 数据目录范围内，已拒绝清理。", "Specified directory is outside discovered Claude Desktop roots; cleanup refused.", "Указанный каталог не входит в обнаруженные каталоги Claude Desktop; отклонено.");
         return false;
     }
 

@@ -37,18 +37,18 @@ public static class DesktopProxyPolicy
         string? machinePolicySubKey = null)
     {
         if (port is < 30000 or > 46000)
-            return (false, false, "专用通道端口无效（需位于 30000-46000）。");
+            return (false, false, L10n.T("专用通道端口无效（需位于 30000-46000）。", "Invalid dedicated tunnel port (must be 30000-46000).", "Неверный порт выделенного туннеля (30000–46000)."));
 
         string targetUrl = $"http://127.0.0.1:{port}";
 
         try
         {
             if (HasMachinePolicy(machineHive, machinePolicySubKey))
-                return (false, true, "检测到 HKLM\\SOFTWARE\\Policies\\Claude 存在管理员代理策略，已放弃覆盖。");
+                return (false, true, L10n.T("检测到 HKLM\\SOFTWARE\\Policies\\Claude 存在管理员代理策略，已放弃覆盖。", "Machine-wide HKLM\\SOFTWARE\\Policies\\Claude policy detected; skipping override.", "Обнаружена политика администратора HKLM\\SOFTWARE\\Policies\\Claude; перезапись отменена."));
 
             string? userPac = ReadStringValue(userHive, userPolicySubKey, ValueEgressProxyPacUrl);
             if (!string.IsNullOrWhiteSpace(userPac))
-                return (false, true, "检测到用户策略已配置 egressProxyPacUrl，已放弃覆盖以免冲突。");
+                return (false, true, L10n.T("检测到用户策略已配置 egressProxyPacUrl，已放弃覆盖以免冲突。", "Existing egressProxyPacUrl policy detected; skipping override to avoid conflict.", "Обнаружена политика egressProxyPacUrl; перезапись пропущена во избежание конфликта."));
 
             var (hasCurrent, currentUrl) = ReadOptionalStringValue(userHive, userPolicySubKey, ValueEgressProxyUrl);
             var (hasMarker, _, _, ownedUrl) = ReadOwnership(userHive, ownershipSubKey);
@@ -56,13 +56,13 @@ public static class DesktopProxyPolicy
             if (hasMarker)
             {
                 if (!string.Equals(currentUrl ?? "", ownedUrl, StringComparison.OrdinalIgnoreCase))
-                    return (false, true, "检测到 egressProxyUrl 已被外部修改，已放弃覆盖。");
+                    return (false, true, L10n.T("检测到 egressProxyUrl 已被外部修改，已放弃覆盖。", "egressProxyUrl was modified externally; skipping override.", "Параметр egressProxyUrl изменён извне; перезапись пропущена."));
 
                 using var policyKey = userHive.CreateSubKey(userPolicySubKey, writable: true);
                 using var markerKey = userHive.CreateSubKey(ownershipSubKey, writable: true);
                 policyKey.SetValue(ValueEgressProxyUrl, targetUrl, RegistryValueKind.String);
                 markerKey.SetValue(MarkerUrl, targetUrl, RegistryValueKind.String);
-                return (true, false, $"已更新 Claude Desktop 注册表出口策略至 {targetUrl}。");
+                return (true, false, L10n.T($"已更新 Claude Desktop 注册表出口策略至 {targetUrl}。", $"Updated Claude Desktop registry egress policy to {targetUrl}.", $"Политика выхода реестра Claude Desktop обновлена на {targetUrl}."));
             }
 
             using (var markerKey = userHive.CreateSubKey(ownershipSubKey, writable: true))
@@ -77,11 +77,11 @@ public static class DesktopProxyPolicy
                 policyKey.SetValue(ValueEgressProxyUrl, targetUrl, RegistryValueKind.String);
             }
 
-            return (true, false, $"已通过官方注册表策略将 Claude Desktop 出口锁定至 {targetUrl}。");
+            return (true, false, L10n.T($"已通过官方注册表策略将 Claude Desktop 出口锁定至 {targetUrl}。", $"Locked Claude Desktop egress to {targetUrl} via official registry policy.", $"Выход Claude Desktop зафиксирован на {targetUrl} через политику реестра."));
         }
         catch
         {
-            return (false, false, "写入 Claude Desktop 注册表代理策略失败，请检查当前用户注册表权限。");
+            return (false, false, L10n.T("写入 Claude Desktop 注册表代理策略失败，请检查当前用户注册表权限。", "Failed to write Claude Desktop registry proxy policy; check HKCU permissions.", "Ошибка записи политики реестра Claude Desktop; проверьте права доступа."));
         }
     }
 
@@ -94,18 +94,18 @@ public static class DesktopProxyPolicy
         {
             var (hasMarker, existed, previous, ownedUrl) = ReadOwnership(userHive, ownershipSubKey);
             if (!hasMarker)
-                return (true, false, "未检测到由 ProxyProtect-Claude 写入的 Claude Desktop 注册表策略。");
+                return (true, false, L10n.T("未检测到由 ProxyProtect-Claude 写入的 Claude Desktop 注册表策略。", "No ProxyProtect-Claude registry policy found to restore.", "Политика реестра от ProxyProtect-Claude не обнаружена."));
 
             var (hasCurrent, currentUrl) = ReadOptionalStringValue(userHive, userPolicySubKey, ValueEgressProxyUrl);
             if (!hasCurrent && !existed)
             {
                 TryDeleteEmptySubKey(userHive, userPolicySubKey);
                 userHive.DeleteSubKeyTree(ownershipSubKey, throwOnMissingSubKey: false);
-                return (true, false, "Claude Desktop 注册表策略已为空，已清理所有权标记。");
+                return (true, false, L10n.T("Claude Desktop 注册表策略已为空，已清理所有权标记。", "Claude Desktop registry policy is already empty; ownership marker cleared.", "Политика реестра Claude Desktop уже пуста; метка владения очищена."));
             }
 
             if (!string.Equals(currentUrl ?? "", ownedUrl, StringComparison.OrdinalIgnoreCase))
-                return (false, true, "检测到 egressProxyUrl 已被外部修改，已保留外部配置未强制回滚。");
+                return (false, true, L10n.T("检测到 egressProxyUrl 已被外部修改，已保留外部配置未强制回滚。", "egressProxyUrl was modified externally; keeping external value without forced rollback.", "egressProxyUrl изменён извне; внешнее значение сохранено."));
 
             if (existed)
             {
@@ -123,12 +123,12 @@ public static class DesktopProxyPolicy
 
             userHive.DeleteSubKeyTree(ownershipSubKey, throwOnMissingSubKey: false);
             return (true, false, existed
-                ? "已恢复原有的 Claude Desktop 注册表代理策略。"
-                : "已移除 ProxyProtect-Claude 写入的 Claude Desktop 注册表代理策略。");
+                ? L10n.T("已恢复原有的 Claude Desktop 注册表代理策略。", "Restored previous Claude Desktop registry proxy policy.", "Предыдущая политика реестра Claude Desktop восстановлена.")
+                : L10n.T("已移除 ProxyProtect-Claude 写入的 Claude Desktop 注册表代理策略。", "Removed ProxyProtect-Claude registry proxy policy.", "Политика реестра ProxyProtect-Claude удалена."));
         }
         catch
         {
-            return (false, false, "恢复 Claude Desktop 注册表代理策略失败，请检查权限。");
+            return (false, false, L10n.T("恢复 Claude Desktop 注册表代理策略失败，请检查权限。", "Failed to restore Claude Desktop registry proxy policy; check permissions.", "Ошибка восстановления политики реестра Claude Desktop; проверьте права."));
         }
     }
 
@@ -155,23 +155,23 @@ public static class DesktopProxyPolicy
 
             string detail;
             if (machineManaged)
-                detail = "检测到 HKLM 企业级 Claude 代理策略生效，ProxyProtect-Claude 不会覆盖管理员策略。";
+                detail = L10n.T("检测到 HKLM 企业级 Claude 代理策略生效，ProxyProtect-Claude 不会覆盖管理员策略。", "HKLM enterprise Claude proxy policy active; ProxyProtect-Claude will not override admin policy.", "Активна корпоративная политика HKLM; ProxyProtect-Claude не перезаписывает её.");
             else if (pacConflict)
-                detail = "检测到用户级 egressProxyPacUrl 策略，存在 PAC 冲突，已跳过自动覆盖。";
+                detail = L10n.T("检测到用户级 egressProxyPacUrl 策略，存在 PAC 冲突，已跳过自动覆盖。", "User egressProxyPacUrl PAC conflict detected; auto-override skipped.", "Обнаружен конфликт с пользовательским egressProxyPacUrl; перезапись пропущена.");
             else if (ownedMismatch)
-                detail = "检测到 HKCU egressProxyUrl 已被外部修改，与 ProxyProtect-Claude 接管值不一致。";
+                detail = L10n.T("检测到 HKCU egressProxyUrl 已被外部修改，与 ProxyProtect-Claude 接管值不一致。", "HKCU egressProxyUrl was modified externally and differs from ProxyProtect-Claude's value.", "HKCU egressProxyUrl изменён извне и отличается от значения ProxyProtect-Claude.");
             else if (active)
-                detail = $"官方注册表出口策略已启用（{currentUserUrl}）。";
+                detail = L10n.T($"官方注册表出口策略已启用（{currentUserUrl}）。", $"Official registry egress policy active ({currentUserUrl}).", $"Официальная политика реестра активна ({currentUserUrl}).");
             else if (!string.IsNullOrWhiteSpace(currentUserUrl))
-                detail = $"检测到外部设置的 HKCU egressProxyUrl（{currentUserUrl}），尚未由本工具接管。";
+                detail = L10n.T($"检测到外部设置的 HKCU egressProxyUrl（{currentUserUrl}），尚未由本工具接管。", $"External HKCU egressProxyUrl detected ({currentUserUrl}); not managed by ProxyProtect-Claude.", $"Обнаружен внешний HKCU egressProxyUrl ({currentUserUrl}); не управляется приложением.");
             else
-                detail = "未启用 Claude Desktop 注册表出口策略。";
+                detail = L10n.T("未启用 Claude Desktop 注册表出口策略。", "Claude Desktop registry egress policy is not enabled.", "Политика реестра Claude Desktop не включена.");
 
             return new DesktopPolicyStatus(active, current, machineManaged, externalConflict, detail);
         }
         catch
         {
-            return new DesktopPolicyStatus(false, "", false, false, "无法读取 Claude Desktop 注册表策略状态。");
+            return new DesktopPolicyStatus(false, "", false, false, L10n.T("无法读取 Claude Desktop 注册表策略状态。", "Unable to read Claude Desktop registry policy status.", "Не удалось прочитать статус политики реестра Claude Desktop."));
         }
     }
 

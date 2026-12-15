@@ -45,7 +45,9 @@ public sealed partial class DesktopController
                     prior = store.Recall();
                     var stamp = EnvironmentStamp.Capture(value.NodeKey, value.Mode, Settings);
                     if (prior is { } before && before.Changes(stamp) is { Length: > 0 } changes)
-                        store.Append("环境变化",changes + "已变化，建议重新检测。");
+                        store.Append(
+                            L10n.T("环境变化", "Env Changed", "Смена среды"),
+                            L10n.T($"{changes}已变化，建议重新检测。", $"{changes} changed; re-verification recommended.", $"Изменилось: {changes}; рекомендуется повторная проверка."));
                     store.Remember(stamp);
                 }
                 string incomingAlert = value.Alert;
@@ -122,7 +124,7 @@ public sealed partial class DesktopController
     private async Task<string> RunDiagnostics(string selector)
     {
         string[] ids = CheckCatalog.Select(selector);
-        if (ids.Length == 0) throw new ArgumentException("未知的检查项目。");
+        if (ids.Length == 0) throw new ArgumentException(L10n.T("未知的检查项目。", "Unknown diagnostic check.", "Неизвестный пункт проверки."));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(32));
         var ct = deadline.Token;
@@ -164,12 +166,12 @@ public sealed partial class DesktopController
                             try { return (await RemoteChecks.RunStatusViaLocalProxy(proxy.Port, proxy.Owner, ct)).Stamp(); }
                             catch (Exception) when (!ct.IsCancellationRequested)
                             {
-                                return (empty with { Level = "未知", Detail = "通道已关闭或检测未完成。" }).Stamp();
+                                return (empty with { Level = "未知", Detail = L10n.T("通道已关闭或检测未完成。", "Tunnel closed or check did not complete.", "Туннель закрыт или проверка не завершена.") }).Stamp();
                             }
                         }
-                        return (empty with { Level = "未知", Detail = "没有可用的专用通道或本机代理，已跳过联网请求。" }).Stamp();
+                        return (empty with { Level = "未知", Detail = L10n.T("没有可用的专用通道或本机代理，已跳过联网请求。", "No dedicated tunnel or local proxy available; online check skipped.", "Нет доступного туннеля или локального прокси; онлайн-проверка пропущена.") }).Stamp();
                     }
-                    return (empty with { Level = "未知", Detail = "没有可用的专用通道，已跳过联网请求。" }).Stamp();
+                    return (empty with { Level = "未知", Detail = L10n.T("没有可用的专用通道，已跳过联网请求。", "No active dedicated tunnel; online check skipped.", "Нет активного выделенного туннеля; онлайн-проверка пропущена.") }).Stamp();
                 }
                 if (id == "25")
                 {
@@ -179,11 +181,13 @@ public sealed partial class DesktopController
                             ? parsed : null;
                         var res = await StunProbe.ProbeAsync(exitIp, ct);
                         string level = !res.Ran ? "未知" : res.LeaksDirect ? (state.RulesOk ? "提醒" : "异常") : "通过";
-                        return new Finding("25", level, res.Summary, "stun.miwifi.com、stun.chat.bilibili.com、stun.cloudflare.com、stun.l.google.com").Stamp();
+                        return new Finding("25", level, res.Summary, L10n.Current == AppLanguage.Zh
+                            ? "stun.miwifi.com、stun.chat.bilibili.com、stun.cloudflare.com、stun.l.google.com"
+                            : "stun.miwifi.com, stun.chat.bilibili.com, stun.cloudflare.com, stun.l.google.com").Stamp();
                     }
                     catch (Exception) when (!ct.IsCancellationRequested)
                     {
-                        return (empty with { Level = "未知", Detail = "UDP STUN 探测未完成。" }).Stamp();
+                        return (empty with { Level = "未知", Detail = L10n.T("UDP STUN 探测未完成。", "UDP STUN probe did not complete.", "Проверка UDP STUN не завершена.") }).Stamp();
                     }
                 }
                 if (id == "27")
@@ -191,24 +195,28 @@ public sealed partial class DesktopController
                     try { return (await RemoteChecks.RunIpv6DirectProbeAsync(ct)).Stamp(); }
                     catch (Exception) when (!ct.IsCancellationRequested)
                     {
-                        return (empty with { Level = "未知", Detail = "公网 IPv6 直连探测未完成。" }).Stamp();
+                        return (empty with { Level = "未知", Detail = L10n.T("公网 IPv6 直连探测未完成。", "Public IPv6 direct probe did not complete.", "Проверка прямого IPv6 не завершена.") }).Stamp();
                     }
                 }
                 try { return (await RemoteChecks.Run(id,view.Tunnel,ct)).Stamp(); }
                 catch (Exception) when (!ct.IsCancellationRequested)
                 {
-                    return (empty with { Level = "未知", Detail = "通道已关闭或检测未完成。" }).Stamp();
+                    return (empty with { Level = "未知", Detail = L10n.T("通道已关闭或检测未完成。", "Tunnel closed or check did not complete.", "Туннель закрыт или проверка не завершена.") }).Stamp();
                 }
             }
             found.AddRange(await Task.WhenAll(ids.Where(CheckCatalog.Remote).Select(Online)));
             ct.ThrowIfCancellationRequested();
             lock (resultSync)
             {
-                if (version != generation) return "环境发生变化，已丢弃本次结果，请重新检测。";
+                if (version != generation) return L10n.T("环境发生变化，已丢弃本次结果，请重新检测。", "Environment changed; results discarded. Please re-run.", "Среда изменилась; результаты сброшены. Повторите проверку.");
                 foreach (var item in found) results[item.Id] = item;
             }
             int warnings = found.Count(row => row.Level is "提醒" or "异常");
-            return $"已检查 {found.Count} 项，提醒或异常 {warnings} 项，未知 {found.Count(row => row.Level == "未知")} 项。";
+            int unknown = found.Count(row => row.Level == "未知");
+            return L10n.T(
+                $"已检查 {found.Count} 项，提醒或异常 {warnings} 项，未知 {unknown} 项。",
+                $"Checked {found.Count} item(s): {warnings} warning/alert, {unknown} unknown.",
+                $"Проверено пунктов: {found.Count}, предупреждений/ошибок: {warnings}, неизвестно: {unknown}.");
         }
         finally { diagnosticGate.Release(); }
     }
@@ -216,16 +224,17 @@ public sealed partial class DesktopController
     public Task<string> DiagnoseAsync(string selector) => Task.Run(async () =>
     {
         try { return await RunDiagnostics(selector); }
-        catch (OperationCanceledException) { return "检测超时或已取消，请重新检测。"; }
-        catch { return "检测未完成，请检查本机权限后重试。"; }
+        catch (OperationCanceledException) { return L10n.T("检测超时或已取消，请重新检测。", "Diagnostic timed out or was cancelled. Please retry.", "Время проверки истекло или она отменена. Повторите попытку."); }
+        catch { return L10n.T("检测未完成，请检查本机权限后重试。", "Diagnostic did not complete. Check local permissions and retry.", "Проверка не завершена. Проверьте локальные права и повторите."); }
     });
 
     // Include only allowlisted fields. Never serialize Dashboard, Settings,
     // configuration, recorded free-form text or exception messages.
     private static readonly JsonSerializerOptions Format = new()
     {
-        WriteIndented = true, Encoder = JavaScriptEncoder.Create(UnicodeRanges.BasicLatin, UnicodeRanges.CjkUnifiedIdeographs,
-            UnicodeRanges.CjkSymbolsandPunctuation, UnicodeRanges.HalfwidthandFullwidthForms, UnicodeRanges.GeneralPunctuation)
+        WriteIndented = true, Encoder = JavaScriptEncoder.Create(UnicodeRanges.BasicLatin, UnicodeRanges.Cyrillic,
+            UnicodeRanges.CjkUnifiedIdeographs, UnicodeRanges.CjkSymbolsandPunctuation,
+            UnicodeRanges.HalfwidthandFullwidthForms, UnicodeRanges.GeneralPunctuation)
     };
     public string Report() => Report(null, null);
     internal string Report(string? selector, string? summary)
@@ -234,7 +243,14 @@ public sealed partial class DesktopController
         var ids = selector == null ? null : CheckCatalog.Select(selector);
         var rows = Findings.Where(row => ids == null || ids.Contains(row.Id)).ToArray();
         LogEntry[] recent;
-        try { recent = Logs.Where(x => x.Status is "已阻断" or "手动阻断" or "状态未知" or "环境变化" or "出口记录" or "出口变化").Take(12).ToArray(); }
+        try
+        {
+            recent = Logs.Where(x => x.Status is
+                "已阻断" or "手动阻断" or "状态未知" or "环境变化" or "出口记录" or "出口变化" or
+                "Blocked" or "Manual Block" or "Unknown" or "Env Changed" or "Exit Record" or "Exit Changed" or
+                "Заблокировано" or "Ручная блокировка" or "Неизвестно" or "Смена среды" or "Запись выхода" or "Смена выхода")
+                .Take(12).ToArray();
+        }
         catch { recent = []; }
         return JsonSerializer.Serialize(new
         {

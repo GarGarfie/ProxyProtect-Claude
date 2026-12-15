@@ -92,7 +92,10 @@ public static class DiagnosticPipe
             // Standalone local mode never starts a session or touches an active lease.
             using var standalone = new DesktopController(new Storage(readOnly: true));
             var summary = await standalone.DiagnoseAsync(selector);
-            return standalone.Report(selector, "独立模式，未连接同目录的桌面端。未运行外部请求。" + summary);
+            return standalone.Report(selector, L10n.T(
+                "独立模式，未连接同目录的桌面端。未运行外部请求。",
+                "Standalone mode (desktop app in this folder not connected; no online checks run). ",
+                "Автономный режим (приложение в этой папке не запущено; онлайн-проверки не выполнялись). ") + summary);
         }
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out int pid) || !Peer(pid,"ProxyProtect-Claude.exe"))
             throw new IOException();
@@ -136,10 +139,10 @@ public static class DiagnosticPipe
             try { await pipe.ConnectAsync(connectMs, timer.Token); }
             catch (TimeoutException)
             {
-                return new(false, "Offline", 0, "同目录的 ProxyProtect-Claude 桌面端未运行。");
+                return new(false, "Offline", 0, L10n.T("同目录的 ProxyProtect-Claude 桌面端未运行。", "ProxyProtect-Claude desktop app in this folder is not running.", "Настольное приложение ProxyProtect-Claude из этой папки не запущено."));
             }
             if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out int pid) || !Peer(pid, "ProxyProtect-Claude.exe"))
-                return new(false, "Offline", 0, "同目录的 ProxyProtect-Claude 桌面端未运行或程序路径不匹配。");
+                return new(false, "Offline", 0, L10n.T("同目录的 ProxyProtect-Claude 桌面端未运行或程序路径不匹配。", "ProxyProtect-Claude desktop app is not running or path mismatch.", "Настольное приложение ProxyProtect-Claude не запущено или путь не совпадает."));
             await GuardProtocol.Write(pipe, "__channel", timer.Token);
             var header = new byte[4];
             await pipe.ReadExactlyAsync(header, timer.Token);
@@ -147,11 +150,11 @@ public static class DiagnosticPipe
             if (len is <= 0 or > 128 * 1024) throw new InvalidDataException();
             var data = new byte[len];
             await pipe.ReadExactlyAsync(data, timer.Token);
-            return JsonSerializer.Deserialize<ChannelInfo>(data) ?? new(false, "Unknown", 0, "无法解析桌面端通道状态。");
+            return JsonSerializer.Deserialize<ChannelInfo>(data) ?? new(false, "Unknown", 0, L10n.T("无法解析桌面端通道状态。", "Unable to parse desktop tunnel status.", "Не удалось разобрать статус туннеля."));
         }
         catch
         {
-            return new(false, "Offline", 0, "无法连接同目录的 ProxyProtect-Claude 桌面端。");
+            return new(false, "Offline", 0, L10n.T("无法连接同目录的 ProxyProtect-Claude 桌面端。", "Unable to connect to ProxyProtect-Claude desktop app.", "Не удалось подключиться к ProxyProtect-Claude."));
         }
     }
 }

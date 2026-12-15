@@ -61,6 +61,7 @@ public sealed record Settings
     public string AllowedCountries { get; init; } = "";
     public string LockedExitIp { get; init; } = "";
     public bool SyncDesktopProxyPolicy { get; init; } = false;
+    public string Language { get; init; } = "";
 }
 
 public sealed class ProxySnapshot

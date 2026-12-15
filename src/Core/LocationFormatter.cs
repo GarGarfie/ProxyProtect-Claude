@@ -4,7 +4,7 @@ namespace RouteProtect.Core;
 
 public static class LocationFormatter
 {
-    private static readonly Dictionary<string, string> Countries = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, string> CountriesZh = new(StringComparer.OrdinalIgnoreCase)
     {
         ["TW"] = "台湾", ["HK"] = "香港", ["MO"] = "澳门", ["JP"] = "日本", ["US"] = "美国",
         ["SG"] = "新加坡", ["KR"] = "韩国", ["GB"] = "英国", ["UK"] = "英国", ["DE"] = "德国", ["FR"] = "法国",
@@ -34,27 +34,87 @@ public static class LocationFormatter
         ["JM"] = "牙买加", ["TT"] = "特立尼达和多巴哥", ["BS"] = "巴哈马", ["BM"] = "百慕大", ["KY"] = "开曼群岛"
     };
 
-    private static readonly Dictionary<string, string> CountryNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, string> CountriesEn = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Taiwan"] = "台湾", ["Hong Kong"] = "香港", ["Macau"] = "澳门", ["Macao"] = "澳门",
-        ["Japan"] = "日本", ["United States"] = "美国", ["Singapore"] = "新加坡",
-        ["South Korea"] = "韩国", ["Korea"] = "韩国", ["Republic of Korea"] = "韩国",
-        ["United Kingdom"] = "英国", ["Germany"] = "德国", ["France"] = "法国",
-        ["Netherlands"] = "荷兰", ["Canada"] = "加拿大", ["Australia"] = "澳大利亚",
-        ["New Zealand"] = "新西兰", ["Switzerland"] = "瑞士", ["Sweden"] = "瑞典",
-        ["Norway"] = "挪威", ["Finland"] = "芬兰", ["Denmark"] = "丹麦",
-        ["Ireland"] = "爱尔兰", ["Italy"] = "意大利", ["Spain"] = "西班牙",
-        ["Poland"] = "波兰", ["Austria"] = "奥地利", ["Belgium"] = "比利时",
-        ["Czechia"] = "捷克", ["Czech Republic"] = "捷克", ["Portugal"] = "葡萄牙",
-        ["Romania"] = "罗马尼亚", ["Turkey"] = "土耳其", ["Israel"] = "以色列",
-        ["United Arab Emirates"] = "阿联酋", ["India"] = "印度", ["Thailand"] = "泰国",
-        ["Malaysia"] = "马来西亚", ["Vietnam"] = "越南", ["Philippines"] = "菲律宾",
-        ["Indonesia"] = "印度尼西亚", ["Brazil"] = "巴西", ["Mexico"] = "墨西哥",
-        ["Argentina"] = "阿根廷", ["Chile"] = "智利", ["South Africa"] = "南非",
-        ["Russia"] = "俄罗斯", ["Ukraine"] = "乌克兰", ["China"] = "中国"
+        ["TW"] = "Taiwan", ["HK"] = "Hong Kong", ["MO"] = "Macao", ["JP"] = "Japan", ["US"] = "United States",
+        ["SG"] = "Singapore", ["KR"] = "South Korea", ["GB"] = "United Kingdom", ["UK"] = "United Kingdom", ["DE"] = "Germany", ["FR"] = "France",
+        ["NL"] = "Netherlands", ["CA"] = "Canada", ["AU"] = "Australia", ["NZ"] = "New Zealand", ["CH"] = "Switzerland",
+        ["SE"] = "Sweden", ["NO"] = "Norway", ["FI"] = "Finland", ["DK"] = "Denmark", ["IE"] = "Ireland",
+        ["IT"] = "Italy", ["ES"] = "Spain", ["PL"] = "Poland", ["AT"] = "Austria", ["BE"] = "Belgium",
+        ["CZ"] = "Czechia", ["PT"] = "Portugal", ["RO"] = "Romania", ["TR"] = "Turkey", ["IL"] = "Israel",
+        ["AE"] = "United Arab Emirates", ["IN"] = "India", ["TH"] = "Thailand", ["MY"] = "Malaysia", ["VN"] = "Vietnam",
+        ["PH"] = "Philippines", ["ID"] = "Indonesia", ["BR"] = "Brazil", ["MX"] = "Mexico", ["AR"] = "Argentina",
+        ["CL"] = "Chile", ["ZA"] = "South Africa", ["RU"] = "Russia", ["UA"] = "Ukraine", ["CN"] = "China",
+        ["BG"] = "Bulgaria", ["GR"] = "Greece", ["HU"] = "Hungary", ["SK"] = "Slovakia", ["SI"] = "Slovenia",
+        ["HR"] = "Croatia", ["RS"] = "Serbia", ["EE"] = "Estonia", ["LV"] = "Latvia", ["LT"] = "Lithuania",
+        ["IS"] = "Iceland", ["LU"] = "Luxembourg", ["CY"] = "Cyprus", ["MT"] = "Malta", ["MD"] = "Moldova",
+        ["AL"] = "Albania", ["BA"] = "Bosnia and Herzegovina", ["MK"] = "North Macedonia", ["ME"] = "Montenegro", ["BY"] = "Belarus",
+        ["GE"] = "Georgia", ["AM"] = "Armenia", ["AZ"] = "Azerbaijan", ["KZ"] = "Kazakhstan", ["UZ"] = "Uzbekistan",
+        ["KG"] = "Kyrgyzstan", ["MN"] = "Mongolia", ["SA"] = "Saudi Arabia", ["QA"] = "Qatar", ["KW"] = "Kuwait",
+        ["BH"] = "Bahrain", ["OM"] = "Oman", ["JO"] = "Jordan", ["LB"] = "Lebanon", ["IQ"] = "Iraq",
+        ["IR"] = "Iran", ["SY"] = "Syria", ["EG"] = "Egypt", ["MA"] = "Morocco", ["TN"] = "Tunisia",
+        ["DZ"] = "Algeria", ["NG"] = "Nigeria", ["KE"] = "Kenya", ["GH"] = "Ghana", ["ET"] = "Ethiopia",
+        ["CO"] = "Colombia", ["PE"] = "Peru", ["UY"] = "Uruguay", ["EC"] = "Ecuador", ["VE"] = "Venezuela",
+        ["PA"] = "Panama", ["CR"] = "Costa Rica", ["DO"] = "Dominican Republic", ["PR"] = "Puerto Rico", ["CU"] = "Cuba",
+        ["PK"] = "Pakistan", ["BD"] = "Bangladesh", ["LK"] = "Sri Lanka", ["NP"] = "Nepal", ["KH"] = "Cambodia",
+        ["LA"] = "Laos", ["MM"] = "Myanmar", ["BN"] = "Brunei", ["KP"] = "North Korea", ["AD"] = "Andorra",
+        ["LI"] = "Liechtenstein", ["MC"] = "Monaco", ["SM"] = "San Marino", ["GI"] = "Gibraltar", ["IM"] = "Isle of Man",
+        ["JE"] = "Jersey", ["GG"] = "Guernsey", ["FO"] = "Faroe Islands", ["GL"] = "Greenland", ["BO"] = "Bolivia",
+        ["PY"] = "Paraguay", ["GT"] = "Guatemala", ["SV"] = "El Salvador", ["HN"] = "Honduras", ["NI"] = "Nicaragua",
+        ["JM"] = "Jamaica", ["TT"] = "Trinidad and Tobago", ["BS"] = "Bahamas", ["BM"] = "Bermuda", ["KY"] = "Cayman Islands"
     };
 
-    private static readonly Dictionary<string, string> Cities = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, string> CountriesRu = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["TW"] = "Тайвань", ["HK"] = "Гонконг", ["MO"] = "Макао", ["JP"] = "Япония", ["US"] = "США",
+        ["SG"] = "Сингапур", ["KR"] = "Южная Корея", ["GB"] = "Великобритания", ["UK"] = "Великобритания", ["DE"] = "Германия", ["FR"] = "Франция",
+        ["NL"] = "Нидерланды", ["CA"] = "Канада", ["AU"] = "Австралия", ["NZ"] = "Новая Зеландия", ["CH"] = "Швейцария",
+        ["SE"] = "Швеция", ["NO"] = "Норвегия", ["FI"] = "Финляндия", ["DK"] = "Дания", ["IE"] = "Ирландия",
+        ["IT"] = "Италия", ["ES"] = "Испания", ["PL"] = "Польша", ["AT"] = "Австрия", ["BE"] = "Бельгия",
+        ["CZ"] = "Чехия", ["PT"] = "Португалия", ["RO"] = "Румыния", ["TR"] = "Турция", ["IL"] = "Израиль",
+        ["AE"] = "ОАЭ", ["IN"] = "Индия", ["TH"] = "Таиланд", ["MY"] = "Малайзия", ["VN"] = "Вьетнам",
+        ["PH"] = "Филиппины", ["ID"] = "Индонезия", ["BR"] = "Бразилия", ["MX"] = "Мексика", ["AR"] = "Аргентина",
+        ["CL"] = "Чили", ["ZA"] = "ЮАР", ["RU"] = "Россия", ["UA"] = "Украина", ["CN"] = "Китай",
+        ["BG"] = "Болгария", ["GR"] = "Греция", ["HU"] = "Венгрия", ["SK"] = "Словакия", ["SI"] = "Словения",
+        ["HR"] = "Хорватия", ["RS"] = "Сербия", ["EE"] = "Эстония", ["LV"] = "Латвия", ["LT"] = "Литва",
+        ["IS"] = "Исландия", ["LU"] = "Люксембург", ["CY"] = "Кипр", ["MT"] = "Мальта", ["MD"] = "Молдова",
+        ["AL"] = "Албания", ["BA"] = "Босния и Герцеговина", ["MK"] = "Северная Македония", ["ME"] = "Черногория", ["BY"] = "Беларусь",
+        ["GE"] = "Грузия", ["AM"] = "Армения", ["AZ"] = "Азербайджан", ["KZ"] = "Казахстан", ["UZ"] = "Узбекистан",
+        ["KG"] = "Киргизия", ["MN"] = "Монголия", ["SA"] = "Саудовская Аравия", ["QA"] = "Катар", ["KW"] = "Кувейт",
+        ["BH"] = "Бахрейн", ["OM"] = "Оман", ["JO"] = "Иордания", ["LB"] = "Ливан", ["IQ"] = "Ирак",
+        ["IR"] = "Иран", ["SY"] = "Сирия", ["EG"] = "Египет", ["MA"] = "Марокко", ["TN"] = "Тунис",
+        ["DZ"] = "Алжир", ["NG"] = "Нигерия", ["KE"] = "Кения", ["GH"] = "Гана", ["ET"] = "Эфиопия",
+        ["CO"] = "Колумбия", ["PE"] = "Перу", ["UY"] = "Уругвай", ["EC"] = "Эквадор", ["VE"] = "Венесуэла",
+        ["PA"] = "Панама", ["CR"] = "Коста-Рика", ["DO"] = "Доминикана", ["PR"] = "Пуэрто-Рико", ["CU"] = "Куба",
+        ["PK"] = "Пакистан", ["BD"] = "Бангладеш", ["LK"] = "Шри-Ланка", ["NP"] = "Непал", ["KH"] = "Камбоджа",
+        ["LA"] = "Лаос", ["MM"] = "Мьянма", ["BN"] = "Бруней", ["KP"] = "КНДР", ["AD"] = "Андорра",
+        ["LI"] = "Лихтенштейн", ["MC"] = "Монако", ["SM"] = "Сан-Марино", ["GI"] = "Гибралтар", ["IM"] = "Остров Мэн",
+        ["JE"] = "Джерси", ["GG"] = "Гернси", ["FO"] = "Фарерские о-ва", ["GL"] = "Гренландия", ["BO"] = "Боливия",
+        ["PY"] = "Парагвай", ["GT"] = "Гватемала", ["SV"] = "Сальвадор", ["HN"] = "Гондурас", ["NI"] = "Никарагуа",
+        ["JM"] = "Ямайка", ["TT"] = "Тринидад и Тобаго", ["BS"] = "Багамы", ["BM"] = "Бермуды", ["KY"] = "Каймановы о-ва"
+    };
+
+    private static readonly Dictionary<string, string> EnglishNameToCode = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Taiwan"] = "TW", ["Hong Kong"] = "HK", ["Macau"] = "MO", ["Macao"] = "MO",
+        ["Japan"] = "JP", ["United States"] = "US", ["Singapore"] = "SG",
+        ["South Korea"] = "KR", ["Korea"] = "KR", ["Republic of Korea"] = "KR",
+        ["United Kingdom"] = "GB", ["Germany"] = "DE", ["France"] = "FR",
+        ["Netherlands"] = "NL", ["Canada"] = "CA", ["Australia"] = "AU",
+        ["New Zealand"] = "NZ", ["Switzerland"] = "CH", ["Sweden"] = "SE",
+        ["Norway"] = "NO", ["Finland"] = "FI", ["Denmark"] = "DK",
+        ["Ireland"] = "IE", ["Italy"] = "IT", ["Spain"] = "ES",
+        ["Poland"] = "PL", ["Austria"] = "AT", ["Belgium"] = "BE",
+        ["Czechia"] = "CZ", ["Czech Republic"] = "CZ", ["Portugal"] = "PT",
+        ["Romania"] = "RO", ["Turkey"] = "TR", ["Türkiye"] = "TR", ["Israel"] = "IL",
+        ["United Arab Emirates"] = "AE", ["India"] = "IN", ["Thailand"] = "TH",
+        ["Malaysia"] = "MY", ["Vietnam"] = "VN", ["Philippines"] = "PH",
+        ["Indonesia"] = "ID", ["Brazil"] = "BR", ["Mexico"] = "MX",
+        ["Argentina"] = "AR", ["Chile"] = "CL", ["South Africa"] = "ZA",
+        ["Russia"] = "RU", ["Ukraine"] = "UA", ["China"] = "CN"
+    };
+
+    private static readonly Dictionary<string, string> CitiesZh = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Hsinchu"] = "新竹市", ["Hsinchu City"] = "新竹市",
         ["Taipei"] = "台北市", ["Taipei City"] = "台北市",
@@ -90,14 +150,55 @@ public static class LocationFormatter
         ["Sao Paulo"] = "圣保罗", ["São Paulo"] = "圣保罗"
     };
 
+    private static readonly Dictionary<string, string> CitiesRu = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Taipei"] = "Тайбэй", ["Taipei City"] = "Тайбэй",
+        ["Tokyo"] = "Токио", ["Osaka"] = "Осака",
+        ["Seoul"] = "Сеул", ["Busan"] = "Пусан",
+        ["Singapore"] = "Сингапур", ["Hong Kong"] = "Гонконг", ["Macau"] = "Макао", ["Macao"] = "Макао",
+        ["Los Angeles"] = "Лос-Анджелес", ["San Jose"] = "Сан-Хосе",
+        ["San Francisco"] = "Сан-Франциско", ["Seattle"] = "Сиэтл", ["Phoenix"] = "Финикс",
+        ["Dallas"] = "Даллас", ["Chicago"] = "Чикаго", ["New York"] = "Нью-Йорк",
+        ["Miami"] = "Майами", ["Atlanta"] = "Атланта", ["Denver"] = "Денвер",
+        ["Las Vegas"] = "Лас-Вегас", ["Portland"] = "Портленд", ["Boston"] = "Бостон",
+        ["London"] = "Лондон", ["Manchester"] = "Манчестер",
+        ["Frankfurt"] = "Франкфурт", ["Frankfurt am Main"] = "Франкфурт",
+        ["Munich"] = "Мюнхен", ["München"] = "Мюнхен", ["Berlin"] = "Берлин",
+        ["Amsterdam"] = "Амстердам", ["Paris"] = "Париж", ["Marseille"] = "Марсель",
+        ["Zurich"] = "Цюрих", ["Zürich"] = "Цюрих",
+        ["Sydney"] = "Сидней", ["Melbourne"] = "Мельбурн", ["Brisbane"] = "Брисбен",
+        ["Toronto"] = "Торонто", ["Vancouver"] = "Ванкувер", ["Montreal"] = "Монреаль",
+        ["Bangkok"] = "Бангкок", ["Kuala Lumpur"] = "Куала-Лумпур", ["Manila"] = "Манила",
+        ["Jakarta"] = "Джакарта", ["Mumbai"] = "Мумбаи", ["Dublin"] = "Дублин",
+        ["Stockholm"] = "Стокгольм", ["Warsaw"] = "Варшава", ["Milan"] = "Милан",
+        ["Rome"] = "Рим", ["Madrid"] = "Мадрид", ["Vienna"] = "Вена",
+        ["Brussels"] = "Брюссель", ["Istanbul"] = "Стамбул", ["Dubai"] = "Дубай",
+        ["Helsinki"] = "Хельсинки", ["Prague"] = "Прага", ["Athens"] = "Афины",
+        ["Sao Paulo"] = "Сан-Паулу", ["São Paulo"] = "Сан-Паулу"
+    };
+
+    private static string? LookupByCode(string code) => L10n.Current switch
+    {
+        AppLanguage.En => CountriesEn.TryGetValue(code, out var en) ? en : null,
+        AppLanguage.Ru => CountriesRu.TryGetValue(code, out var ru) ? ru
+            : CountriesEn.TryGetValue(code, out var enFallback) ? enFallback : null,
+        _ => CountriesZh.TryGetValue(code, out var zh) ? zh : null
+    };
+
     public static string CountryName(string? countryCode, string? countryName = null)
     {
         var code = countryCode?.Trim();
-        if (!string.IsNullOrEmpty(code) && Countries.TryGetValue(code, out var zh))
-            return zh;
+        if (!string.IsNullOrEmpty(code) && LookupByCode(code) is { } mapped)
+            return mapped;
+
         var name = countryName?.Trim();
         if (!string.IsNullOrEmpty(name))
-            return CountryNames.TryGetValue(name, out var zhName) ? zhName : name;
+        {
+            if (EnglishNameToCode.TryGetValue(name, out var nameCode) && LookupByCode(nameCode) is { } byName)
+                return byName;
+            return name;
+        }
+
         if (!string.IsNullOrEmpty(code))
         {
             string upper = code.ToUpperInvariant();
@@ -106,8 +207,9 @@ public static class LocationFormatter
                 try
                 {
                     var region = new RegionInfo(upper);
-                    if (!string.IsNullOrWhiteSpace(region.DisplayName))
-                        return region.DisplayName;
+                    string candidate = L10n.Current == AppLanguage.En ? region.EnglishName : region.DisplayName;
+                    if (!string.IsNullOrWhiteSpace(candidate))
+                        return candidate;
                 }
                 catch { }
             }
@@ -120,7 +222,12 @@ public static class LocationFormatter
     {
         var name = cityName?.Trim();
         if (string.IsNullOrEmpty(name)) return "";
-        return Cities.TryGetValue(name, out var zh) ? zh : name;
+        return L10n.Current switch
+        {
+            AppLanguage.En => name,
+            AppLanguage.Ru => CitiesRu.TryGetValue(name, out var ru) ? ru : name,
+            _ => CitiesZh.TryGetValue(name, out var zh) ? zh : name
+        };
     }
 
     internal static string Format(string? countryCode, string? countryName, string? regionName, string? cityName)
@@ -133,7 +240,9 @@ public static class LocationFormatter
         {
             if (city.Equals(country, StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(countryName) && rawCity.Equals(countryName.Trim(), StringComparison.OrdinalIgnoreCase)) ||
-                (CountryNames.TryGetValue(rawCity, out var asCountry) && asCountry == country))
+                (EnglishNameToCode.TryGetValue(rawCity, out var cityCode) &&
+                 LookupByCode(cityCode) is { } asCountry &&
+                 asCountry.Equals(country, StringComparison.OrdinalIgnoreCase)))
                 return country;
             return $"{country} · {city}";
         }

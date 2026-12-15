@@ -11,6 +11,7 @@ namespace RouteProtect.Desktop;
 public partial class MainWindow
 {
     private GuardState? _shownBanner;
+    private AppLanguage? _shownBannerLang;
     private readonly Dictionary<GuardState, BitmapImage> _portraits = new();
 
     private BitmapImage Portrait(GuardState state)
@@ -40,31 +41,49 @@ public partial class MainWindow
 
     private void ShowBanner(GuardState state)
     {
-        if (_shownBanner == state) return;
+        var lang = L10n.Current;
+        if (_shownBanner == state && _shownBannerLang == lang) return;
+        bool stateChanged = _shownBanner != state;
         _shownBanner = state;
+        _shownBannerLang = lang;
 
         var (label, title, tint, shade, accent, mark) = state switch
         {
-            GuardState.Protected => ("已保护", "Claude 可通过代理联网", "#182E25", "#354C32", "#C4E5AE",
-                "M5 9 L8 12 L13 6"),
-            GuardState.Switching => ("节点验证中", "已暂停 Claude 联网", "#172B31", "#26494B", "#B1DFDC",
-                "M9 4.5 V9 L12.2 11"),
-            GuardState.Blocked => ("自动阻断", "已阻断 Claude 联网", "#361D1D", "#602D26", "#FFB3A1",
-                "M5.2 9 H12.8"),
-            GuardState.Manual => ("手动阻断", "已手动阻断 Claude 联网", "#33231C", "#56391E", "#FFDBA4",
-                "M7 5.8 V12.2 M11 5.8 V12.2"),
-            GuardState.Audit => ("仅供隔离测试", "保护未验证", "#2F2638", "#4F3957", "#E6CDEF",
-                "M9 5 V9.4 M9 12.5 V12.6"),
-            _ => ("待确认", "保护状态未知", "#202B39", "#374A62", "#C1D9F2",
+            GuardState.Protected => (
+                L10n.T("已保护", "Protected", "Защищено"),
+                L10n.T("Claude 可通过代理联网", "Claude is Protected via Proxy", "Защита Claude активна"),
+                "#182E25", "#354C32", "#C4E5AE", "M5 9 L8 12 L13 6"),
+            GuardState.Switching => (
+                L10n.T("节点验证中", "Verifying Node", "Проверка узла"),
+                L10n.T("已暂停 Claude 联网", "Claude Traffic Paused", "Сеть Claude на паузе"),
+                "#172B31", "#26494B", "#B1DFDC", "M9 4.5 V9 L12.2 11"),
+            GuardState.Blocked => (
+                L10n.T("自动阻断", "Auto-Blocked", "Автоблокировка"),
+                L10n.T("已阻断 Claude 联网", "Claude Access Blocked", "Claude заблокирован"),
+                "#361D1D", "#602D26", "#FFB3A1", "M5.2 9 H12.8"),
+            GuardState.Manual => (
+                L10n.T("手动阻断", "Manually Blocked", "Ручная блокировка"),
+                L10n.T("已手动阻断 Claude 联网", "Claude Blocked Manually", "Ручная блокировка Claude"),
+                "#33231C", "#56391E", "#FFDBA4", "M7 5.8 V12.2 M11 5.8 V12.2"),
+            GuardState.Audit => (
+                L10n.T("仅供隔离测试", "Isolated Test Only", "Только для теста"),
+                L10n.T("保护未验证", "Protection Unverified", "Защита не подтверждена"),
+                "#2F2638", "#4F3957", "#E6CDEF", "M9 5 V9.4 M9 12.5 V12.6"),
+            _ => (
+                L10n.T("待确认", "Unconfirmed", "Не подтверждено"),
+                L10n.T("保护状态未知", "Protection Status Unknown", "Статус защиты неизвестен"),
+                "#202B39", "#374A62", "#C1D9F2",
                 "M6.5 6.8 C6.9 3.8 11.6 4.5 11.5 7 Q11.5 8.1 10 8.9 Q9 9.3 9 10.2 M9 12.8 V12.9")
         };
+
+        StatusLabel.Text = label;
+        Headline.Text = title;
+        if (!stateChanged) return;
 
         static Color Parse(string hex) => (Color)ColorConverter.ConvertFromString(hex);
         var highlight = new SolidColorBrush(Parse(accent));
         StatusRing.Stroke = StatusGlyph.Stroke = StatusLabel.Foreground = RouteAction.Background = highlight;
         StatusGlyph.Data = Geometry.Parse(mark);
-        StatusLabel.Text = label;
-        Headline.Text = title;
         Headline.Foreground = state == GuardState.Audit ? Brushes.LightGoldenrodYellow : Brushes.White;
         HeroTint.Background = new LinearGradientBrush(Parse(tint), Parse(shade), 15);
 

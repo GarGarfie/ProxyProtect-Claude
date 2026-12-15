@@ -1,5 +1,14 @@
 # ProxyProtect-Claude 测试报告
 
+## 2026-12-16 v1.1.0（全栈三语国际化与智能代理客户端自动识别）
+
+- **全栈三语国际化（`简体中文` / `English` / `Русский`）**：
+  - 新增 `src/Shared/L10n.cs`（默认自动检测 Windows 系统 UI 语言并支持 `settings.json` 持久化），覆盖 `Shared`、`Core`、`Adapters`、`Cli`（`ppc.exe`）与 WPF 桌面端（`Localization/Strings.{zh,en,ru}.xaml` + 动态代码后台与托盘菜单），支持在「设置 → 界面语言 · Language · Язык」中免重启即时切换。
+  - 国家/地区名称（`LocationFormatter`）与本地时区城市名均支持三语显示；Inno Setup 6 安装程序同步升级为三语（`English` + `tools/Languages/ChineseSimplified.isl` + `Russian`，`ShowLanguageDialog=auto` + `LanguageDetectionMethod=uilanguage`）。
+- **智能本机代理自动识别（`ProxyAutoDetector`）**：
+  - 在「代理管理」新增一键「自动识别本机代理」（`Auto-Detect Proxy` / `Автоопределение прокси`），按优先级自动探测正在运行的 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡并自动回填配置路径、端口或网卡名称。
+- **三语视觉审计与构建检验**：`ProxyProtect-Claude.slnx` Release 严格构建 0 错误 0 警告，`ISCC.exe` 三语安装程序 0 错误 0 警告编译通过，仪表盘 / 代理管理 / 设置页三语（`zh` / `en` / `ru`）离线渲染视觉核验无裁切重叠，自动化测试全部通过。
+
 ## 2026-12-16 v1.0.6（出口 IP 双行完整归属信息与中文时区城市标识）
 
 - **出口 IP 双行完整归属展示**：移除 `IpMetaText` 过紧的 `MaxHeight="34"` 截断限制，将归属地与 `AS / ISP` 信息自然分两行完整显示（首行归属地、次行完整 `AS<Asn> <AsnOrg>`，避免出现过早省略号）。

@@ -13,7 +13,7 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.6"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.6"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.1.0"></a>
 </p>
 
 <p align="center">
@@ -27,23 +27,23 @@
 <p align="center"><strong>v1.0.0 has completed full Windows 11 x64 real-machine <code>pktmon</code> kernel packet-capture verification (see <a href="docs/TestReport.md">Test Report</a>). Portable mode is diagnostics-only; after installing the service, each host still signs <code>Verified</code> locally against its own <code>Claude.exe</code> SHA-256 per the <a href="docs/Verification.md">verification guide</a>.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-Setup-1.0.6-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-Setup-1.1.0-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-Setup-1.0.6-win-x64.exe.sha256">Installer SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-1.0.6-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-1.0.6-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.6">Release notes</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-Setup-1.1.0-win-x64.exe.sha256">Installer SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-1.1.0-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-1.1.0-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0">Release notes</a> ·
   <a href="docs/TestReport.md">Test report (Chinese)</a>
 </p>
 
 ## Quick start
 
 1. **Install or run portable.**
-   - **Recommended (Setup installer):** Verify the SHA-256 checksum and run `ProxyProtect-Claude-Setup-1.0.6-win-x64.exe` (unsigned open-source build — if Windows SmartScreen prompts, verify the SHA-256 first and click *More info → Run anyway*). The wizard deploys `C:\Program Files\ProxyProtect-Claude`, installs the `ProxyProtectClaude` guard service, preserves local `Verified` status across upgrades when `Claude.exe`'s SHA-256 is unchanged, and registers clean standard uninstall in Windows Apps & Features.
-   - **Portable ZIP (diagnostics / manual install):** Extract `ProxyProtect-Claude-1.0.6-win-x64.zip` and open `app/ProxyProtect-Claude.exe` (no separate .NET runtime required). The dashboard also offers a one-click **Install guard service** card on first run.
-2. **Select your proxy or VPN.** In **代理管理** (Proxy management), choose from five modes (v2rayN, Clash / Mihomo family, generic sing-box, generic local proxy, or VPN virtual adapter), review the configuration, and save. All toggles and input fields on the **设置** (Settings) page auto-save immediately without a separate Save button.
-3. **Run a self-check.** Select **立即自检** (Check now) to review proxy conflicts and the current node. The check reads the local configuration and queries the loopback controller.
+   - **Recommended (Setup installer):** Verify the SHA-256 checksum and run `ProxyProtect-Claude-Setup-1.1.0-win-x64.exe` (supports **English / 简体中文 / Русский** auto-detected from Windows UI language; unsigned open-source build — if Windows SmartScreen prompts, verify the SHA-256 first and click *More info → Run anyway*). The wizard deploys `C:\Program Files\ProxyProtect-Claude`, installs the `ProxyProtectClaude` guard service, preserves local `Verified` status across upgrades when `Claude.exe`'s SHA-256 is unchanged, and registers clean standard uninstall in Windows Apps & Features.
+   - **Portable ZIP (diagnostics / manual install):** Extract `ProxyProtect-Claude-1.1.0-win-x64.zip` and open `app/ProxyProtect-Claude.exe` (no separate .NET runtime required). The dashboard also offers a one-click **Install guard service** card on first run.
+2. **Auto-detect or select your proxy / VPN.** In **Proxy Management**, click **Auto-Detect Proxy** to automatically detect running v2rayN, Clash / Mihomo family, generic sing-box, generic local proxies, or VPN virtual adapters and populate settings automatically, or manually select from the 5 modes and save. All toggles and input fields on **Settings** auto-save immediately without a separate Save button.
+3. **Run a self-check.** Select **Quick Check** to review proxy conflicts and the current node. The check reads the local configuration and queries the loopback controller.
 
-The portable app has a Chinese interface. Launching it does not install the service or change your system proxy settings. Claude can still connect directly.
+The app supports **English, Simplified Chinese (简体中文), and Russian (Русский)** with automatic Windows UI language detection and instant switching in **Settings → 界面语言 · Language · Язык** without restarting. Launching the portable app does not install the service or change your system proxy settings — Claude can still connect directly until the guard service is installed.
 
 ![Offline dashboard preview with no guard service connected](docs/dashboard.png)
 

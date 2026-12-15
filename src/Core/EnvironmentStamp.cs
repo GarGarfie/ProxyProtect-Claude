@@ -31,11 +31,11 @@ internal sealed record EnvironmentStamp(string Version, string Server, string Ad
     public string Changes(EnvironmentStamp other)
     {
         var list = new List<string>();
-        if (Version != other.Version) list.Add("Claude 版本");
-        if (Server != other.Server) list.Add("节点");
-        if (Mode != other.Mode) list.Add("代理模式");
-        if (Adapters != other.Adapters) list.Add("网卡或网关");
-        return string.Join("、", list);
+        if (Version != other.Version) list.Add(L10n.T("Claude 版本", "Claude version", "версия Claude"));
+        if (Server != other.Server) list.Add(L10n.T("节点", "proxy node", "узел прокси"));
+        if (Mode != other.Mode) list.Add(L10n.T("代理模式", "proxy mode", "режим прокси"));
+        if (Adapters != other.Adapters) list.Add(L10n.T("网卡或网关", "network adapter/gateway", "сетевой адаптер/шлюз"));
+        return string.Join(L10n.T("、", ", ", ", "), list);
     }
 }
 
@@ -50,21 +50,34 @@ internal sealed class ExitTracker
             bool changed = node != "";
             node = value.NodeKey;
             address = country = alert = "";
-            if (changed) log("节点切换", "已切换代理节点，重新核对出口。");
+            if (changed) log(
+                L10n.T("节点切换", "Node Switched", "Смена узла"),
+                L10n.T("已切换代理节点，重新核对出口。", "Proxy node switched; re-verifying exit.", "Узел прокси переключён; повторная проверка выхода."));
         }
         if (!IPAddress.TryParse(value.Ip, out var current) || !GuardProtocol.PublicIp(current)) return value with { Alert = alert };
         if (address == value.Ip && country == value.Country) return value with { Alert = alert };
-        alert = address.Length == 0 ? "" : "同一节点的出口 IP 或地区发生变化，请核对出口记录。";
+        alert = address.Length == 0 ? "" : L10n.T(
+            "同一节点的出口 IP 或地区发生变化，请核对出口记录。",
+            "Exit IP or country changed on the same node; check exit history.",
+            "IP или регион выхода изменились на том же узле; проверьте журнал.");
         address = value.Ip;
         country = value.Country;
-        log(alert == "" ? "出口记录" : "出口变化", $"出口 {current}  {country}");
+        log(
+            alert == ""
+                ? L10n.T("出口记录", "Exit Record", "Запись выхода")
+                : L10n.T("出口变化", "Exit Changed", "Смена выхода"),
+            $"{L10n.T("出口", "Exit", "Выход")} {current}  {country}");
         return value with { Alert = alert };
     }
 
     // Keep free-form event text out of JSON. Older masked rows have no recoverable IP.
     internal static string? RecordedIp(LogEntry row)
     {
-        if (row.Status is not ("出口记录" or "出口变化") || !row.Reason.StartsWith("出口 ", StringComparison.Ordinal))
+        if (row.Status is not ("出口记录" or "出口变化" or "Exit Record" or "Exit Changed" or "Запись выхода" or "Смена выхода"))
+            return null;
+        if (!row.Reason.StartsWith("出口 ", StringComparison.Ordinal) &&
+            !row.Reason.StartsWith("Exit ", StringComparison.Ordinal) &&
+            !row.Reason.StartsWith("Выход ", StringComparison.Ordinal))
             return null;
         string token = row.Reason.Split(' ', 3)[1];
         return IPAddress.TryParse(token, out var ip) && GuardProtocol.PublicIp(ip) ? ip.ToString() : null;

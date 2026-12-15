@@ -95,7 +95,7 @@ public static class AppUpdater
     {
         using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 16 });
         if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("发行版数据格式无效。");
+            throw new InvalidDataException(L10n.T("发行版数据格式无效。", "Invalid releases payload format.", "Некорректный формат данных релизов."));
 
         SemVer? bestSemVer = null;
         string bestVer = "", bestTag = "", bestReleaseUrl = "";
@@ -130,11 +130,11 @@ public static class AppUpdater
         }
 
         if (bestSemVer is null)
-            return new UpdateCheckResult(false, currentVersion, "", "", "", "", "", "未查询到可用的发行版本。");
+            return new UpdateCheckResult(false, currentVersion, "", "", "", "", "", L10n.T("未查询到可用的发行版本。", "No available release found.", "Доступных релизов не найдено."));
 
         if (!IsNewer(bestVer, currentVersion))
             return new UpdateCheckResult(false, currentVersion, bestVer, bestTag, bestReleaseUrl, "", "",
-                $"当前已是最新版本（v{currentVersion}）。");
+                L10n.T($"当前已是最新版本（v{currentVersion}）。", $"Already up to date (v{currentVersion}).", $"Установлена последняя версия (v{currentVersion})."));
 
         string expectedZip = $"{RepoName}-{bestVer}-win-x64.zip";
         string expectedSha = expectedZip + ".sha256";
@@ -157,30 +157,30 @@ public static class AppUpdater
 
         if (zipUrl.Length == 0 || shaUrl.Length == 0)
             return new UpdateCheckResult(false, currentVersion, bestVer, bestTag, bestReleaseUrl, "", "",
-                $"发现新版本 v{bestVer}，但缺少完整的 Windows x64 校验发行包，请前往 GitHub 查看。");
+                L10n.T($"发现新版本 v{bestVer}，但缺少完整的 Windows x64 校验发行包，请前往 GitHub 查看。", $"Found v{bestVer}, but verified Windows x64 package assets are missing. Check GitHub.", $"Найдена версия v{bestVer}, но проверенные архивы Windows x64 отсутствуют. Откройте GitHub."));
 
         return new UpdateCheckResult(true, currentVersion, bestVer, bestTag, bestReleaseUrl, zipUrl, shaUrl,
-            $"发现新版本 v{bestVer}，点击「立即更新」将下载校验并自动更新。");
+            L10n.T($"发现新版本 v{bestVer}，点击「立即更新」将下载校验并自动更新。", $"New version v{bestVer} available. Click 'Update Now' to download, verify, and update.", $"Доступна новая версия v{bestVer}. Нажмите «Обновить» для загрузки и установки."));
     }
 
     internal static (string Hash, string FileName) ParseSha256File(string content)
     {
         if (string.IsNullOrWhiteSpace(content))
-            throw new InvalidDataException("校验文件为空。");
+            throw new InvalidDataException(L10n.T("校验文件为空。", "Checksum file is empty.", "Файл контрольной суммы пуст."));
         string? line = content.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Select(l => l.Trim())
             .FirstOrDefault(l => l.Length > 0);
         if (string.IsNullOrEmpty(line))
-            throw new InvalidDataException("校验文件为空。");
+            throw new InvalidDataException(L10n.T("校验文件为空。", "Checksum file is empty.", "Файл контрольной суммы пуст."));
         int sep = line.IndexOfAny([' ', '\t']);
         if (sep != 64)
-            throw new InvalidDataException("校验摘要格式无效。");
+            throw new InvalidDataException(L10n.T("校验摘要格式无效。", "Invalid checksum format.", "Неверный формат контрольной суммы."));
         string hash = line[..64];
         foreach (char c in hash)
-            if (!Uri.IsHexDigit(c)) throw new InvalidDataException("校验摘要包含非法字符。");
+            if (!Uri.IsHexDigit(c)) throw new InvalidDataException(L10n.T("校验摘要包含非法字符。", "Checksum contains invalid characters.", "Контрольная сумма содержит недопустимые символы."));
         string fileName = line[64..].TrimStart(' ', '\t', '*').Trim();
         if (fileName.Length == 0 || fileName.Any(char.IsControl))
-            throw new InvalidDataException("校验文件名无效。");
+            throw new InvalidDataException(L10n.T("校验文件名无效。", "Invalid checksum filename.", "Неверное имя файла в контрольной сумме."));
         return (hash.ToUpperInvariant(), fileName);
     }
 
@@ -197,11 +197,11 @@ public static class AppUpdater
             if (string.IsNullOrEmpty(entry.FullName) || entry.FullName.Any(char.IsControl) ||
                 entry.FullName.StartsWith('/') || entry.FullName.StartsWith('\\') ||
                 Path.IsPathRooted(entry.FullName) || entry.FullName.Contains(':'))
-                throw new InvalidDataException("更新包包含非法路径。");
+                throw new InvalidDataException(L10n.T("更新包包含非法路径。", "Update archive contains an invalid path.", "Архив обновления содержит недопустимый путь."));
 
             string destPath = Path.GetFullPath(Path.Combine(fullRoot, entry.FullName));
             if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("更新包包含越界路径。");
+                throw new InvalidDataException(L10n.T("更新包包含越界路径。", "Update archive contains a path traversal entry.", "Архив обновления содержит выход за пределы каталога."));
 
             if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
             {
@@ -220,7 +220,7 @@ public static class AppUpdater
             {
                 totalUncompressed += read;
                 if (totalUncompressed > MaxUncompressedBytes)
-                    throw new InvalidDataException("更新包解压体积超出限制。");
+                    throw new InvalidDataException(L10n.T("更新包解压体积超出限制。", "Uncompressed update size exceeds safety limit.", "Размер распакованного обновления превышает лимит."));
                 output.Write(buffer, 0, read);
             }
         }
@@ -230,10 +230,10 @@ public static class AppUpdater
     {
         var routes = new List<UpdateRoute>(3);
         int? tunnel = tunnelPort is >= 30000 and <= 46000 ? tunnelPort.Value : null;
-        if (tunnel.HasValue) routes.Add(new("专用通道", tunnel.Value));
+        if (tunnel.HasValue) routes.Add(new(L10n.T("专用通道", "Dedicated Tunnel", "выделенный туннель"), tunnel.Value));
         if (clientProxyPort is >= 1 and <= 65535 && clientProxyPort != tunnel)
-            routes.Add(new("本机代理", clientProxyPort.Value));
-        routes.Add(new("系统网络", null));
+            routes.Add(new(L10n.T("本机代理", "Local Proxy", "локальный прокси"), clientProxyPort.Value));
+        routes.Add(new(L10n.T("系统网络", "System Network", "системную сеть"), null));
         return [.. routes];
     }
 
@@ -244,7 +244,7 @@ public static class AppUpdater
     {
         string current = CurrentVersion();
         var routes = BuildRoutes(tunnelPort, clientProxyPort);
-        string lastError = "无法连接 GitHub 检查更新，请确认网络或代理可用。";
+        string lastError = L10n.T("无法连接 GitHub 检查更新，请确认网络或代理可用。", "Unable to reach GitHub to check for updates. Verify your network or proxy.", "Не удалось подключиться к GitHub для проверки обновлений.");
 
         foreach (var route in routes)
         {
@@ -262,10 +262,10 @@ public static class AppUpdater
                 {
                     int code = (int)response.StatusCode;
                     if (code is 403 or 429)
-                        return new UpdateCheckResult(false, current, "", "", "", "", "", "GitHub 接口请求受限，请稍后再试。");
+                        return new UpdateCheckResult(false, current, "", "", "", "", "", L10n.T("GitHub 接口请求受限，请稍后再试。", "GitHub API rate limit reached. Try again later.", "Превышен лимит запросов GitHub API. Попробуйте позже."));
                     if (code == 404)
-                        return new UpdateCheckResult(false, current, "", "", "", "", "", "未找到 GitHub 发行版本页面。");
-                    lastError = $"检查更新失败（HTTP {code}）。";
+                        return new UpdateCheckResult(false, current, "", "", "", "", "", L10n.T("未找到 GitHub 发行版本页面。", "GitHub releases page not found.", "Страница релизов GitHub не найдена."));
+                    lastError = L10n.T($"检查更新失败（HTTP {code}）。", $"Update check failed (HTTP {code}).", $"Ошибка проверки обновлений (HTTP {code}).");
                     if (code is >= 500 or 407) continue;
                     return new UpdateCheckResult(false, current, "", "", "", "", "", lastError);
                 }
@@ -275,17 +275,17 @@ public static class AppUpdater
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (OperationCanceledException)
             {
-                lastError = "检查更新超时，请确认网络或代理可用。";
+                lastError = L10n.T("检查更新超时，请确认网络或代理可用。", "Update check timed out. Check your network or proxy.", "Превышено время ожидания проверки обновлений.");
             }
             catch (HttpRequestException ex)
             {
                 lastError = ex.HttpRequestError == HttpRequestError.SecureConnectionError
-                    ? "GitHub TLS 证书验证失败，请检查代理或系统时间。"
-                    : "无法连接 GitHub 检查更新，请确认网络或代理可用。";
+                    ? L10n.T("GitHub TLS 证书验证失败，请检查代理或系统时间。", "GitHub TLS certificate check failed; verify proxy or system clock.", "Ошибка проверки TLS-сертификата GitHub; проверьте прокси и системное время.")
+                    : L10n.T("无法连接 GitHub 检查更新，请确认网络或代理可用。", "Unable to reach GitHub to check for updates. Verify your network or proxy.", "Не удалось подключиться к GitHub для проверки обновлений.");
             }
             catch (Exception)
             {
-                return new UpdateCheckResult(false, current, "", "", "", "", "", "无法解析 GitHub 发行版本信息，请稍后重试。");
+                return new UpdateCheckResult(false, current, "", "", "", "", "", L10n.T("无法解析 GitHub 发行版本信息，请稍后重试。", "Failed to parse GitHub release metadata. Try again later.", "Не удалось обработать данные релизов GitHub."));
             }
         }
         return new UpdateCheckResult(false, current, "", "", "", "", "", lastError);
@@ -299,7 +299,7 @@ public static class AppUpdater
         int? clientProxyPort, Action<string>? progress, CancellationToken token)
     {
         if (!update.HasUpdate || !IsTrustedDownloadUrl(update.ZipUrl) || !IsTrustedDownloadUrl(update.Sha256Url))
-            throw new InvalidOperationException("没有可下载的受信任更新包。");
+            throw new InvalidOperationException(L10n.T("没有可下载的受信任更新包。", "No trusted update package available to download.", "Нет доверенного пакета обновления для загрузки."));
 
         string updatesRoot = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -322,7 +322,7 @@ public static class AppUpdater
             try
             {
                 // Step 1: Download .sha256
-                progress?.Invoke("正在下载校验文件…");
+                progress?.Invoke(L10n.T("正在下载校验文件…", "Downloading checksum…", "Загрузка контрольной суммы…"));
                 using (var shaClient = CreateClient(route.ProxyPort, TimeSpan.FromSeconds(20), MaxSha256Bytes))
                 using (var shaResponse = await GetWithTrustedRedirectsAsync(shaClient, update.Sha256Url, token))
                 {
@@ -333,20 +333,20 @@ public static class AppUpdater
                     while ((n = await stream.ReadAsync(buf, token)) > 0)
                     {
                         if (ms.Length + n > MaxSha256Bytes)
-                            throw new InvalidDataException("校验文件超出大小限制。");
+                            throw new InvalidDataException(L10n.T("校验文件超出大小限制。", "Checksum file exceeds size limit.", "Файл контрольной суммы превышает лимит размера."));
                         ms.Write(buf, 0, n);
                     }
                     (expectedHash, _) = ParseSha256File(Encoding.UTF8.GetString(ms.ToArray()));
                 }
 
                 // Step 2: Stream .zip to disk
-                progress?.Invoke("正在下载更新包…");
+                progress?.Invoke(L10n.T("正在下载更新包…", "Downloading update package…", "Загрузка обновления…"));
                 using (var zipClient = CreateClient(route.ProxyPort, TimeSpan.FromMinutes(10), MaxZipBytes))
                 using (var zipResponse = await GetWithTrustedRedirectsAsync(zipClient, update.ZipUrl, token))
                 {
                     long? totalBytes = zipResponse.Content.Headers.ContentLength;
                     if (totalBytes is > MaxZipBytes)
-                        throw new InvalidOperationException("更新包体积超出安全上限，已中止下载。");
+                        throw new InvalidOperationException(L10n.T("更新包体积超出安全上限，已中止下载。", "Update package exceeds safety size limit; download aborted.", "Размер обновления превышает лимит безопасности; загрузка отменена."));
 
                     await using var input = await zipResponse.Content.ReadAsStreamAsync(token);
                     await using var output = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None,
@@ -359,7 +359,7 @@ public static class AppUpdater
                     {
                         received += read;
                         if (received > MaxZipBytes)
-                            throw new InvalidOperationException("更新包体积超出安全上限，已中止下载。");
+                            throw new InvalidOperationException(L10n.T("更新包体积超出安全上限，已中止下载。", "Update package exceeds safety size limit; download aborted.", "Размер обновления превышает лимит безопасности; загрузка отменена."));
                         await output.WriteAsync(buffer.AsMemory(0, read), token);
                         if (totalBytes is > 0)
                         {
@@ -367,7 +367,7 @@ public static class AppUpdater
                             if (pct >= lastPercent + 5 || pct == 100)
                             {
                                 lastPercent = pct;
-                                progress?.Invoke($"正在下载更新包（{pct}%）…");
+                                progress?.Invoke(L10n.T($"正在下载更新包（{pct}%）…", $"Downloading update ({pct}%)…", $"Загрузка обновления ({pct}%)…"));
                             }
                         }
                     }
@@ -384,7 +384,7 @@ public static class AppUpdater
                 try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                 if (i + 1 < routes.Length)
                 {
-                    progress?.Invoke($"线路不可用，尝试通过{routes[i + 1].Label}重试…");
+                    progress?.Invoke(L10n.T($"线路不可用，尝试通过{routes[i + 1].Label}重试…", $"Route unavailable, retrying via {routes[i + 1].Label}…", $"Маршрут недоступен, повтор через {routes[i + 1].Label}…"));
                     continue;
                 }
                 throw;
@@ -392,7 +392,7 @@ public static class AppUpdater
         }
 
         // Step 3: Verify SHA-256
-        progress?.Invoke("正在校验 SHA-256 摘要…");
+        progress?.Invoke(L10n.T("正在校验 SHA-256 摘要…", "Verifying SHA-256 checksum…", "Проверка контрольной суммы SHA-256…"));
         string actualHash;
         await using (var verifyStream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -402,11 +402,11 @@ public static class AppUpdater
         if (!actualHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
         {
             try { File.Delete(zipPath); } catch { }
-            throw new InvalidOperationException("更新包 SHA-256 校验失败，已中止更新。");
+            throw new InvalidOperationException(L10n.T("更新包 SHA-256 校验失败，已中止更新。", "Update package SHA-256 verification failed; update aborted.", "Ошибка проверки SHA-256 обновления; установка отменена."));
         }
 
         // Step 4: Extract and verify structure
-        progress?.Invoke("正在解压更新包…");
+        progress?.Invoke(L10n.T("正在解压更新包…", "Extracting update package…", "Распаковка обновления…"));
         string extractDir = Path.Combine(stageDir, "extracted");
         ExtractZipSafely(zipPath, extractDir);
         string pkgRoot = FindPackageRoot(extractDir);
@@ -421,7 +421,7 @@ public static class AppUpdater
         {
             targetRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
             if (!File.Exists(Path.Combine(targetRoot, "app", "ProxyProtect-Claude.exe")))
-                throw new InvalidOperationException("当前运行目录不是标准发行包结构，请前往 GitHub 手动下载更新。");
+                throw new InvalidOperationException(L10n.T("当前运行目录不是标准发行包结构，请前往 GitHub 手动下载更新。", "Current directory is not a standard release layout; download manually from GitHub.", "Текущая папка не соответствует структуре релиза; скачайте обновление вручную с GitHub."));
         }
 
         string logPath = Path.Combine(updatesRoot, "last-update.log");
@@ -584,7 +584,7 @@ public static class AppUpdater
         if (HasAllRequiredFiles(extractDir)) return extractDir;
         var subdirs = Directory.GetDirectories(extractDir);
         if (subdirs.Length == 1 && HasAllRequiredFiles(subdirs[0])) return subdirs[0];
-        throw new InvalidOperationException("更新包缺少必要文件，已中止更新。");
+        throw new InvalidOperationException(L10n.T("更新包缺少必要文件，已中止更新。", "Update package is missing required files; aborted.", "В пакете обновления отсутствуют обязательные файлы; отменено."));
     }
 
     private static bool HasAllRequiredFiles(string dir) =>
@@ -618,7 +618,7 @@ public static class AppUpdater
         for (int hop = 0; hop <= MaxRedirects; ++hop)
         {
             if (!IsTrustedDownloadUrl(current))
-                throw new InvalidOperationException("更新下载链接不受信任，已中止更新。");
+                throw new InvalidOperationException(L10n.T("更新下载链接不受信任，已中止更新。", "Untrusted update download URL; aborted.", "Недоверенная ссылка загрузки обновления; отменено."));
             var response = await client.GetAsync(current, HttpCompletionOption.ResponseHeadersRead, token);
             int code = (int)response.StatusCode;
             if (code is 301 or 302 or 303 or 307 or 308)
@@ -626,7 +626,7 @@ public static class AppUpdater
                 var location = response.Headers.Location;
                 response.Dispose();
                 if (location == null)
-                    throw new InvalidOperationException("更新服务器返回了无效的重定向。");
+                    throw new InvalidOperationException(L10n.T("更新服务器返回了无效的重定向。", "Update server returned an invalid redirect.", "Сервер обновлений вернул некорректное перенаправление."));
                 var next = location.IsAbsoluteUri ? location : new Uri(new Uri(current), location);
                 current = next.AbsoluteUri;
                 continue;
@@ -639,7 +639,7 @@ public static class AppUpdater
             }
             return response;
         }
-        throw new InvalidOperationException("更新下载重定向次数过多。");
+        throw new InvalidOperationException(L10n.T("更新下载重定向次数过多。", "Too many update download redirects.", "Слишком много перенаправлений при загрузке обновления."));
     }
 
     private static bool TryParseSemVer(string? input, out SemVer version, out string normalized)

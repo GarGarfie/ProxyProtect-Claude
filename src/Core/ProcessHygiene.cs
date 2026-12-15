@@ -96,7 +96,10 @@ public static class ProcessHygiene
             name.Contains("playwright", StringComparison.OrdinalIgnoreCase) ||
             name.Contains("puppeteer", StringComparison.OrdinalIgnoreCase))
         {
-            return (true, "浏览器子进程直连外网，若在其中打开 claude.ai 会暴露宿主机 IP");
+            return (true, L10n.T(
+                "浏览器子进程直连外网，若在其中打开 claude.ai 会暴露宿主机 IP",
+                "Browser child process connecting directly — opening claude.ai inside it exposes host IP",
+                "Дочерний браузер подключается напрямую — открытие claude.ai в нём раскроет IP хоста"));
         }
 
         IPAddress normalized = remote.IsIPv4MappedToIPv6 ? remote.MapToIPv4() : remote;
@@ -104,10 +107,16 @@ public static class ProcessHygiene
         foreach (var cidr in AnthropicCloudflareCidrs)
         {
             if (ExitPolicy.MatchesIpOrCidr(ipText, cidr))
-                return (true, "子进程直连 Anthropic / Cloudflare 网段，存在暴露宿主机 IP 风险");
+                return (true, L10n.T(
+                    "子进程直连 Anthropic / Cloudflare 网段，存在暴露宿主机 IP 风险",
+                    "Child process connecting directly to Anthropic/Cloudflare IP range — host IP leak risk",
+                    "Дочерний процесс подключается напрямую к диапазону Anthropic/Cloudflare — риск утечки IP хоста"));
         }
 
-        return (false, "第三方服务外连（一般不影响 Anthropic 封号；如需加速出海可为其启用定向 MCP 代理）");
+        return (false, L10n.T(
+            "第三方服务外连（一般不影响 Anthropic 封号；如需加速出海可为其启用定向 MCP 代理）",
+            "Third-party outbound (usually does not affect Anthropic bans; enable targeted MCP proxy if needed)",
+            "Внешнее соединение стороннего сервиса (обычно не влияет на блокировку Anthropic; при желании включите целевой MCP-прокси)"));
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -338,7 +347,7 @@ public static class ProcessHygiene
     {
         var orphans = FindOrphans(claudeExePath);
         if (orphans.Count == 0)
-            return (0, 0, "未发现残留的 Claude Desktop 子进程。");
+            return (0, 0, L10n.T("未发现残留的 Claude Desktop 子进程。", "No orphaned Claude Desktop child processes found.", "Остаточных дочерних процессов Claude Desktop не найдено."));
 
         int cleaned = 0;
         int failed = 0;
@@ -391,8 +400,8 @@ public static class ProcessHygiene
         }
 
         string msg = failed == 0
-            ? $"已安全清理 {cleaned} 个残留的 Claude Desktop 子进程。"
-            : $"已清理 {cleaned} 个残留子进程，{failed} 个未能终止（可能已退出或权限不足）。";
+            ? L10n.T($"已安全清理 {cleaned} 个残留的 Claude Desktop 子进程。", $"Safely cleaned {cleaned} orphaned Claude Desktop child process(es).", $"Безопасно завершено остаточных процессов Claude Desktop: {cleaned}.")
+            : L10n.T($"已清理 {cleaned} 个残留子进程，{failed} 个未能终止（可能已退出或权限不足）。", $"Cleaned {cleaned} orphan(s); {failed} could not be terminated (exited or access denied).", $"Завершено: {cleaned}, не удалось завершить: {failed} (уже закрыты или нет прав).");
         return (cleaned, failed, msg);
     }
 
@@ -417,21 +426,24 @@ public static class ProcessHygiene
         if (rootCount == 0)
         {
             summary = orphanCount == 0
-                ? "Claude Desktop 当前未运行，无残留子进程。"
-                : $"Claude Desktop 未运行，但检测到 {orphanCount} 个残留子进程，建议清理。";
+                ? L10n.T("Claude Desktop 当前未运行，无残留子进程。", "Claude Desktop is not running; no orphaned child processes.", "Claude Desktop не запущен; остаточных процессов нет.")
+                : L10n.T($"Claude Desktop 未运行，但检测到 {orphanCount} 个残留子进程，建议清理。", $"Claude Desktop is not running, but {orphanCount} orphaned child process(es) remain; cleanup recommended.", $"Claude Desktop не запущен, но обнаружено остаточных процессов: {orphanCount}; рекомендуется очистка.");
         }
         else if (allProtected)
         {
             summary = orphanCount == 0
-                ? $"Claude Desktop 主进程（{rootCount} 个）已全部携带代理、禁用 QUIC 与 WebRTC 防泄露参数。"
-                : $"Claude Desktop 主进程已受保护，但检测到 {orphanCount} 个残留子进程，建议清理。";
+                ? L10n.T($"Claude Desktop 主进程（{rootCount} 个）已全部携带代理、禁用 QUIC 与 WebRTC 防泄露参数。", $"All {rootCount} Claude Desktop main process(es) have proxy, disable-QUIC, and WebRTC anti-leak flags.", $"Все основные процессы Claude Desktop ({rootCount}) запущены с прокси и защитой от утечек QUIC/WebRTC.")
+                : L10n.T($"Claude Desktop 主进程已受保护，但检测到 {orphanCount} 个残留子进程，建议清理。", $"Claude Desktop main process is protected, but {orphanCount} orphaned child process(es) remain; cleanup recommended.", $"Основной процесс Claude Desktop защищён, но найдено остаточных процессов: {orphanCount}; рекомендуется очистка.");
         }
         else
         {
             int unprotected = rootCount - protectedCount;
-            summary = $"检测到 {unprotected}/{rootCount} 个 Claude Desktop 主进程未携带完整受保护启动参数，建议通过本工具重启。";
+            summary = L10n.T(
+                $"检测到 {unprotected}/{rootCount} 个 Claude Desktop 主进程未携带完整受保护启动参数，建议通过本工具重启。",
+                $"{unprotected}/{rootCount} Claude Desktop main process(es) lack full protected launch flags; relaunch from ProxyProtect.",
+                $"У {unprotected}/{rootCount} основных процессов Claude Desktop отсутствуют защитные флаги; перезапустите через ProxyProtect.");
             if (orphanCount > 0)
-                summary += $" 同时发现 {orphanCount} 个残留子进程。";
+                summary += L10n.T($" 同时发现 {orphanCount} 个残留子进程。", $" Also found {orphanCount} orphaned child process(es).", $" Также найдено остаточных процессов: {orphanCount}.");
         }
 
         return new HygieneReport(anyRunning, allProtected, rootCount, orphanCount, summary);
@@ -911,19 +923,31 @@ public static class ProcessHygiene
         string summary;
         if (riskWarning)
         {
-            summary = "CoworkVMService 后台服务待命中（未使用 Cowork 沙箱时无虚拟机流量；若使用 Cowork 且未开启全局 TUN，虚拟机内部流量经 WinNAT 绕过宿主机 WFP）。";
+            summary = L10n.T(
+                "CoworkVMService 后台服务待命中（未使用 Cowork 沙箱时无虚拟机流量；若使用 Cowork 且未开启全局 TUN，虚拟机内部流量经 WinNAT 绕过宿主机 WFP）。",
+                "CoworkVMService is standing by (no VM traffic unless Cowork sandbox is used; without global TUN, VM traffic bypasses host WFP via WinNAT).",
+                "Служба CoworkVMService в режиме ожидания (трафика ВМ нет, пока не используется Cowork; без глобального TUN трафик ВМ обходит WFP через WinNAT).");
         }
         else if (serviceRunning && hostUsesTun)
         {
-            summary = "检测到 CoworkVMService 正在运行，宿主机已启用 TUN 模式，请确认代理客户端已接管虚拟网卡流量。";
+            summary = L10n.T(
+                "检测到 CoworkVMService 正在运行，宿主机已启用 TUN 模式，请确认代理客户端已接管虚拟网卡流量。",
+                "CoworkVMService is running with host TUN enabled; confirm your proxy client captures virtual NIC traffic.",
+                "CoworkVMService запущена при активном TUN; убедитесь, что прокси-клиент перехватывает трафик виртуальной сети.");
         }
         else if (serviceInstalled || vmBundlesPresent)
         {
-            summary = "检测到 Cowork 虚拟机组件已存在，但 CoworkVMService 当前未运行。";
+            summary = L10n.T(
+                "检测到 Cowork 虚拟机组件已存在，但 CoworkVMService 当前未运行。",
+                "Cowork VM components detected, but CoworkVMService is currently stopped.",
+                "Обнаружены компоненты ВМ Cowork, но служба CoworkVMService остановлена.");
         }
         else
         {
-            summary = "未检测到 Cowork 虚拟机服务或虚拟机镜像目录。";
+            summary = L10n.T(
+                "未检测到 Cowork 虚拟机服务或虚拟机镜像目录。",
+                "No Cowork VM service or VM bundle directory detected.",
+                "Служба Cowork VM и образы виртуальных машин не обнаружены.");
         }
 
         return new CoworkVmStatus(serviceInstalled, serviceRunning, vmBundlesPresent, riskWarning, summary);

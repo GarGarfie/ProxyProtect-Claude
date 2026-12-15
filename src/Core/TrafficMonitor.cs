@@ -45,7 +45,10 @@ internal static class TrafficMonitor
         bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
         var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode);
         if (connections is null)
-            return new(false, "无法核验程序路径或读取双栈连接表。", "IPv6 连接表未核实。", workerPid, port, endpoint, []);
+            return new(false,
+                L10n.T("无法核验程序路径或读取双栈连接表。", "Unable to verify executable path or read dual-stack TCP tables.", "Не удалось проверить путь к процессу или прочитать таблицы TCP IPv4/IPv6."),
+                L10n.T("IPv6 连接表未核实。", "IPv6 connection table unverified.", "Таблица соединений IPv6 не проверена."),
+                workerPid, port, endpoint, []);
         return EvaluateSnapshot(connections, workerPid, port, upstream, upstreamPort,
             upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
     }
@@ -62,9 +65,9 @@ internal static class TrafficMonitor
     private static string FormatEndpoint(IPAddress? upstream, int upstreamPort, string upstreamMode,
         IReadOnlyCollection<IPAddress>? workerLocalIps, string adapterLabel) => upstreamMode switch
     {
-        "loopback" => upstreamPort > 0 ? $"127.0.0.1:{upstreamPort} (本地代理)" : "",
+        "loopback" => upstreamPort > 0 ? $"127.0.0.1:{upstreamPort} ({L10n.T("本地代理", "Local Proxy", "Лок. прокси")})" : "",
         "interface" => !string.IsNullOrWhiteSpace(adapterLabel)
-            ? $"VPN 网卡 · {adapterLabel}"
+            ? $"{L10n.T("VPN 网卡", "VPN Adapter", "VPN-адаптер")} · {adapterLabel}"
             : (workerLocalIps?.FirstOrDefault()?.ToString() ?? ""),
         _ => upstream is not null && upstreamPort > 0 ? new IPEndPoint(upstream, upstreamPort).ToString() : ""
     };
@@ -91,14 +94,14 @@ internal static class TrafficMonitor
             case "direct":
                 if (upstream is not null && row.Remote.Equals(upstream) && row.RemotePort == upstreamPort)
                 {
-                    verdict = "上游节点";
+                    verdict = L10n.T("上游节点", "Upstream Node", "Узел прокси");
                     return true;
                 }
                 break;
             case "loopback":
                 if (loop && row.RemotePort == upstreamPort)
                 {
-                    verdict = "上级代理";
+                    verdict = L10n.T("上级代理", "Local Proxy", "Лок. прокси");
                     return true;
                 }
                 break;
@@ -106,7 +109,7 @@ internal static class TrafficMonitor
                 if (!IPAddress.IsLoopback(row.Remote) && !row.Remote.IsIPv4MappedToIPv6 &&
                     MatchesLocalIp(row.Local, workerLocalIps))
                 {
-                    verdict = "VPN 网卡";
+                    verdict = L10n.T("VPN 网卡", "VPN Adapter", "VPN-адаптер");
                     return true;
                 }
                 break;
@@ -153,7 +156,8 @@ internal static class TrafficMonitor
     }
 
     private static TrafficSample Missing() => new(false, false,
-        "无法核验程序路径或读取双栈连接表。", "IPv6 连接表未核实。");
+        L10n.T("无法核验程序路径或读取双栈连接表。", "Unable to verify executable path or read dual-stack TCP tables.", "Не удалось проверить путь к процессу или прочитать таблицы TCP IPv4/IPv6."),
+        L10n.T("IPv6 连接表未核实。", "IPv6 connection table unverified.", "Таблица соединений IPv6 не проверена."));
 
     internal static TrafficSample Evaluate(IEnumerable<Connection> rows, int workerPid,
         int port, IPAddress? upstream, int upstreamPort,
@@ -200,11 +204,19 @@ internal static class TrafficMonitor
                 {
                     Role.Claude => "Claude",
                     Role.ClaudeCode => "Claude Code",
-                    Role.Helper => "辅助程序",
-                    _ => "专用代理"
+                    Role.Helper => L10n.T("辅助程序", "Helper", "Вспом. процесс"),
+                    _ => L10n.T("专用代理", "Dedicated Proxy", "Выделенный прокси")
                 };
-                string destination = IPAddress.IsLoopback(row.Remote) ? "本机回环" : ipv6 ? "外部 IPv6" : "外部 IPv4";
-                example = $"{subject} 至{destination} {new IPEndPoint(row.Remote, row.RemotePort)}。";
+                string destination = IPAddress.IsLoopback(row.Remote)
+                    ? L10n.T("本机回环", "loopback", "loopback")
+                    : ipv6
+                        ? L10n.T("外部 IPv6", "external IPv6", "внешний IPv6")
+                        : L10n.T("外部 IPv4", "external IPv4", "внешний IPv4");
+                var ep = new IPEndPoint(row.Remote, row.RemotePort);
+                example = L10n.T(
+                    $"{subject} 至{destination} {ep}。",
+                    $"{subject} -> {destination} {ep}. ",
+                    $"{subject} -> {destination} {ep}. ");
             }
             if (row.State == 5) open++;
             else pending++;
@@ -214,22 +226,30 @@ internal static class TrafficMonitor
         bool outside = open + pending > 0;
         string workerSummary = worker <= 0 ? "" : upstreamMode switch
         {
-            "loopback" => $"专用代理至上级代理 {worker} 条。",
-            "interface" => $"专用代理经 VPN 网卡 {worker} 条。",
-            _ => $"专用代理至节点 {worker} 条。"
+            "loopback" => L10n.T($"专用代理至上级代理 {worker} 条。", $" Dedicated proxy -> local proxy: {worker}.", $" Выделенный прокси -> лок. прокси: {worker}."),
+            "interface" => L10n.T($"专用代理经 VPN 网卡 {worker} 条。", $" Dedicated proxy via VPN adapter: {worker}.", $" Выделенный прокси через VPN-адаптер: {worker}."),
+            _ => L10n.T($"专用代理至节点 {worker} 条。", $" Dedicated proxy -> node: {worker}.", $" Выделенный прокси -> узел: {worker}.")
         };
         string summary = outside
-            ? $"{(active ? "通道外" : "残留")} TCP 已建立 {open}，握手或关闭中 {pending}。{example}" +
-                (open + pending > 1 ? $"Claude {otherApp}，辅助程序 {helper}，专用代理 {otherWorker}。" : "")
+            ? L10n.T(
+                $"{(active ? "通道外" : "残留")} TCP 已建立 {open}，握手或关闭中 {pending}。{example}" +
+                    (open + pending > 1 ? $"Claude {otherApp}，辅助程序 {helper}，专用代理 {otherWorker}。" : ""),
+                $"{(active ? "Off-tunnel" : "Stale")} TCP: {open} established, {pending} handshaking/closing. {example}" +
+                    (open + pending > 1 ? $"Claude: {otherApp}, Helper: {helper}, Worker: {otherWorker}." : ""),
+                $"{(active ? "Внетуннельные" : "Остаточные")} TCP: установлено {open}, в процессе {pending}. {example}" +
+                    (open + pending > 1 ? $"Claude: {otherApp}, вспомог.: {helper}, воркер: {otherWorker}." : ""))
             : (claude > 0 || claudeCode > 0
-                ? (claude > 0 ? $"Claude 至专用端口 {claude} 条。" : "") +
-                  (claudeCode > 0 ? $"Claude Code 至专用端口 {claudeCode} 条。" : "")
-                : "未观测到 Claude 已建立的 TCP 连接。") + workerSummary;
-        string ipv6Detail = v6Outside > 0 ? $"检测到 {v6Outside} 条通道外或残留 IPv6 连接。"
-            : v6 == 0 ? "未观测到受保护进程的 IPv6 连接。"
-            : upstreamMode == "interface"
-                ? $"观测到 {v6} 条专用代理经 VPN 网卡的 IPv6 连接。"
-                : $"观测到 {v6} 条专用代理至指定节点的 IPv6 连接。";
+                ? (claude > 0 ? L10n.T($"Claude 至专用端口 {claude} 条。", $"Claude -> dedicated port: {claude}.", $"Claude -> выделенный порт: {claude}.") : "") +
+                  (claudeCode > 0 ? L10n.T($"Claude Code 至专用端口 {claudeCode} 条。", $" Claude Code -> dedicated port: {claudeCode}.", $" Claude Code -> выделенный порт: {claudeCode}.") : "")
+                : L10n.T("未观测到 Claude 已建立的 TCP 连接。", "No established Claude TCP connections observed.", "Установленных TCP-соединений Claude не наблюдается.")) + workerSummary;
+        summary = summary.Trim();
+        string ipv6Detail = v6Outside > 0
+            ? L10n.T($"检测到 {v6Outside} 条通道外或残留 IPv6 连接。", $"Detected {v6Outside} off-tunnel or stale IPv6 connection(s).", $"Обнаружено внетуннельных/остаточных IPv6-соединений: {v6Outside}.")
+            : v6 == 0
+                ? L10n.T("未观测到受保护进程的 IPv6 连接。", "No IPv6 connections observed for protected processes.", "IPv6-соединений защищаемых процессов не наблюдается.")
+                : upstreamMode == "interface"
+                    ? L10n.T($"观测到 {v6} 条专用代理经 VPN 网卡的 IPv6 连接。", $"Observed {v6} dedicated proxy IPv6 connection(s) via VPN adapter.", $"Зафиксировано IPv6-соединений воркера через VPN-адаптер: {v6}.")
+                    : L10n.T($"观测到 {v6} 条专用代理至指定节点的 IPv6 连接。", $"Observed {v6} dedicated proxy IPv6 connection(s) to target node.", $"Зафиксировано IPv6-соединений воркера к узлу: {v6}.");
         return new(true, outside, summary, ipv6Detail)
         {
             Observed = claude > 0 || claudeCode > 0 || otherApp > 0 || helper > 0,
@@ -257,12 +277,12 @@ internal static class TrafficMonitor
             if (active && row.Owner is Role.Claude or Role.ClaudeCode && loop && row.RemotePort == port)
             {
                 isUnsafe = false;
-                verdict = "受控回环";
+                verdict = L10n.T("受控回环", "Protected Loopback", "Защищ. loopback");
             }
             else if (active && row.Owner == Role.Worker && loop && row.LocalPort == port)
             {
                 isUnsafe = false;
-                verdict = "回环监听";
+                verdict = L10n.T("回环监听", "Loopback Listener", "Прослушивание");
             }
             else if (active && row.Owner == Role.Worker &&
                 IsWorkerOutboundAllowed(row, upstream, upstreamPort, upstreamMode, workerLocalIps, loop, out var outVerdict))
@@ -273,16 +293,16 @@ internal static class TrafficMonitor
             else
             {
                 isUnsafe = true;
-                verdict = active ? "通道外" : "残留连接";
+                verdict = active ? L10n.T("通道外", "Off-Tunnel", "Вне туннеля") : L10n.T("残留连接", "Stale", "Остаточное");
             }
 
             string subject = row.Owner switch
             {
                 Role.Claude => "Claude Desktop",
                 Role.ClaudeCode => "Claude Code",
-                Role.Helper => "辅助程序",
-                Role.Worker => "专用代理",
-                _ => "旧专用代理"
+                Role.Helper => L10n.T("辅助程序", "Helper", "Вспом. процесс"),
+                Role.Worker => L10n.T("专用代理", "Dedicated Proxy", "Выделенный прокси"),
+                _ => L10n.T("旧专用代理", "Old Worker", "Старый воркер")
             };
             string family = row.Remote.AddressFamily == AddressFamily.InterNetworkV6 ? "IPv6" : "IPv4";
             string tcpState = row.State switch

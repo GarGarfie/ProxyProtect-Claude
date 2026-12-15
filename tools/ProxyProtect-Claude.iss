@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "1.0.6"
+  #define AppVersion "1.1.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\artifacts\ProxyProtect-Claude-" + AppVersion + "-win-x64"
@@ -40,16 +40,33 @@ PrivilegesRequired=admin
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+ShowLanguageDialog=auto
+LanguageDetectionMethod=uilanguage
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "Languages\ChineseSimplified.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[CustomMessages]
+english.InstallingGuard=Installing ProxyProtect-Claude guard service and WFP rules...
+chinesesimplified.InstallingGuard=正在安装 ProxyProtect-Claude 保护服务与 WFP 规则...
+russian.InstallingGuard=Установка службы защиты ProxyProtect-Claude и правил WFP...
+
+english.InstallFailedPrefix=ProxyProtect-Claude installation failed:
+chinesesimplified.InstallFailedPrefix=ProxyProtect-Claude 安装失败：
+russian.InstallFailedPrefix=Ошибка установки ProxyProtect-Claude:
+
+english.UninstallFailedPrefix=ProxyProtect-Claude uninstallation could not complete:
+chinesesimplified.UninstallFailedPrefix=ProxyProtect-Claude 卸载未能完成：
+russian.UninstallFailedPrefix=Не удалось завершить удаление ProxyProtect-Claude:
 
 [Dirs]
 Name: "{commonappdata}\ProxyProtect-Claude"; Permissions: admins-full system-full users-readexec
 Name: "{commonappdata}\ProxyProtect-Claude\Setup"; Permissions: admins-full system-full users-readexec
 
 [Tasks]
-Name: "desktopicon"; Description: "创建桌面快捷方式 (Create a Desktop shortcut)"; GroupDescription: "附加快捷方式 (Additional shortcuts):"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{tmp}\payload"; Flags: ignoreversion recursesubdirs createallsubdirs deleteafterinstall
@@ -59,7 +76,7 @@ Source: "Setup-Invoke.ps1"; DestDir: "{tmp}\payload"; Flags: ignoreversion delet
 Name: "{autodesktop}\ProxyProtect-Claude"; Filename: "{autopf}\ProxyProtect-Claude\app\ProxyProtect-Claude.exe"; WorkingDir: "{autopf}\ProxyProtect-Claude\app"; Tasks: desktopicon
 
 [Run]
-Filename: "{autopf}\ProxyProtect-Claude\app\ProxyProtect-Claude.exe"; Description: "启动 ProxyProtect-Claude (Launch ProxyProtect-Claude)"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{autopf}\ProxyProtect-Claude\app\ProxyProtect-Claude.exe"; Description: "{cm:LaunchProgram,ProxyProtect-Claude}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallDelete]
 Type: dirifempty; Name: "{commonappdata}\ProxyProtect-Claude\Setup"
@@ -96,7 +113,7 @@ begin
   LogPath := ExpandConstant('{tmp}\setup-install.log');
   Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '" -LogPath "' + LogPath + '"';
 
-  WizardForm.StatusLabel.Caption := '正在安装 ProxyProtect-Claude 保护服务与 WFP 规则... (Installing guard service...)';
+  WizardForm.StatusLabel.Caption := ExpandConstant('{cm:InstallingGuard}');
   if not Exec(PsExe, Params, ExpandConstant('{tmp}\payload'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     RaiseException('Failed to launch Windows PowerShell 5.1 (' + SysErrorMessage(ResultCode) + ').');
@@ -107,7 +124,7 @@ begin
     ErrDetail := ReadErrorTail(LogPath);
     if ErrDetail = '' then
       ErrDetail := 'Install script exited with code ' + IntToStr(ResultCode) + '.';
-    RaiseException('ProxyProtect-Claude 安装失败 (Installation failed): ' + #13#10 + ErrDetail);
+    RaiseException(ExpandConstant('{cm:InstallFailedPrefix}') + #13#10 + ErrDetail);
   end;
 end;
 
@@ -124,7 +141,7 @@ begin
       '$ErrorActionPreference = ''Stop''; ' +
       'try { ' +
       '  Set-Location -LiteralPath $env:TEMP; ' +
-      '  if (Get-Process -Name ''Claude'' -ErrorAction SilentlyContinue) { throw ''请先完全退出 Claude Desktop 后再卸载。(Please quit Claude Desktop before uninstalling.)'' }; ' +
+      '  if (Get-Process -Name ''Claude'' -ErrorAction SilentlyContinue) { throw ''Please quit Claude Desktop before uninstalling. / 请先完全退出 Claude Desktop 后再卸载。'' }; ' +
       '  foreach ($p in @(Get-Process -Name ''ProxyProtect-Claude'' -ErrorAction SilentlyContinue)) { try { [void]$p.CloseMainWindow() } catch {} }; ' +
       '  Start-Sleep -Milliseconds 1200; ' +
       '  foreach ($p in @(Get-Process -Name ''ProxyProtect-Claude'' -ErrorAction SilentlyContinue)) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }; ' +
@@ -142,7 +159,7 @@ begin
       if ErrDetail = '' then
         ErrDetail := 'Uninstall script failed with exit code ' + IntToStr(ResultCode) + '.';
       if not UninstallSilent then
-        MsgBox('ProxyProtect-Claude 卸载未能完成：' + #13#10 + ErrDetail, mbError, MB_OK);
+        MsgBox(ExpandConstant('{cm:UninstallFailedPrefix}') + #13#10 + ErrDetail, mbError, MB_OK);
       Abort;
     end;
   end;
