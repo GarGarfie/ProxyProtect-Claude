@@ -220,6 +220,10 @@ internal sealed class Tunnel(int port) : ITunnel
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 16384 };
     }
 
+    internal static bool IsCloudflareChallenge(HttpResponseMessage response) =>
+        response.Headers.TryGetValues("cf-mitigated", out var values) &&
+        values.Contains("challenge", StringComparer.OrdinalIgnoreCase);
+
     public async Task<bool> Probe(CancellationToken token)
     {
         try
@@ -228,7 +232,9 @@ internal sealed class Tunnel(int port) : ITunnel
             using var client = ViaTunnel(CaptureTlsIssuer);
             using var request = new HttpRequestMessage(HttpMethod.Head, "https://claude.ai/");
             using var result = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, both.Token);
-            lastClaudeStatusCode = (int)result.StatusCode;
+            lastClaudeStatusCode = result.StatusCode == HttpStatusCode.Forbidden && IsCloudflareChallenge(result)
+                ? 0
+                : (int)result.StatusCode;
             // A TLS-authenticated HTTP error still establishes the tunnel. It is not an account check.
             return Healthy && result.StatusCode != HttpStatusCode.ProxyAuthenticationRequired;
         }
@@ -272,7 +278,9 @@ internal sealed class Tunnel(int port) : ITunnel
             try
             {
                 using var traceResp = await client.GetAsync("https://claude.ai/cdn-cgi/trace", lifetime.Token);
-                lastClaudeStatusCode = (int)traceResp.StatusCode;
+                lastClaudeStatusCode = traceResp.StatusCode == HttpStatusCode.Forbidden && IsCloudflareChallenge(traceResp)
+                    ? 0
+                    : (int)traceResp.StatusCode;
                 if (traceResp.IsSuccessStatusCode)
                 {
                     string body = await traceResp.Content.ReadAsStringAsync(lifetime.Token);

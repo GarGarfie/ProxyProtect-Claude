@@ -157,12 +157,6 @@ internal sealed class Session : IDisposable
         return fallback;
     }
 
-    internal void ClearExit()
-    {
-        lastExit = ("", "");
-        location = null;
-    }
-
     internal void NotifyNetworkChanged(string reason)
     {
         Volatile.Write(ref networkChangedReason, string.IsNullOrWhiteSpace(reason) ? "网络或电源状态变化" : reason);
@@ -449,7 +443,6 @@ internal sealed class Session : IDisposable
             if (!enabled && settings.FixedPort is >= 30000 and <= 46000 && port != settings.FixedPort)
                 port = settings.FixedPort;
             if (manual) return await Halt("已手动阻断 Claude 联网。点击「恢复联网」后重新检测。", true);
-            if (!settings.QueryIp && !settings.AutoBlockUnsafeExit) ClearExit();
             if (!enabled && !guard.Connected) await Deny(extraPaths, settings.BootGuard);
             if (guard.Connected && !IdentityOk)
             {
@@ -609,7 +602,7 @@ internal sealed class Session : IDisposable
                 enabled = true;
                 Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
-                if (settings.QueryIp && !settings.AutoBlockUnsafeExit)
+                if (!settings.AutoBlockUnsafeExit)
                     location = tunnel.Lookup();
             }
             else
@@ -638,7 +631,7 @@ internal sealed class Session : IDisposable
                 {
                     probe = tunnel!.Probe(CancellationToken.None);
                     Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
-                    if (settings.QueryIp) location = tunnel.Lookup();
+                    location = tunnel.Lookup();
                 }
                 else
                 {
@@ -648,14 +641,13 @@ internal sealed class Session : IDisposable
                         probe = null;
                         CheckExitPolicy(settings);
                     }
-                    bool needLookup = settings.QueryIp || settings.AutoBlockUnsafeExit;
                     if (probe is null && (selfTest || Environment.TickCount64 >= Volatile.Read(ref nextProbe)))
                     {
                         probe = tunnel!.Probe(CancellationToken.None);
                         Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
-                        if (needLookup && location?.IsCompleted != false) location = tunnel.Lookup();
+                        if (location?.IsCompleted != false) location = tunnel.Lookup();
                     }
-                    else if (needLookup && location is null)
+                    else if (location is null)
                     {
                         location = tunnel!.Lookup();
                     }

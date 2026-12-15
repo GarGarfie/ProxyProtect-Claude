@@ -205,9 +205,9 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
 }
 {
     var defaults = new Settings();
-    Check(defaults.BlockOnExit, "BlockOnExit should default to true");
+    Check(defaults.BlockOnExit && defaults.QueryIp, "BlockOnExit and QueryIp should default to true");
     var legacy = JsonSerializer.Deserialize<Settings>("""{"Client":"v2rayN","RetentionDays":7}""")!;
-    Check(legacy.BlockOnExit, "legacy settings JSON without BlockOnExit should default to true");
+    Check(legacy.BlockOnExit && legacy.QueryIp, "legacy settings JSON without BlockOnExit/QueryIp should default to true");
     var disabledRoundTrip = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(new Settings { BlockOnExit = false }))!;
     Check(!disabledRoundTrip.BlockOnExit, "BlockOnExit=false round-trip failed");
 
@@ -348,9 +348,20 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
     var ipCut = await RunExitPolicyScenario(new Settings { AutoBlockUnsafeExit = true, LockedExitIp = "203.0.113.0/24" }, ("198.51.100.5", "US"));
     Check(ipCut.State == GuardState.Blocked && ipCut.Reason.Contains("出口风控已自动熔断"), "CIDR mismatch was not auto-cut");
     var usPass = await RunExitPolicyScenario(
-        new Settings { QueryIp = false, AutoBlockUnsafeExit = true, AllowedCountries = "US, JP", LockedExitIp = "203.0.113.0/24" },
+        new Settings { AutoBlockUnsafeExit = true, AllowedCountries = "US, JP", LockedExitIp = "203.0.113.0/24" },
         ("203.0.113.42", "US"));
     Check(usPass.State == GuardState.Protected, "matching allowed exit was falsely auto-cut");
+
+    // Always-on exit lookup even with default Settings (QueryIp=true by default)
+    {
+        var gAuto = new SimulatedGuard();
+        var eAuto = new SimulatedEnvironment { NextLookup = () => ("1.1.1.1", "US") };
+        using var sAuto = new Session(gAuto, eAuto);
+        Check((await sAuto.Step(new Settings(), false, true, false, _ => { }, default)).State == GuardState.Switching, "auto lookup startup");
+        var liveAuto = await sAuto.Step(new Settings(), false, true, false, _ => { }, default);
+        Check(liveAuto.State == GuardState.Protected && liveAuto.Ip == "1.1.1.1" && liveAuto.Country == "US",
+            "Session must automatically look up exit IP/country when tunnel becomes live");
+    }
 
     // BootGuard + Events IPC metadata propagation in Session
     var bootGuard = new SimulatedGuard
@@ -491,13 +502,14 @@ try
             "Storage round-trip failed for client " + clientType);
     }
     File.WriteAllText(Path.Combine(temp.FullName, "settings.json"),
-        """{"Settings":{"Client":"Mihomo","ConfigPath":"","Controller":"","Group":"","ProxyEndpoint":null,"ProxyProtocol":"bogus","VpnAdapter":null,"AllowedCountries":null,"LockedExitIp":null},"Manual":false}""");
+        """{"Settings":{"Client":"Mihomo","ConfigPath":"","Controller":"","Group":"","QueryIp":false,"ProxyEndpoint":null,"ProxyProtocol":"bogus","VpnAdapter":null,"AllowedCountries":null,"LockedExitIp":null},"Manual":false}""");
     var legacyLoaded = store.Load();
     Check(!legacyLoaded.Manual && legacyLoaded.Settings.Client == "Mihomo" &&
+        legacyLoaded.Settings.QueryIp &&
         legacyLoaded.Settings.ProxyEndpoint == "" && legacyLoaded.Settings.ProxyProtocol == "http" &&
         legacyLoaded.Settings.VpnAdapter == "" && !legacyLoaded.Settings.BootGuard &&
         !legacyLoaded.Settings.AutoBlockUnsafeExit && legacyLoaded.Settings.AllowedCountries == "" &&
-        legacyLoaded.Settings.LockedExitIp == "", "legacy/null settings coalescing failed");
+        legacyLoaded.Settings.LockedExitIp == "", "legacy/null settings coalescing or QueryIp upgrade failed");
     store.Save(new Settings { Group = "fixture-secret" }, true);
     Check(store.Load().Manual, "manual pause not persisted");
     store.Append(GuardState.Manual, "manual");
@@ -647,6 +659,6 @@ sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string I
     }
     public Task<bool> Probe(CancellationToken token) { ProbeCalls++; return Task.FromResult(Healthy); }
     public Task<(string Ip, string Country)> Lookup() =>
-        lookup is not null ? Task.FromResult(lookup()) : throw new InvalidOperationException("IP query without consent");
+        Task.FromResult(lookup is not null ? lookup() : ("", ""));
     public void Dispose() => Healthy = false;
 }

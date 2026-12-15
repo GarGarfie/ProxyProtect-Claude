@@ -859,6 +859,21 @@ public static class UpgradeCases
             IPAddress.Parse("1.1.1.1").Equals(ip3) && c3 == "", "T1 loc must yield empty country");
         Check(!Tunnel.TryParseCloudflareTrace("ip=192.168.1.1\nloc=US\n", out _, out _), "private IP accepted in trace");
         Check(!Tunnel.TryParseCloudflareTrace("", out _, out _), "empty trace accepted");
+
+        using var challenge403 = new HttpResponseMessage(HttpStatusCode.Forbidden);
+        challenge403.Headers.Add("cf-mitigated", "challenge");
+        Check(Tunnel.IsCloudflareChallenge(challenge403), "403 + cf-mitigated: challenge must be recognized");
+
+        using var challengeUpper = new HttpResponseMessage(HttpStatusCode.Forbidden);
+        challengeUpper.Headers.Add("cf-mitigated", "CHALLENGE");
+        Check(Tunnel.IsCloudflareChallenge(challengeUpper), "case-insensitive cf-mitigated: CHALLENGE must be recognized");
+
+        using var bare403 = new HttpResponseMessage(HttpStatusCode.Forbidden);
+        Check(!Tunnel.IsCloudflareChallenge(bare403), "bare 403 without cf-mitigated must not be classified as challenge");
+
+        using var otherHeader403 = new HttpResponseMessage(HttpStatusCode.Forbidden);
+        otherHeader403.Headers.Add("cf-mitigated", "other");
+        Check(!Tunnel.IsCloudflareChallenge(otherHeader403), "unrelated cf-mitigated value must not be classified as challenge");
     }
 
     private static byte[] BuildStunResponse(byte[] txId, ushort attrType, IPAddress ip, bool xor)

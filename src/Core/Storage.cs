@@ -55,6 +55,7 @@ internal sealed class Storage
             {
                 var normalized = s with
                 {
+                    QueryIp = true,
                     ProxyEndpoint = s.ProxyEndpoint ?? "",
                     ProxyProtocol = s.ProxyProtocol == "socks" ? "socks" : "http",
                     VpnAdapter = s.VpnAdapter ?? "",

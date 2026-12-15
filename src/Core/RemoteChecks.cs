@@ -139,10 +139,13 @@ internal static class RemoteChecks
             var (suspicious, keyword) = ExitPolicy.DetectSuspiciousTlsIssuer(issuer);
             if (suspicious)
                 return new(id, "异常", $"HTTP {code}，检测到可疑 TLS 证书签发者（{keyword}），疑似被 MITM/抓包或企业代理拦截。", "claude.ai");
-            bool challenge = response.Headers.TryGetValues("cf-mitigated", out var values) &&
-                values.Contains("challenge", StringComparer.OrdinalIgnoreCase);
+            bool challenge = Tunnel.IsCloudflareChallenge(response);
             if (code == 403)
-                return new(id, "提醒", $"HTTP 403，出口 IP 可能被 Anthropic/Cloudflare 限制访问（{(challenge ? "需要网页验证" : "站点拒绝访问")}）。仅反映本次匿名请求。", "claude.ai");
+            {
+                return challenge
+                    ? new(id, "信息", "HTTP 403，Cloudflare 匿名人机验证（正常现象，非出口封禁）。仅反映本次匿名请求。", "claude.ai")
+                    : new(id, "提醒", "HTTP 403，站点拒绝访问（当前出口 IP 可能受限）。仅反映本次匿名请求。", "claude.ai");
+            }
             string message = challenge ? "需要网页验证" : code switch
             {
                 >= 200 and < 300 => "站点有响应",

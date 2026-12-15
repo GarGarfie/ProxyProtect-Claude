@@ -859,7 +859,7 @@ public static class ProcessHygiene
         string summary;
         if (riskWarning)
         {
-            summary = "检测到 CoworkVMService 正在运行且宿主机未开启 TUN 模式；虚拟机内流量不经宿主机应用代理，可能绕过代理直连公网。";
+            summary = "CoworkVMService 后台服务待命中（未使用 Cowork 沙箱时无虚拟机流量；若使用 Cowork 且未开启全局 TUN，虚拟机内部流量经 WinNAT 绕过宿主机 WFP）。";
         }
         else if (serviceRunning && hostUsesTun)
         {

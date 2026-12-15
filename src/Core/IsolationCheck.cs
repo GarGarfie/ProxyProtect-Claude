@@ -52,7 +52,7 @@ internal static class IsolationCheck
             catch { socket.Dispose(); throw; }
         }
         public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
-        public Task<(string Ip, string Country)> Lookup() => throw new InvalidOperationException();
+        public Task<(string Ip, string Country)> Lookup() => Task.FromResult(("", ""));
         public void Dispose()
         {
             Healthy = false;

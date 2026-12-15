@@ -189,11 +189,12 @@ public sealed partial class DesktopController : IDisposable
     private static bool PreferenceChanged(Settings a, Settings b) =>
         a.AutoStart != b.AutoStart || a.Notifications != b.Notifications ||
         a.AutoCheckUpdates != b.AutoCheckUpdates ||
-        a.RetentionDays != b.RetentionDays || a.QueryIp != b.QueryIp ||
+        a.RetentionDays != b.RetentionDays ||
         a.BlockOnExit != b.BlockOnExit;
 
     public Task<string> SaveAsync(Settings options)
     {
+        options = options with { QueryIp = true };
         bool configClient = options.Client is "v2rayN" or "Mihomo" or "SingBox";
         if (options.RetentionDays is not (0 or 1 or 7 or 30) ||
             options.Client is not ("v2rayN" or "Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface") ||
@@ -236,13 +237,6 @@ public sealed partial class DesktopController : IDisposable
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
             store.Save(options, manual);
             Settings = options;
-            if (!options.QueryIp && !options.AutoBlockUnsafeExit)
-            {
-                session.ClearExit();
-                lock (historySync) exits = new ExitTracker();
-                if (!proxyChanged && (Current.Ip.Length > 0 || Current.Country.Length > 0 || Current.Location.Length > 0 || Current.Alert.Length > 0 || Current.IpStabilityAlert.Length > 0))
-                    Publish(Current with { Ip = "", Country = "", Location = "", Alert = "", AsnTier = "", IpStabilityAlert = "" });
-            }
             if (proxyChanged || (!configured && !prefChanged))
             {
                 configured = true;

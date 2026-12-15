@@ -322,6 +322,9 @@ internal static class DiagnosticCases
                 store.Load().Settings.SyncDesktopProxyPolicy,
                 "SyncDesktopProxyPolicy did not save or invalidate results");
             await controller.SaveAsync(controller.Settings with { SyncDesktopProxyPolicy = false });
+            await controller.SaveAsync(controller.Settings with { QueryIp = false });
+            Expect(controller.Settings.QueryIp && store.Load().Settings.QueryIp,
+                "SaveAsync must normalize QueryIp=true");
             var ideNoPort = controller.ToggleClaudeIdeEnv(true);
             Expect(!ideNoPort.Ok && ideNoPort.Message.Contains("固定专用代理端口"),
                 "ToggleClaudeIdeEnv(true) without fixed port must return clear Chinese hint");
@@ -341,7 +344,43 @@ internal static class DiagnosticCases
         }
 
         await TestExitPolicyPreEnableAndLatchAsync();
+        await TestCheck17ChallengeAndMitmAsync();
         TestProtectedBrowserPipeDetachment();
+    }
+
+    private static async Task TestCheck17ChallengeAndMitmAsync()
+    {
+        var handler = new Check17FixtureHandler();
+        using var client = new HttpClient(handler);
+        var details = new RemoteChecks.ExitDetails();
+
+        handler.Status = System.Net.HttpStatusCode.Forbidden;
+        handler.AddChallengeHeader = true;
+        var challengeFinding = await RemoteChecks.Inspect("17", client, details, default, () => "CN=WE1, O=Google Trust Services, C=US");
+        Expect(challengeFinding.Level == "信息" && challengeFinding.Detail.Contains("非出口封禁") && challengeFinding.Detail.Contains("验证"),
+            "Check 17 403 + cf-mitigated: challenge should be 信息 (non-ban)");
+
+        handler.AddChallengeHeader = false;
+        var banFinding = await RemoteChecks.Inspect("17", client, details, default, () => "CN=WE1, O=Google Trust Services, C=US");
+        Expect(banFinding.Level == "提醒" && banFinding.Detail.Contains("拒绝"),
+            "Check 17 bare 403 without challenge should be 提醒 (refusal)");
+
+        handler.AddChallengeHeader = true;
+        var mitmFinding = await RemoteChecks.Inspect("17", client, details, default, () => "CN=Charles Proxy CA");
+        Expect(mitmFinding.Level == "异常" && mitmFinding.Detail.Contains("MITM") && mitmFinding.Detail.Contains("Charles"),
+            "Check 17 suspicious TLS issuer should be 异常");
+    }
+
+    private sealed class Check17FixtureHandler : HttpMessageHandler
+    {
+        public System.Net.HttpStatusCode Status = System.Net.HttpStatusCode.OK;
+        public bool AddChallengeHeader;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var resp = new HttpResponseMessage(Status);
+            if (AddChallengeHeader) resp.Headers.Add("cf-mitigated", "challenge");
+            return Task.FromResult(resp);
+        }
     }
 
     private static void TestProtectedBrowserPipeDetachment()

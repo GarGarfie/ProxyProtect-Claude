@@ -265,7 +265,6 @@ public partial class MainWindow : Window
             LocalProxyHttp.IsChecked = LocalProxySocks.IsChecked != true;
             LocalProxyEndpointBox.Text = settings.ProxyEndpoint;
             VpnAdapterBox.Text = settings.VpnAdapter;
-            QueryIp.IsChecked = settings.QueryIp;
             KeepOne.IsChecked = settings.RetentionDays == 1;
             KeepMonth.IsChecked = settings.RetentionDays == 30;
             KeepForever.IsChecked = settings.RetentionDays == 0;
@@ -454,7 +453,7 @@ public partial class MainWindow : Window
             BlockedDropsBadge.Visibility = Visibility.Collapsed;
         }
         DesktopPolicyBadge.Visibility = next.DesktopPolicyActive ? Visibility.Visible : Visibility.Collapsed;
-        var riskMessages = new List<string>(4);
+        var riskMessages = new List<string>(3);
         bool highRisk = false;
         if (!string.IsNullOrWhiteSpace(next.MitmWarning))
         {
@@ -468,15 +467,13 @@ public partial class MainWindow : Window
         }
         if (!string.IsNullOrWhiteSpace(next.IpStabilityAlert))
             riskMessages.Add(next.IpStabilityAlert);
-        if (next.CoworkVmWarning)
-            riskMessages.Add("Cowork 虚拟机运行中：非全局 TUN 模式下其流量经 WinNAT 绕过宿主机 WFP，建议开启全局 TUN 或核查分流。");
         if (riskMessages.Count > 0)
         {
             RiskAlertBar.Background = highRisk ? ErrorFill : WarnFill;
             RiskAlertBar.BorderBrush = highRisk ? ErrorBorder : WarnBorder;
             RiskAlertText.Foreground = highRisk ? ErrorInk : WarnInk;
             RiskAlertText.Text = string.Join("\n", riskMessages);
-            RiskAlertAction.Visibility = next.ChildLeakCount > 0 || next.CoworkVmWarning ? Visibility.Visible : Visibility.Collapsed;
+            RiskAlertAction.Visibility = next.ChildLeakCount > 0 ? Visibility.Visible : Visibility.Collapsed;
             RiskAlertBar.Visibility = Visibility.Visible;
         }
         else
@@ -653,12 +650,10 @@ public partial class MainWindow : Window
 
     private void RenderIp()
     {
-        bool query = Saved.QueryIp || Saved.AutoBlockUnsafeExit;
         bool live = Verified(_state) is GuardState.Protected or GuardState.Audit;
-        bool usable = query && live;
-        Country.Text = !query ? "查询未开启" : usable ? Display(_state.Country, "未知") : "暂无结果";
-        Ip.Text = !query ? "查询未开启" :
-            usable && IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : "暂无结果";
+        Country.Text = !live ? "未连接" : Display(_state.Country, "查询中…");
+        Ip.Text = !live ? "—" :
+            IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : "查询中…";
         if (live && !string.IsNullOrWhiteSpace(_state.AsnTier))
         {
             AsnTierText.Text = $"网络属性：{_state.AsnTier}";
@@ -678,15 +673,9 @@ public partial class MainWindow : Window
             NodeLocation.Foreground = (Brush)FindResource("Accent");
             NodeLocation.Visibility = Visibility.Visible;
         }
-        else if (live && query)
+        else if (live)
         {
             NodeLocation.Text = "正在查询节点位置…";
-            NodeLocation.Foreground = (Brush)FindResource("Secondary");
-            NodeLocation.Visibility = Visibility.Visible;
-        }
-        else if (live && !string.IsNullOrWhiteSpace(_state.Node))
-        {
-            NodeLocation.Text = "开启出口查询可显示位置";
             NodeLocation.Foreground = (Brush)FindResource("Secondary");
             NodeLocation.Visibility = Visibility.Visible;
         }
@@ -1509,7 +1498,7 @@ public partial class MainWindow : Window
             BlockOnExit = BlockOnExit.IsChecked == true,
             AutoCheckUpdates = AutoCheckUpdates.IsChecked == true,
             RetentionDays = KeepOne.IsChecked == true ? 1 : KeepMonth.IsChecked == true ? 30 : KeepForever.IsChecked == true ? 0 : 7,
-            QueryIp = QueryIp.IsChecked == true,
+            QueryIp = true,
             ProtectClaudeCode = ProtectClaudeCode.IsChecked == true,
             FixedPort = fixedPort,
             ClaudeCodePaths = normalizedPaths,
@@ -1912,12 +1901,10 @@ public partial class MainWindow : Window
             ConnLocationText.Visibility = Visibility.Collapsed;
         }
 
-        bool query = Saved.QueryIp || Saved.AutoBlockUnsafeExit;
-        bool usable = query && live;
-        string ipText = usable && IPAddress.TryParse(next.Ip, out var ip) ? ip.ToString() : "";
-        ConnExitText.Text = !query ? "出口查询未开启"
-            : usable ? (ipText.Length > 0 ? $"{Display(next.Country, "未知")} · {ipText}" : Display(next.Country, "暂无结果"))
-            : "暂无结果";
+        string ipText = live && IPAddress.TryParse(next.Ip, out var ip) ? ip.ToString() : "";
+        ConnExitText.Text = !live ? "未连接"
+            : ipText.Length > 0 ? $"{Display(next.Country, "未知")} · {ipText}"
+            : Display(next.Country, "查询中…");
         ConnCheckedText.Text = next.CheckedAt is DateTime t ? $"最近检测 {t.ToLocalTime():MM-dd HH:mm:ss}" : "尚未检测";
 
         if (next.ClaudeRunning)
@@ -2042,7 +2029,7 @@ public partial class MainWindow : Window
         bool coworkRunning = liveSnapshot?.CoworkVmRunning ?? next.CoworkVmWarning;
         bool coworkWarn = next.CoworkVmWarning || (coworkRunning && !Saved.Tun);
         string coworkDetail = Display(liveSnapshot?.CoworkVmDetail,
-            coworkRunning ? "检测到 Cowork 虚拟机运行中。" : "未检测到运行中的 Cowork 虚拟机。");
+            coworkRunning ? "CoworkVMService 后台服务待命中。" : "未检测到运行中的 Cowork 虚拟机。");
         SetBadge(EnvCoworkBadge, EnvCoworkBadgeText,
             coworkWarn ? "需关注" : coworkRunning ? "运行中" : "未运行",
             coworkWarn ? BadgeTone.Warn : coworkRunning ? BadgeTone.Info : BadgeTone.Muted);

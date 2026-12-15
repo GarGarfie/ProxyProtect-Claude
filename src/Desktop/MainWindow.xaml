@@ -825,12 +825,9 @@
                                 <CheckBox x:Name="Notifications" Content="保护状态变化时发送系统通知" Margin="0,16,0,0"/>
                                 <CheckBox x:Name="BlockOnExit" Content="退出后保持持久阻断规则（关闭后，退出程序时自动解除阻断）" Margin="0,16,0,0"/>
                                 <TextBlock Style="{StaticResource Note}" Margin="26,7,0,0" Text="默认开启以防退出后 Claude 意外直连。取消勾选后，从托盘退出程序将自动清除本机 WFP 阻断规则，下次启动本程序时自动恢复保护。"/>
-                                <Border Height="1" Background="{StaticResource Edge}" Margin="0,22"/>
-                                <TextBlock Text="出口查询与隐私" Style="{StaticResource Title}" Margin="0,0,0,16"/>
-                                <CheckBox x:Name="QueryIp" Content="通过专用代理自动查询出口 IP 与节点位置（Country.is / proxycheck.io）"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="26,7,0,0" Text="Country.is 与 proxycheck.io 会看到代理出口 IP（每个新出口 IP 仅查询一次城市位置）。查询成功后在当前节点下方显示位置并记录完整地址，同一节点出口变化时提醒。手动联网检测会单独征求确认。"/>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,20"/>
-                                <TextBlock Text="出口风控与自动熔断" Style="{StaticResource Title}" Margin="0,0,0,14"/>
+                                <TextBlock Text="出口风控与自动熔断" Style="{StaticResource Title}" Margin="0,0,0,10"/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,12" Text="连接就绪后自动通过专用代理通道查询出口 IP、节点位置与网络属性（ASN），并在同一节点出口变化时提醒。"/>
                                 <CheckBox x:Name="AutoBlockUnsafeExit" Content="出口进入禁区或偏离策略时自动熔断阻断"/>
                                 <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="开启后将自动核对出口 IP；命中不支持地区、白名单外国家或锁定 IP 变更时立即切断连接。"/>
                                 <Grid Margin="0,14,0,0">

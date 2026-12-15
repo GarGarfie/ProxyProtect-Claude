@@ -41,7 +41,7 @@ public sealed record Settings
     public string ConfigPath { get; init; } = "";
     public string Controller { get; init; } = "";
     public string Group { get; init; } = "";
-    public bool QueryIp { get; init; }
+    public bool QueryIp { get; init; } = true;
     public int RetentionDays { get; init; } = 7;
     public bool AutoStart { get; init; }
     public bool Notifications { get; init; } = true;
