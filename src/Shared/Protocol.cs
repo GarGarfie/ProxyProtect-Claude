@@ -17,11 +17,11 @@ public sealed record Reply(bool Ok, string Code, string ClaudePath = "", bool Ap
 
 public static class GuardProtocol
 {
-    public const string Service = "CCRouteProtect";
-    public const string Pipe = "CCRouteProtect.v1";
+    public const string Service = "ProxyProtectClaude";
+    public const string Pipe = "ProxyProtectClaude.v1";
     public const string Family = "Claude_pzs8sxrjxfjjc";
     public const string WorkerHash = "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
-    public static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "CC-RouteProtect");
+    public static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ProxyProtect-Claude");
     public static string Worker => Path.Combine(Home, "engine", "sing-box.exe");
 
     // No proxy credentials or config contents cross this boundary; extra claude.exe paths are offline signature-verified.

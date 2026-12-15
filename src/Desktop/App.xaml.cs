@@ -35,7 +35,7 @@ public partial class App : Application
 
         var silent = e.Args.Contains("--tray") || e.Args.Contains("--minimized");
         using var identity = WindowsIdentity.GetCurrent();
-        var eventName = @"Local\CC.RouteProtect.Show." + identity.User?.Value;
+        var eventName = @"Local\ProxyProtect.Claude.Show." + identity.User?.Value;
         _activate = new EventWaitHandle(false, EventResetMode.AutoReset, eventName, out bool first);
         if (!first)
         {
@@ -56,7 +56,7 @@ public partial class App : Application
         }
         catch (Exception)
         {
-            MessageBox.Show("无法启动 CC-RouteProtect，保护状态未知。请检查本机设置和程序目录。", "CC-RouteProtect",
+            MessageBox.Show("无法启动 ProxyProtect-Claude，保护状态未知。请检查本机设置和程序目录。", "ProxyProtect-Claude",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(1);
         }

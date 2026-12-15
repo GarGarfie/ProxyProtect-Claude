@@ -518,6 +518,39 @@ try
     Check(store.Read().Count == 1 && !File.ReadAllText(csv).Contains("fixture-secret"), "export leaked configuration");
     File.WriteAllText(Path.Combine(temp.FullName, "settings.json"), "{");
     Check(store.Load().Manual, "corrupt state should require resume");
+
+    // Legacy CC-RouteProtect -> ProxyProtect-Claude settings.json one-time auto-migration
+    {
+        var migRoot = Directory.CreateTempSubdirectory("ppc-migration-test-");
+        try
+        {
+            string legacyDir = Path.Combine(migRoot.FullName, "legacy");
+            string targetDir = Path.Combine(migRoot.FullName, "target");
+            Directory.CreateDirectory(legacyDir);
+            File.WriteAllText(Path.Combine(legacyDir, "settings.json"),
+                """{"Settings":{"Client":"Mihomo","ConfigPath":"","Controller":"","Group":"ProxyGroup","FixedPort":35123,"QueryIp":false,"RetentionDays":7},"Manual":false}""");
+            Check(Storage.MigrateLegacySettings(targetDir, legacyDir), "legacy settings migration did not run");
+            var migratedStore = new Storage(targetDir);
+            var migrated = migratedStore.Load();
+            Check(migratedStore.Configured && !migrated.Manual &&
+                migrated.Settings.Client == "Mihomo" && migrated.Settings.Group == "ProxyGroup" &&
+                migrated.Settings.FixedPort == 35123 && migrated.Settings.QueryIp,
+                "migrated settings mismatch or QueryIp not normalized");
+            // Never overwrite existing target settings on subsequent startups
+            migratedStore.Save(migrated.Settings with { Client = "SingBox" }, false);
+            Check(!Storage.MigrateLegacySettings(targetDir, legacyDir) && migratedStore.Load().Settings.Client == "SingBox",
+                "migration overwrote existing target settings");
+            // Corrupt legacy file is safely skipped
+            string badLegacyDir = Path.Combine(migRoot.FullName, "bad-legacy");
+            string badTargetDir = Path.Combine(migRoot.FullName, "bad-target");
+            Directory.CreateDirectory(badLegacyDir);
+            File.WriteAllText(Path.Combine(badLegacyDir, "settings.json"), "{broken");
+            Check(!Storage.MigrateLegacySettings(badTargetDir, badLegacyDir) &&
+                !File.Exists(Path.Combine(badTargetDir, "settings.json")),
+                "corrupt legacy settings should not be migrated");
+        }
+        finally { migRoot.Delete(recursive: true); }
+    }
     if (!Directory.Exists(GuardProtocol.Home))
     {
         using var controller = new DesktopController(store);

@@ -6,39 +6,39 @@ using System.Text.Unicode;
 using RouteProtect.Core;
 
 Console.OutputEncoding = new UTF8Encoding(false);
-static string ResolveSelfCcrpPath()
+static string ResolveSelfCliPath()
 {
     var current = Environment.ProcessPath;
-    if (!string.IsNullOrEmpty(current) && current.EndsWith(@"\ccrp.exe", StringComparison.OrdinalIgnoreCase) && File.Exists(current))
+    if (!string.IsNullOrEmpty(current) && current.EndsWith(@"\ppc.exe", StringComparison.OrdinalIgnoreCase) && File.Exists(current))
         return current;
-    return Path.Combine(AppContext.BaseDirectory, "ccrp.exe");
+    return Path.Combine(AppContext.BaseDirectory, "ppc.exe");
 }
 var jsonEncoder = JavaScriptEncoder.Create(UnicodeRanges.BasicLatin, UnicodeRanges.CjkUnifiedIdeographs,
     UnicodeRanges.CjkSymbolsandPunctuation, UnicodeRanges.HalfwidthandFullwidthForms, UnicodeRanges.GeneralPunctuation);
 
 if (args is ["--help"] or ["-h"])
 {
-    Console.WriteLine("ccrp.exe --check local | tunnel | deep | ID [--allow-network]");
-    Console.WriteLine("ccrp.exe claude [参数...]    通过受保护的专用通道运行 Claude Code CLI（别名：ccrp.exe run [参数...]）");
-    Console.WriteLine("ccrp.exe --proxy-env         查询当前已就绪的专用代理地址（未就绪时失败退出）");
-    Console.WriteLine("ccrp.exe --hook-gate         Claude Code UserPromptSubmit 门控检查（就绪返回 0，否则阻断返回 2）");
-    Console.WriteLine("ccrp.exe --claude-code       列出本机发现的 claude.exe 与 Anthropic 签名校验状态");
-    Console.WriteLine("ccrp.exe --browser [URL]     通过专用通道启动隔离的受保护浏览器（默认 https://claude.ai/）");
-    Console.WriteLine("ccrp.exe --clean-orphans     安全清理残留的 Claude Desktop 孤儿辅助进程");
-    Console.WriteLine("ccrp.exe --install-shell     在 PowerShell $PROFILE 中安装 claude 保护包装函数");
-    Console.WriteLine("ccrp.exe --uninstall-shell   从 PowerShell $PROFILE 移除 claude 保护包装函数");
-    Console.WriteLine("ccrp.exe --install-hook      在 ~/.claude/settings.json 安装 SessionStart 与 UserPromptSubmit 门控 Hook");
-    Console.WriteLine("ccrp.exe --uninstall-hook    从 ~/.claude/settings.json 移除 CC-RouteProtect Hook");
-    Console.WriteLine("ccrp.exe --install-ide-env [--port <30000-46000>]");
+    Console.WriteLine("ppc.exe --check local | tunnel | deep | ID [--allow-network]");
+    Console.WriteLine("ppc.exe claude [参数...]     通过受保护的专用通道运行 Claude Code CLI（别名：ppc.exe run [参数...]）");
+    Console.WriteLine("ppc.exe --proxy-env          查询当前已就绪的专用代理地址（未就绪时失败退出）");
+    Console.WriteLine("ppc.exe --hook-gate          Claude Code SessionStart / UserPromptSubmit 门控检查（就绪返回 0，否则阻断返回 2）");
+    Console.WriteLine("ppc.exe --claude-code        列出本机发现的 claude.exe 与 Anthropic 签名校验状态");
+    Console.WriteLine("ppc.exe --browser [URL]      通过专用通道启动隔离的受保护浏览器（默认 https://claude.ai/）");
+    Console.WriteLine("ppc.exe --clean-orphans      安全清理残留的 Claude Desktop 孤儿辅助进程");
+    Console.WriteLine("ppc.exe --install-shell      在 PowerShell $PROFILE 中安装 claude 保护包装函数");
+    Console.WriteLine("ppc.exe --uninstall-shell    从 PowerShell $PROFILE 移除 claude 保护包装函数");
+    Console.WriteLine("ppc.exe --install-hook       在 ~/.claude/settings.json 安装 SessionStart 与 UserPromptSubmit 门控 Hook");
+    Console.WriteLine("ppc.exe --uninstall-hook     从 ~/.claude/settings.json 移除 ProxyProtect-Claude Hook");
+    Console.WriteLine("ppc.exe --install-ide-env [--port <30000-46000>]");
     Console.WriteLine("                             向 ~/.claude/settings.json 同步 IDE 代理与防泄露环境变量（缺省沿用固定端口）");
-    Console.WriteLine("ccrp.exe --uninstall-ide-env 从 ~/.claude/settings.json 移除 IDE 防泄露环境变量");
-    Console.WriteLine("ccrp.exe --cleanup-inspect   只读扫描 Claude Desktop 登录与缓存残留（不删除任何文件）");
-    Console.WriteLine("ccrp.exe --cleanup-apply --root <目录路径>");
+    Console.WriteLine("ppc.exe --uninstall-ide-env  从 ~/.claude/settings.json 移除 IDE 防泄露环境变量");
+    Console.WriteLine("ppc.exe --cleanup-inspect    只读扫描 Claude Desktop 登录与缓存残留（不删除任何文件）");
+    Console.WriteLine("ppc.exe --cleanup-apply --root <目录路径>");
     Console.WriteLine("                             安全清理指定 Claude Desktop 目录登录残留（要求已退出 Claude Desktop）");
-    Console.WriteLine("ccrp.exe --env-audit         只读审计环境变量污染、Cowork VM、Desktop 策略、IDE 环境变量与 WSL2");
-    Console.WriteLine("ccrp.exe --rules <clash|singbox|v2rayn>");
+    Console.WriteLine("ppc.exe --env-audit          只读审计环境变量污染、Cowork VM、Desktop 策略、IDE 环境变量与 WSL2");
+    Console.WriteLine("ppc.exe --rules <clash|singbox|v2rayn>");
     Console.WriteLine("                             生成 12 个 Claude 生态与风控验证域名的代理分流规则片段");
-    Console.WriteLine("ccrp.exe --wsl-check         只读检测 WSL2 镜像网络与代理配置状态");
+    Console.WriteLine("ppc.exe --wsl-check          只读检测 WSL2 镜像网络与代理配置状态");
     Console.WriteLine("local 仅访问本机。tunnel、deep 与单项联网检查须加 --allow-network，并在同目录桌面端建立专用通道。");
     Console.WriteLine("deep 会联系 claude.ai、api.country.is、status.claude.com、STUN、IPv6 探测站并向 proxycheck.io 提交代理出口 IP。");
     foreach (var row in CheckCatalog.Empty) Console.WriteLine($"{row.Id}  {row.Name}  {row.Source}");
@@ -54,7 +54,7 @@ if (args is ["--hook-gate"])
         return 0;
     }
     string reason = !info.ProtectClaudeCode && info.Ready
-        ? "未在 CC-RouteProtect 设置中开启 Claude Code / CLI 保护。"
+        ? "未在 ProxyProtect-Claude 设置中开启 Claude Code / CLI 保护。"
         : $"保护通道未就绪（{info.State}）：{info.Reason}";
     Console.WriteLine(JsonSerializer.Serialize(new { decision = "block", reason }, compact));
     return 2;
@@ -81,7 +81,7 @@ if (args is ["--browser"] or ["--browser", _])
 }
 if (args is ["--install-shell"])
 {
-    var (ok, message) = CliIntegration.InstallPowerShellWrapper(ResolveSelfCcrpPath());
+    var (ok, message) = CliIntegration.InstallPowerShellWrapper(ResolveSelfCliPath());
     if (ok) Console.WriteLine(message);
     else Console.Error.WriteLine(message);
     return ok ? 0 : 1;
@@ -97,7 +97,7 @@ if (args is ["--install-hook"])
 {
     var saved = DiagnosticPipe.SavedSettings();
     int? fixedPort = saved.FixedPort is >= 30000 and <= 46000 ? saved.FixedPort : null;
-    var (ok, message) = CliIntegration.InstallClaudeHook(ResolveSelfCcrpPath(), fixedPort);
+    var (ok, message) = CliIntegration.InstallClaudeHook(ResolveSelfCliPath(), fixedPort);
     if (ok) Console.WriteLine(message);
     else Console.Error.WriteLine(message);
     return ok ? 0 : 1;
@@ -251,14 +251,14 @@ if (args.Length >= 1 && args[0] is "claude" or "run")
     }
     if (!info.ProtectClaudeCode)
     {
-        Console.Error.WriteLine("保护未开启：请在 CC-RouteProtect 设置中启用 Claude Code / CLI 保护。");
+        Console.Error.WriteLine("保护未开启：请在 ProxyProtect-Claude 设置中启用 Claude Code / CLI 保护。");
         return 3;
     }
     var discovered = ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(info.ExtraPaths));
     var primary = ClaudeCode.SelectPrimary(discovered);
     if (primary is null)
     {
-        Console.Error.WriteLine("未找到通过 Anthropic 官方签名的 claude.exe。请运行 ccrp.exe --claude-code 查看详情。");
+        Console.Error.WriteLine("未找到通过 Anthropic 官方签名的 claude.exe。请运行 ppc.exe --claude-code 查看详情。");
         return 3;
     }
     string proxy = $"http://127.0.0.1:{info.Port}";
@@ -286,7 +286,7 @@ if (args.Length >= 1 && args[0] is "claude" or "run")
 }
 if (args is not (["--check", _] or ["--check", _, "--allow-network"]))
 {
-    Console.Error.WriteLine("参数无效，请运行 ccrp.exe --help。");
+    Console.Error.WriteLine("参数无效，请运行 ppc.exe --help。");
     return 2;
 }
 try
@@ -296,7 +296,7 @@ try
 }
 catch (ArgumentException)
 {
-    Console.Error.WriteLine("项目无效或未授权联网。请运行 ccrp.exe --help 查看访问范围。");
+    Console.Error.WriteLine("项目无效或未授权联网。请运行 ppc.exe --help 查看访问范围。");
     return 2;
 }
 catch

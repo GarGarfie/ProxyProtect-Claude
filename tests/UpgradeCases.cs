@@ -315,7 +315,7 @@ public static class UpgradeCases
 
         // Child/MCP external TCP audit (EvaluateChildConnections)
         string codeExe = @"C:\Users\me\.local\bin\claude.exe";
-        string workerExe = @"C:\Program Files\CC-RouteProtect\sing-box.exe";
+        string workerExe = @"C:\Program Files\ProxyProtect-Claude\sing-box.exe";
         var tree = new List<ProcessHygiene.ProcessNode>
         {
             new(1000, 100, "Claude.exe", desktopExe, t0),
@@ -348,7 +348,7 @@ public static class UpgradeCases
 
     private static void TestProtectedBrowser()
     {
-        string profile = Path.Combine(Path.GetTempPath(), "ccrp-browser-profile-test");
+        string profile = Path.Combine(Path.GetTempPath(), "ppc-browser-profile-test");
         string[] args = ProtectedBrowser.BuildArguments(profile, 34567, "https://claude.ai/");
         Check(args.Length == 10, $"unexpected browser argument count: {args.Length}");
         Check(args[0] == $"--user-data-dir={Path.GetFullPath(profile)}", "user-data-dir arg");
@@ -401,14 +401,14 @@ public static class UpgradeCases
 
     private static void TestCliIntegration()
     {
-        var temp = Directory.CreateTempSubdirectory("ccrp-upgrade-tests-");
+        var temp = Directory.CreateTempSubdirectory("ppc-upgrade-tests-");
         string junctionDir = Path.Combine(temp.FullName, "junction-dir");
         try
         {
-            string ccrpDir = Path.Combine(temp.FullName, "O'Brien Tools");
-            Directory.CreateDirectory(ccrpDir);
-            string ccrpExe = Path.Combine(ccrpDir, "ccrp.exe");
-            File.WriteAllBytes(ccrpExe, [0x4D, 0x5A]);
+            string cliDir = Path.Combine(temp.FullName, "O'Brien Tools");
+            Directory.CreateDirectory(cliDir);
+            string ppcExe = Path.Combine(cliDir, "ppc.exe");
+            File.WriteAllBytes(ppcExe, [0x4D, 0x5A]);
 
             // 1. PowerShell profile install / idempotency / uninstall / backup
             string psDir = Path.Combine(temp.FullName, "WindowsPowerShell");
@@ -417,10 +417,10 @@ public static class UpgradeCases
             string initialPs = "# 用户原有配置\r\nSet-Alias ll Get-ChildItem\r\n";
             File.WriteAllText(psProfile, initialPs, new UTF8Encoding(true));
 
-            var psInstall1 = CliIntegration.InstallPowerShellWrapperAt(ccrpExe, [psProfile]);
+            var psInstall1 = CliIntegration.InstallPowerShellWrapperAt(ppcExe, [psProfile]);
             Check(psInstall1.Ok, "PS install 1 failed: " + psInstall1.Message);
-            Check(File.Exists(psProfile + ".ccrp-bak"), "PS backup not created");
-            Check(File.ReadAllText(psProfile + ".ccrp-bak", Encoding.UTF8) == initialPs, "PS backup content mismatch");
+            Check(File.Exists(psProfile + ".ppc-bak"), "PS backup not created");
+            Check(File.ReadAllText(psProfile + ".ppc-bak", Encoding.UTF8) == initialPs, "PS backup content mismatch");
 
             byte[] psBytes = File.ReadAllBytes(psProfile);
             Check(psBytes.Length >= 3 && psBytes[0] == 0xEF && psBytes[1] == 0xBB && psBytes[2] == 0xBF,
@@ -430,7 +430,7 @@ public static class UpgradeCases
             Check(psAfter1.Contains("O''Brien Tools"), "PS single-quote escaping failed");
             Check(CliIntegration.HasPowerShellWrapper(psProfile), "HasPowerShellWrapper false after install");
 
-            var psInstall2 = CliIntegration.InstallPowerShellWrapperAt(ccrpExe, [psProfile]);
+            var psInstall2 = CliIntegration.InstallPowerShellWrapperAt(ppcExe, [psProfile]);
             Check(psInstall2.Ok, "PS idempotent reinstall failed");
             string psAfter2 = File.ReadAllText(psProfile, Encoding.UTF8);
             Check(CountOccurrences(psAfter2, CliIntegration.BeginMarker) == 1, "PS marker duplicated on reinstall");
@@ -476,9 +476,9 @@ public static class UpgradeCases
             """;
             File.WriteAllText(settingsPath, initialJson, new UTF8Encoding(false));
 
-            var hookInstall1 = CliIntegration.InstallClaudeHookAt(settingsPath, ccrpExe, fixedPort: 34567);
+            var hookInstall1 = CliIntegration.InstallClaudeHookAt(settingsPath, ppcExe, fixedPort: 34567);
             Check(hookInstall1.Ok, "Hook install 1 failed: " + hookInstall1.Message);
-            Check(File.Exists(settingsPath + ".ccrp-bak"), "settings.json backup not created");
+            Check(File.Exists(settingsPath + ".ppc-bak"), "settings.json backup not created");
             byte[] jsonBytes = File.ReadAllBytes(settingsPath);
             Check(!(jsonBytes.Length >= 3 && jsonBytes[0] == 0xEF && jsonBytes[1] == 0xBB && jsonBytes[2] == 0xBF),
                 "settings.json must be written without UTF-8 BOM");
@@ -496,7 +496,7 @@ public static class UpgradeCases
                 "SessionStart dual hook not installed");
 
             // Re-install idempotently
-            var hookInstall2 = CliIntegration.InstallClaudeHookAt(settingsPath, ccrpExe, fixedPort: 34567);
+            var hookInstall2 = CliIntegration.InstallClaudeHookAt(settingsPath, ppcExe, fixedPort: 34567);
             Check(hookInstall2.Ok, "Hook reinstall failed");
             var parsed2 = JsonNode.Parse(File.ReadAllText(settingsPath, Encoding.UTF8))!.AsObject();
             var submit2 = parsed2["hooks"]!["UserPromptSubmit"]!.AsArray();
@@ -586,13 +586,13 @@ public static class UpgradeCases
             string corruptPath = Path.Combine(claudeDir, "corrupt.json");
             const string corruptBody = "{ \"model\": \"claude\", broken";
             File.WriteAllText(corruptPath, corruptBody, new UTF8Encoding(false));
-            var corruptRes = CliIntegration.InstallClaudeHookAt(corruptPath, ccrpExe);
+            var corruptRes = CliIntegration.InstallClaudeHookAt(corruptPath, ppcExe);
             Check(!corruptRes.Ok, "corrupt JSON was overwritten");
             Check(File.ReadAllText(corruptPath, Encoding.UTF8) == corruptBody, "corrupt JSON file was modified");
 
             string arrayJsonPath = Path.Combine(claudeDir, "array.json");
             File.WriteAllText(arrayJsonPath, "[1, 2, 3]", new UTF8Encoding(false));
-            var arrayRes = CliIntegration.InstallClaudeHookAt(arrayJsonPath, ccrpExe);
+            var arrayRes = CliIntegration.InstallClaudeHookAt(arrayJsonPath, ppcExe);
             Check(!arrayRes.Ok && File.ReadAllText(arrayJsonPath, Encoding.UTF8) == "[1, 2, 3]",
                 "non-object JSON root was overwritten");
 
@@ -602,8 +602,8 @@ public static class UpgradeCases
             Check(TryCreateJunction(junctionDir, realTarget), "failed to create test NTFS junction");
             string viaJunctionPs = Path.Combine(junctionDir, "Microsoft.PowerShell_profile.ps1");
             string viaJunctionJson = Path.Combine(junctionDir, "settings.json");
-            var jPs = CliIntegration.InstallPowerShellWrapperAt(ccrpExe, [viaJunctionPs]);
-            var jJson = CliIntegration.InstallClaudeHookAt(viaJunctionJson, ccrpExe);
+            var jPs = CliIntegration.InstallPowerShellWrapperAt(ppcExe, [viaJunctionPs]);
+            var jJson = CliIntegration.InstallClaudeHookAt(viaJunctionJson, ppcExe);
             Check(!jPs.Ok && !File.Exists(Path.Combine(realTarget, "Microsoft.PowerShell_profile.ps1")),
                 "PowerShell installer wrote through directory junction");
             Check(!jJson.Ok && !File.Exists(Path.Combine(realTarget, "settings.json")),
@@ -662,7 +662,7 @@ public static class UpgradeCases
 
     private static void TestDesktopProxyPolicy()
     {
-        string testRoot = @"SOFTWARE\CC-RouteProtect-Test-" + Guid.NewGuid().ToString("N");
+        string testRoot = @"SOFTWARE\ProxyProtect-Claude-Test-" + Guid.NewGuid().ToString("N");
         string userPolicy = testRoot + @"\UserPolicy";
         string ownership = testRoot + @"\Ownership";
         string fakeMachinePolicy = testRoot + @"\MachinePolicy";
@@ -740,7 +740,7 @@ public static class UpgradeCases
 
     private static void TestDesktopCleanup()
     {
-        var temp = Directory.CreateTempSubdirectory("ccrp-cleanup-tests-");
+        var temp = Directory.CreateTempSubdirectory("ppc-cleanup-tests-");
         string logsJunction = "";
         try
         {

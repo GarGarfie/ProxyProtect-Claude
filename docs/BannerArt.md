@@ -1,4 +1,4 @@
-# CC-RouteProtect 仪表盘插画
+# ProxyProtect-Claude 仪表盘插画
 
 ## 文学少女
 

@@ -6,11 +6,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>CC-RouteProtect</AssemblyName>
+    <AssemblyName>ProxyProtect-Claude</AssemblyName>
     <RootNamespace>RouteProtect.Desktop</RootNamespace>
     <ApplicationIcon>RouteProtect.ico</ApplicationIcon>
-    <Product>CC-RouteProtect</Product>
-    <Description>Claude Desktop 网络保护工具</Description>
+    <Product>ProxyProtect-Claude</Product>
+    <Description>Claude Desktop 与 Claude Code 代理保护工具</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Core\Core.csproj" />

@@ -23,8 +23,8 @@ public sealed record EnvPollutionReport(bool HasWarnings, string[] Findings, str
 
 public static class CliIntegration
 {
-    internal const string BeginMarker = "# >>> CC-RouteProtect >>>";
-    internal const string EndMarker = "# <<< CC-RouteProtect <<<";
+    internal const string BeginMarker = "# >>> ProxyProtect-Claude >>>";
+    internal const string EndMarker = "# <<< ProxyProtect-Claude <<<";
     internal const string SessionStartMatcher = "startup|resume";
     private const int MaxConfigBytes = 2 * 1024 * 1024;
     private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
@@ -110,7 +110,7 @@ public static class CliIntegration
     public static string ResolveClaudeSettingsPath() =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
 
-    public static (bool Ok, string Message) InstallPowerShellWrapper(string ccrpPath)
+    public static (bool Ok, string Message) InstallPowerShellWrapper(string cliPath)
     {
         string docs = ResolveDocumentsPath();
         var targets = new List<string>
@@ -121,7 +121,7 @@ public static class CliIntegration
         if (Directory.Exists(ps7Dir))
             targets.Add(Path.Combine(ps7Dir, "Microsoft.PowerShell_profile.ps1"));
 
-        return InstallPowerShellWrapperAt(ccrpPath, targets);
+        return InstallPowerShellWrapperAt(cliPath, targets);
     }
 
     public static (bool Ok, string Message) UninstallPowerShellWrapper()
@@ -138,8 +138,8 @@ public static class CliIntegration
         return UninstallPowerShellWrapperAt(targets);
     }
 
-    public static (bool Ok, string Message) InstallClaudeHook(string ccrpPath, int? fixedPort = null) =>
-        InstallClaudeHookAt(ResolveClaudeSettingsPath(), ccrpPath, fixedPort);
+    public static (bool Ok, string Message) InstallClaudeHook(string cliPath, int? fixedPort = null) =>
+        InstallClaudeHookAt(ResolveClaudeSettingsPath(), cliPath, fixedPort);
 
     public static (bool Ok, string Message) UninstallClaudeHook(bool removeLoopbackProxyEnv = false) =>
         UninstallClaudeHookAt(ResolveClaudeSettingsPath(), removeLoopbackProxyEnv);
@@ -270,10 +270,10 @@ public static class CliIntegration
             "export NO_PROXY=\"localhost,127.0.0.1,::1\"");
     }
 
-    internal static (bool Ok, string Message) InstallPowerShellWrapperAt(string ccrpPath, IReadOnlyList<string> profilePaths)
+    internal static (bool Ok, string Message) InstallPowerShellWrapperAt(string cliPath, IReadOnlyList<string> profilePaths)
     {
-        if (!TryValidateCcrpPath(ccrpPath, out string normalizedCcrp))
-            return (false, "ccrp.exe 路径无效、不存在或包含不受信任的链接，已中止写入 PowerShell 配置。");
+        if (!TryValidateCliPath(cliPath, out string normalizedCli))
+            return (false, "ppc.exe 路径无效、不存在或包含不受信任的链接，已中止写入 PowerShell 配置。");
         if (profilePaths.Count == 0)
             return (false, "未找到可写入的 PowerShell 配置文件路径。");
 
@@ -293,11 +293,11 @@ public static class CliIntegration
                         return (false, "现有 PowerShell 配置文件过大，已中止修改。");
                     existing = File.ReadAllText(fullPath, Encoding.UTF8);
                     if (!CreateBackup(fullPath))
-                        return (false, "无法安全创建 .ccrp-bak 备份文件，已中止修改。");
+                        return (false, "无法安全创建 .ppc-bak 备份文件，已中止修改。");
                 }
 
-                if (!TryUpsertPowerShellBlock(existing, normalizedCcrp, out string next))
-                    return (false, "检测到残缺的 CC-RouteProtect 标记块，请手动检查 PowerShell 配置文件后重试。");
+                if (!TryUpsertPowerShellBlock(existing, normalizedCli, out string next))
+                    return (false, "检测到残缺的 ProxyProtect-Claude 标记块，请手动检查 PowerShell 配置文件后重试。");
 
                 WriteFileAtomic(fullPath, next, utf8Bom: true);
                 updated++;
@@ -326,10 +326,10 @@ public static class CliIntegration
             {
                 string existing = File.ReadAllText(fullPath, Encoding.UTF8);
                 if (!TryRemovePowerShellBlock(existing, out string next, out bool changed))
-                    return (false, "检测到残缺的 CC-RouteProtect 标记块，请手动检查 PowerShell 配置文件。");
+                    return (false, "检测到残缺的 ProxyProtect-Claude 标记块，请手动检查 PowerShell 配置文件。");
                 if (!changed) continue;
                 if (!CreateBackup(fullPath))
-                    return (false, "无法安全创建 .ccrp-bak 备份文件，已中止修改。");
+                    return (false, "无法安全创建 .ppc-bak 备份文件，已中止修改。");
                 WriteFileAtomic(fullPath, next, utf8Bom: true);
                 removed++;
             }
@@ -341,13 +341,13 @@ public static class CliIntegration
 
         return removed > 0
             ? (true, $"已从 {removed} 个 PowerShell 配置文件移除 claude 包装函数。")
-            : (true, "未在 PowerShell 配置文件中发现 CC-RouteProtect 包装块。");
+            : (true, "未在 PowerShell 配置文件中发现 ProxyProtect-Claude 包装块。");
     }
 
-    internal static (bool Ok, string Message) InstallClaudeHookAt(string settingsPath, string ccrpPath, int? fixedPort = null)
+    internal static (bool Ok, string Message) InstallClaudeHookAt(string settingsPath, string cliPath, int? fixedPort = null)
     {
-        if (!TryValidateCcrpPath(ccrpPath, out string normalizedCcrp))
-            return (false, "ccrp.exe 路径无效、不存在或包含不受信任的链接，已中止修改 Claude Code 配置。");
+        if (!TryValidateCliPath(cliPath, out string normalizedCli))
+            return (false, "ppc.exe 路径无效、不存在或包含不受信任的链接，已中止修改 Claude Code 配置。");
         if (fixedPort.HasValue && fixedPort.Value is < 30000 or > 46000)
             return (false, "固定代理端口必须位于 30000-46000 之间。");
         if (!IsSafeWriteTarget(settingsPath, out string fullPath))
@@ -419,7 +419,7 @@ public static class CliIntegration
         RemoveOurHookEntries(sessionArr);
         RemoveOurHookEntries(submitArr);
 
-        string command = $"\"{normalizedCcrp}\" --hook-gate";
+        string command = $"\"{normalizedCli}\" --hook-gate";
         sessionArr.Add(new JsonObject
         {
             ["matcher"] = SessionStartMatcher,
@@ -463,7 +463,7 @@ public static class CliIntegration
         try
         {
             if (existed && !CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
             return (true, fixedPort.HasValue
@@ -490,7 +490,7 @@ public static class CliIntegration
         {
             string raw = File.ReadAllText(fullPath, Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(raw))
-                return (true, "settings.json 为空，未发现 CC-RouteProtect Hook。");
+                return (true, "settings.json 为空，未发现 ProxyProtect-Claude Hook。");
             var parsed = JsonNode.Parse(raw, null, StrictJson);
             if (parsed is not JsonObject obj)
                 return (false, "现有 ~/.claude/settings.json 格式无效，已中止修改以避免覆盖用户配置。");
@@ -546,15 +546,15 @@ public static class CliIntegration
         }
 
         if (!changed)
-            return (true, "未在 ~/.claude/settings.json 中发现 CC-RouteProtect Hook。");
+            return (true, "未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude Hook。");
 
         try
         {
             if (!CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, "已从 ~/.claude/settings.json 移除 CC-RouteProtect 门禁 Hook，原有其他配置已完整保留。");
+            return (true, "已从 ~/.claude/settings.json 移除 ProxyProtect-Claude 门禁 Hook，原有其他配置已完整保留。");
         }
         catch
         {
@@ -594,7 +594,7 @@ public static class CliIntegration
         try
         {
             if (existed && !CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
             return (true, $"已向 ~/.claude/settings.json 同步 IDE 代理（127.0.0.1:{fixedPort}）与防泄露环境变量。");
@@ -618,7 +618,7 @@ public static class CliIntegration
             return (false, readErr);
 
         if (root["env"] is not JsonObject envObj)
-            return (true, "未在 ~/.claude/settings.json 中发现 CC-RouteProtect 同步的 IDE 环境变量。");
+            return (true, "未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude 同步的 IDE 环境变量。");
 
         bool changed = false;
         foreach (var proxyKey in new[] { "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy" })
@@ -647,15 +647,15 @@ public static class CliIntegration
             root.Remove("env");
 
         if (!changed)
-            return (true, "未在 ~/.claude/settings.json 中发现 CC-RouteProtect 同步的 IDE 环境变量。");
+            return (true, "未在 ~/.claude/settings.json 中发现 ProxyProtect-Claude 同步的 IDE 环境变量。");
 
         try
         {
             if (!CreateBackup(fullPath))
-                return (false, "无法安全创建 settings.json.ccrp-bak 备份文件，已中止修改。");
+                return (false, "无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。");
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, "已从 ~/.claude/settings.json 移除 CC-RouteProtect IDE 防泄露环境变量，其他用户配置已保留。");
+            return (true, "已从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 防泄露环境变量，其他用户配置已保留。");
         }
         catch
         {
@@ -931,10 +931,10 @@ public static class CliIntegration
 
     private enum MarkerState { Absent, Valid, Corrupt }
 
-    private static bool TryUpsertPowerShellBlock(string existing, string ccrpPath, out string updated)
+    private static bool TryUpsertPowerShellBlock(string existing, string cliPath, out string updated)
     {
         updated = "";
-        string escaped = ccrpPath.Replace("'", "''");
+        string escaped = cliPath.Replace("'", "''");
         string nl = existing.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : Environment.NewLine;
         string block = $"{BeginMarker}{nl}function claude {{ & '{escaped}' claude @args }}{nl}{EndMarker}";
 
@@ -1046,7 +1046,7 @@ public static class CliIntegration
         string? cmd = obj["command"]?.ToString();
         if (string.IsNullOrWhiteSpace(cmd)) return false;
         return cmd.Contains("--hook-gate", StringComparison.OrdinalIgnoreCase) &&
-               cmd.Contains("ccrp.exe", StringComparison.OrdinalIgnoreCase);
+               cmd.Contains("ppc.exe", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsLoopbackTunnelProxyUrl(string? value)
@@ -1057,12 +1057,12 @@ public static class CliIntegration
         return int.TryParse(value[prefix.Length..], out int port) && port is >= 30000 and <= 46000;
     }
 
-    private static bool TryValidateCcrpPath(string? ccrpPath, out string normalized)
+    private static bool TryValidateCliPath(string? cliPath, out string normalized)
     {
         normalized = "";
-        if (string.IsNullOrWhiteSpace(ccrpPath)) return false;
-        if (!TryNormalizeFixedLocalPath(ccrpPath, out string full)) return false;
-        if (!full.EndsWith(@"\ccrp.exe", StringComparison.OrdinalIgnoreCase)) return false;
+        if (string.IsNullOrWhiteSpace(cliPath)) return false;
+        if (!TryNormalizeFixedLocalPath(cliPath, out string full)) return false;
+        if (!full.EndsWith(@"\ppc.exe", StringComparison.OrdinalIgnoreCase)) return false;
         if (!ClaudeCode.IsSafeLocalFile(full)) return false;
         normalized = full;
         return true;
@@ -1137,7 +1137,7 @@ public static class CliIntegration
 
     private static bool CreateBackup(string fullPath)
     {
-        string backupPath = fullPath + ".ccrp-bak";
+        string backupPath = fullPath + ".ppc-bak";
         if (!IsSafeWriteTarget(backupPath, out _)) return false;
         try
         {
@@ -1159,7 +1159,7 @@ public static class CliIntegration
         if (!NoExistingReparsePoints(fullPath))
             throw new UnauthorizedAccessException("Reparse point detected.");
 
-        string tmpPath = fullPath + ".ccrp-tmp-" + Guid.NewGuid().ToString("N")[..8];
+        string tmpPath = fullPath + ".ppc-tmp-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
             var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: utf8Bom);

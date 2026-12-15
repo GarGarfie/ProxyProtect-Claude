@@ -13,7 +13,7 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
 {
     internal static readonly Guid SublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a57");
     internal static readonly Guid BootSublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a58");
-    internal const string Name = "CC-RouteProtect";
+    internal const string Name = "ProxyProtect-Claude";
     internal readonly record struct Term(Guid Field, uint Type, uint Number = 0, byte[]? Bytes = null, ulong Long = 0);
     internal sealed record Rule(Guid Key, Guid Layer, bool IsPersistent, bool Allow, Term[] Terms,
         bool IsBootTime = false, Guid? SublayerOverride = null, string SubjectLabel = "", string ReasonLabel = "")

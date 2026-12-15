@@ -386,7 +386,7 @@ internal static class DiagnosticCases
     private static void TestProtectedBrowserPipeDetachment()
     {
         string drive = Path.GetPathRoot(Path.GetTempPath())!;
-        string profile = Path.Combine(drive, "Temp", "ccrp-browser-profile");
+        string profile = Path.Combine(drive, "Temp", "ppc-browser-profile");
         var psi = ProtectedBrowser.CreateStartInfo(Path.Combine(drive, "Edge", "msedge.exe"), profile, 34567, "https://claude.ai/");
         Expect(!psi.UseShellExecute && psi.RedirectStandardInput && psi.RedirectStandardOutput && psi.RedirectStandardError,
             "ProtectedBrowser must detach child stdio pipes via RedirectStandardInput/Output/Error");

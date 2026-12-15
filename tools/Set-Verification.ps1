@@ -7,7 +7,7 @@ param(
     [string]$Mode,
     [switch]$PacketCapturePassed
 )
-. (Join-Path $PSScriptRoot 'CC-RouteProtect.Common.ps1')
+. (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
 
 if ($Mode -eq 'Verified' -and -not $PacketCapturePassed) {
     throw 'Verification requires -PacketCapturePassed after a successful isolated packet capture.'
@@ -16,7 +16,7 @@ if ($Mode -eq 'Test') {
     Write-Warning 'Test grants network access to an unverified build. Use only in an isolated Windows VM with packet capture. Never use a personal Claude account for testing.'
 }
 Assert-RouteProtectClosed
-if (-not (Get-RouteProtectInstallation)) { throw 'CC-RouteProtect service is missing.' }
+if (-not (Get-RouteProtectInstallation)) { throw 'ProxyProtect-Claude service is missing.' }
 $claude = Get-RouteProtectClaude
 if ([IO.File]::ReadAllText((Join-Path $rpHome 'claude.path')) -ne $claude) {
     throw 'Claude has changed. Reinstall and repeat all verification tests.'
@@ -35,4 +35,4 @@ catch {
     [IO.File]::WriteAllText($rpMode, 'pending', $rpUtf8)
     throw
 }
-Write-Host "CC-RouteProtect verification mode is $Mode."
+Write-Host "ProxyProtect-Claude verification mode is $Mode."

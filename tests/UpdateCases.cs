@@ -34,7 +34,7 @@ public static class UpdateCases
     private static void TestTrustedUrls()
     {
         Check(AppUpdater.IsTrustedDownloadUrl(
-            "https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.6/CC-RouteProtect-0.4.0-preview.6-win-x64.zip"),
+            "https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip"),
             "trusted GitHub download");
         Check(AppUpdater.IsTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/12345"),
             "trusted objects CDN");
@@ -45,19 +45,19 @@ public static class UpdateCases
         foreach (var bad in new[]
         {
             "",
-            "http://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.5.0/a.zip",
-            "https://github.com/other/CC-RouteProtect/releases/download/v0.5.0/a.zip",
-            "https://github.com/GarGarfie/OtherRepo/releases/download/v0.5.0/a.zip",
-            "https://evil.example/GarGarfie/CC-RouteProtect/releases/download/v0.5.0/a.zip",
-            "https://user:pass@github.com/GarGarfie/CC-RouteProtect/releases/download/v0.5.0/a.zip",
-            "https://github.com:8443/GarGarfie/CC-RouteProtect/releases/download/v0.5.0/a.zip",
-            "https://github.com/GarGarfie/CC-RouteProtect/releases/download/../../evil/a.zip"
+            "http://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/a.zip",
+            "https://github.com/other/ProxyProtect-Claude/releases/download/v1.1.0/a.zip",
+            "https://github.com/GarGarfie/OtherRepo/releases/download/v1.1.0/a.zip",
+            "https://evil.example/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/a.zip",
+            "https://user:pass@github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/a.zip",
+            "https://github.com:8443/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/a.zip",
+            "https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/../../evil/a.zip"
         })
         {
             Check(!AppUpdater.IsTrustedDownloadUrl(bad), "rejected untrusted download URL: " + bad);
         }
 
-        Check(AppUpdater.IsTrustedReleasePageUrl("https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.6"),
+        Check(AppUpdater.IsTrustedReleasePageUrl("https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1"),
             "trusted release tag URL");
         Check(!AppUpdater.IsTrustedReleasePageUrl("https://evil.example/tag/v0.4.0"), "untrusted release URL");
     }
@@ -101,63 +101,63 @@ public static class UpdateCases
               {
                 "tag_name": "v9.9.9",
                 "draft": true,
-                "html_url": "https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v9.9.9",
+                "html_url": "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v9.9.9",
                 "assets": []
               },
               {
-                "tag_name": "v0.4.0-preview.6",
+                "tag_name": "v1.0.1",
                 "draft": false,
-                "html_url": "https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.6",
+                "html_url": "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1",
                 "assets": [
                   {
-                    "name": "CC-RouteProtect-0.4.0-preview.6-win-x64.zip",
-                    "browser_download_url": "https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.6/CC-RouteProtect-0.4.0-preview.6-win-x64.zip"
+                    "name": "ProxyProtect-Claude-1.0.1-win-x64.zip",
+                    "browser_download_url": "https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip"
                   },
                   {
-                    "name": "CC-RouteProtect-0.4.0-preview.6-win-x64.zip.sha256",
-                    "browser_download_url": "https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.6/CC-RouteProtect-0.4.0-preview.6-win-x64.zip.sha256"
+                    "name": "ProxyProtect-Claude-1.0.1-win-x64.zip.sha256",
+                    "browser_download_url": "https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip.sha256"
                   }
                 ]
               }
             ]
             """;
-        var found = AppUpdater.ParseReleasesJson(newerJson, "0.4.0-preview.5");
-        Check(found.HasUpdate && found.LatestVersion == "0.4.0-preview.6" &&
-            found.Tag == "v0.4.0-preview.6" && found.ZipUrl.EndsWith(".zip") && found.Sha256Url.EndsWith(".sha256"),
+        var found = AppUpdater.ParseReleasesJson(newerJson, "1.0.0");
+        Check(found.HasUpdate && found.LatestVersion == "1.0.1" &&
+            found.Tag == "v1.0.1" && found.ZipUrl.EndsWith(".zip") && found.Sha256Url.EndsWith(".sha256"),
             "newer release with matching zip and sha256 skipping draft");
 
-        var same = AppUpdater.ParseReleasesJson(newerJson, "0.4.0-preview.6");
-        Check(!same.HasUpdate && same.LatestVersion == "0.4.0-preview.6", "same version reports no update");
+        var same = AppUpdater.ParseReleasesJson(newerJson, "1.0.1");
+        Check(!same.HasUpdate && same.LatestVersion == "1.0.1", "same version reports no update");
 
         const string missingShaJson = """
             [
               {
-                "tag_name": "v0.4.0-preview.7",
+                "tag_name": "v1.0.2",
                 "draft": false,
-                "html_url": "https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.7",
+                "html_url": "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.2",
                 "assets": [
                   {
-                    "name": "CC-RouteProtect-0.4.0-preview.7-win-x64.zip",
-                    "browser_download_url": "https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.7/CC-RouteProtect-0.4.0-preview.7-win-x64.zip"
+                    "name": "ProxyProtect-Claude-1.0.2-win-x64.zip",
+                    "browser_download_url": "https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.2/ProxyProtect-Claude-1.0.2-win-x64.zip"
                   }
                 ]
               }
             ]
             """;
-        var incomplete = AppUpdater.ParseReleasesJson(missingShaJson, "0.4.0-preview.5");
-        Check(!incomplete.HasUpdate && incomplete.LatestVersion == "0.4.0-preview.7" &&
-            incomplete.ReleaseUrl == "https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.7",
+        var incomplete = AppUpdater.ParseReleasesJson(missingShaJson, "1.0.0");
+        Check(!incomplete.HasUpdate && incomplete.LatestVersion == "1.0.2" &&
+            incomplete.ReleaseUrl == "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.2",
             "missing sha256 disables auto-update while keeping ReleaseUrl");
 
-        var empty = AppUpdater.ParseReleasesJson("[]", "0.4.0-preview.5");
+        var empty = AppUpdater.ParseReleasesJson("[]", "1.0.0");
         Check(!empty.HasUpdate && empty.LatestVersion == "", "empty releases array");
     }
 
     private static void TestSha256()
     {
         const string validHash = "a7140f116b06c1143f12cbc987d55aa965927cde990fcc5f961b4c78b5034a2a";
-        var (hash, file) = AppUpdater.ParseSha256File($"{validHash}  CC-RouteProtect-0.4.0-preview.6-win-x64.zip\r\n");
-        Check(hash == validHash.ToUpperInvariant() && file == "CC-RouteProtect-0.4.0-preview.6-win-x64.zip",
+        var (hash, file) = AppUpdater.ParseSha256File($"{validHash}  ProxyProtect-Claude-1.0.1-win-x64.zip\r\n");
+        Check(hash == validHash.ToUpperInvariant() && file == "ProxyProtect-Claude-1.0.1-win-x64.zip",
             "valid sha256 file parsed");
 
         foreach (var bad in new[]

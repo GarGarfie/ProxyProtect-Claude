@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/banner.png" alt="CC-RouteProtect" width="100%">
+  <img src="docs/readme/banner.png" alt="ProxyProtect-Claude" width="100%">
 </p>
 
 <h1 align="center">Claude Desktop 与 Claude Code / CLI 网络诊断与代理保护</h1>
@@ -13,7 +13,7 @@
 <p align="center">保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡，检测到代理中断、切为直连或网卡断开时暂停 Claude 联网。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v0.4.0-preview.5"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.0"></a>
 </p>
 
 <p align="center">
@@ -24,20 +24,20 @@
   <a href="#star-走势">Star 走势</a>
 </p>
 
-<p align="center"><strong>仅供隔离测试。未安装保护服务时只能诊断，真实流量路径仍待抓包验证。</strong></p>
+<p align="center"><strong>v1.0.0 已完成 Windows 11 x64 真机 <code>pktmon</code> 内核抓包防漏验收（详见 <a href="docs/TestReport.md">测试报告</a>）。未安装保护服务时仅提供诊断；每台主机安装后仍需按 <a href="docs/Verification.md">验证指南</a> 针对本机 <code>Claude.exe</code> SHA-256 本地签署 <code>Verified</code>。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 预览包"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 正式版"></a>
   <br>
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip.sha256">SHA-256 校验文件</a> ·
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5">发行说明</a> ·
-  <a href="docs/TestReport.md">测试记录</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip.sha256">SHA-256 校验文件</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0">发行说明</a> ·
+  <a href="docs/TestReport.md">测试报告</a>
 </p>
 
 ## 快速开始
 
-1. **解压运行**。完整解压 ZIP，打开 `app` 文件夹中的 `CC-RouteProtect.exe`，无需另装 .NET。
-2. **选择代理**。在「代理管理」中从 5 种接入模式任选一种（v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理或通用 VPN 虚拟网卡），核对配置后保存。
+1. **解压运行**。完整解压 ZIP，打开 `app` 文件夹中的 `ProxyProtect-Claude.exe`，无需另装 .NET。
+2. **选择代理**。在「代理管理」中从 5 种接入模式任选一种（v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理或通用 VPN 虚拟网卡），核对配置后保存。「设置」页中的全部开关与输入项均即时自动保存生效，无需额外点击「保存设置」。
 3. **立即自检**。点击「立即自检」，查看代理冲突和当前节点的检测结果。自检会读取本机配置和回环控制接口。
 
 试用界面不会安装保护服务或修改系统代理。未安装服务时，Claude 仍可能直连。
@@ -58,7 +58,7 @@
 
 **安装服务前请阅读[验证指南](docs/Verification.md)。** 发行包里可打开 `app/Verification.md`，也可在「设置」中查看。安装会在本机所有账户上添加持久联网限制，覆盖 Claude Desktop（支持 MSIX 包及其全部辅助程序含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`，亦支持通过 `Anthropic, PBC` 签名的独立版/Squirrel 安装与 `Update.exe`）以及已发现的 Claude Code（`claude.exe`），未验证前可能导致它们一直无法联网。默认在「设置 → 启动、退出与通知」中开启**「退出后保持持久阻断规则」**（关闭窗口、退出托盘或停用服务均保持限制）；若希望退出托盘时自动解除阻断并在下次启动恢复，可关闭该项；如需在系统启动 BFE 初始化早期即防漏，可在「设置 → 后台保护服务」按需开启**「开机早期防漏（WFP Boot-Time）」**。请先在可还原的隔离环境中验证。
 
-安装和卸载服务请使用同一账户，以管理员身份运行 64 位 Windows PowerShell 5.1。如需撤销限制，先退出 Claude 和托盘中的 CC-RouteProtect，再运行发行包内的 `Uninstall.ps1`。卸载后会保留本地偏好与事件记录。
+安装和卸载服务请使用同一账户，以管理员身份运行 64 位 Windows PowerShell 5.1。如需撤销限制，先退出 Claude 和托盘中的 ProxyProtect-Claude，再运行发行包内的 `Uninstall.ps1`。卸载后会保留本地偏好与事件记录。
 
 本项目独立开发，与 Anthropic 无隶属关系。工具旨在减少意外直连，不能保证账号状态。请遵守所在地区适用的规则和服务条款。
 
@@ -81,34 +81,34 @@
 在解压后的 app 目录运行以下命令。联网检查需要同目录的桌面端先建立专用通道，并显式传入联网参数。独立模式只读本机设置和已有记录。返回码 0 表示成功/放行，1 表示调用失败，2 表示参数缺失、授权不完整或 Hook 门禁拒绝，3 表示保护通道未就绪或未找到有效签名程序。
 
 ~~~powershell
-.\ccrp.exe --help
-.\ccrp.exe --check local
-.\ccrp.exe --check 26
-.\ccrp.exe --check tunnel --allow-network
-.\ccrp.exe --check deep --allow-network
-.\ccrp.exe --claude-code
-.\ccrp.exe --proxy-env
-.\ccrp.exe claude [参数...]
-.\ccrp.exe --hook-gate
-.\ccrp.exe --browser [URL]
-.\ccrp.exe --clean-orphans
-.\ccrp.exe --install-shell / --uninstall-shell
-.\ccrp.exe --install-hook / --uninstall-hook
-.\ccrp.exe --install-ide-env [--port 30000-46000] / --uninstall-ide-env
-.\ccrp.exe --wsl-check
-.\ccrp.exe --env-audit
-.\ccrp.exe --rules clash|singbox|v2rayn
-.\ccrp.exe --cleanup-inspect
-.\ccrp.exe --cleanup-apply --root <目录>
+.\ppc.exe --help
+.\ppc.exe --check local
+.\ppc.exe --check 26
+.\ppc.exe --check tunnel --allow-network
+.\ppc.exe --check deep --allow-network
+.\ppc.exe --claude-code
+.\ppc.exe --proxy-env
+.\ppc.exe claude [参数...]
+.\ppc.exe --hook-gate
+.\ppc.exe --browser [URL]
+.\ppc.exe --clean-orphans
+.\ppc.exe --install-shell / --uninstall-shell
+.\ppc.exe --install-hook / --uninstall-hook
+.\ppc.exe --install-ide-env [--port 30000-46000] / --uninstall-ide-env
+.\ppc.exe --wsl-check
+.\ppc.exe --env-audit
+.\ppc.exe --rules clash|singbox|v2rayn
+.\ppc.exe --cleanup-inspect
+.\ppc.exe --cleanup-apply --root <目录>
 ~~~
 
 ## Claude Code / CLI 保护
 
-CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠道网络保护。程序会自动发现 npm（含 `~/.npmrc` `prefix` 与 `NPM_CONFIG_PREFIX`）、WinGet（含 `WinGet\Links` 目标解析）、原生安装器（含 `~/.local/bin`、`~/.claude/bin`、`~/.claude/local` 及版本化 `<ver>.exe`）、NVM / fnm / Volta / pnpm / Bun / Scoop、VS Code / Cursor / Windsurf / Antigravity / JetBrains 编辑器插件以及 Claude Desktop 内置目录（含 `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` 两级目录与 `claude-code-spare`，也可在「设置」追加自定义路径）中的 `claude.exe`，并对每个副本执行**离线 `Anthropic, PBC` Authenticode 签名校验**。未签名、非官方签名或已损坏的副本始终保持 WFP 阻断，绝不允许接入专用通道。
+ProxyProtect-Claude 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠道网络保护。程序会自动发现 npm（含 `~/.npmrc` `prefix` 与 `NPM_CONFIG_PREFIX`）、WinGet（含 `WinGet\Links` 目标解析）、原生安装器（含 `~/.local/bin`、`~/.claude/bin`、`~/.claude/local` 及版本化 `<ver>.exe`）、NVM / fnm / Volta / pnpm / Bun / Scoop、VS Code / Cursor / Windsurf / Antigravity / JetBrains 编辑器插件以及 Claude Desktop 内置目录（含 `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` 两级目录与 `claude-code-spare`，也可在「设置」追加自定义路径）中的 `claude.exe`，并对每个副本执行**离线 `Anthropic, PBC` Authenticode 签名校验**。未签名、非官方签名或已损坏的副本始终保持 WFP 阻断，绝不允许接入专用通道。
 
 将 Claude Code 接入专用通道并集成开发工作流的方式：
 
-1. **受管 CLI 启动器与双重 Hook 门禁（推荐）**：运行 `.\ccrp.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时清空 `NO_PROXY` 并自动注入 `HTTP_PROXY` / `HTTPS_PROXY` 及 7 项官方防漏/禁遥测环境变量）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）与 **`~/.claude/settings.json` 双重 Hook 门禁**（`SessionStart` + `UserPromptSubmit`，`--install-hook` / `--hook-gate`，通道异常时在启动会话或提交提示词前毫秒级拦阻）。
+1. **受管 CLI 启动器与双重 Hook 门禁（推荐）**：运行 `.\ppc.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时清空 `NO_PROXY` 并自动注入 `HTTP_PROXY` / `HTTPS_PROXY` 及 7 项官方防漏/禁遥测环境变量）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）与 **`~/.claude/settings.json` 双重 Hook 门禁**（`SessionStart` + `UserPromptSubmit`，`--install-hook` / `--hook-gate`，通道异常时在启动会话或提交提示词前毫秒级拦阻）。
 2. **可选固定回环端口（`30000–46000`）、IDE 防漏环境同步与生态规则导出**：可在「设置」指定固定监听端口、一键同步 **VS Code / Cursor / JetBrains IDE 插件防漏环境变量**（`--install-ide-env` / `--uninstall-ide-env`）、复制 `~/.claude/settings.json` 代理 `env` 片段、导出 12 项 **Claude 生态全域名代理规则**（Clash / sing-box / v2rayN，`--rules`），并通过「设置」或 `--wsl-check` / `--env-audit` 检查 WSL2 与环境变量污染风险。
 
 **安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内，但「连接状态」与检查项 `26` 会持续审计 Claude 派生子进程的外网 TCP 连接并提示 Cowork VM WinNAT 风险。
@@ -128,8 +128,8 @@ CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠�
 
 | 项目 | 已实现与限制 |
 | --- | --- |
-| Claude Desktop | 支持 Windows 11 x64 MSIX `Claude_pzs8sxrjxfjjc`（扫描整个包根目录阻断全部 `.exe` 含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）以及通过 `Anthropic, PBC` 签名的官方独立/Squirrel 安装（含 `Update.exe`）。实机联网与更新期间的阻断仍待抓包验证；Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内 |
-| Claude Code | 全渠道自动发现 npm（含 `~/.npmrc`）、WinGet（含 Links 目标解析）、原生安装（含 `~/.claude/{bin,local}` 与 `<ver>.exe`）、NVM / fnm / Volta / pnpm / Bun / Scoop、VS Code / Cursor / Windsurf / Antigravity / JetBrains 插件、Desktop 内置 `Claude-Data` 两级目录及自定义路径中的 `claude.exe`，离线校验 `Anthropic, PBC` 签名；支持 `ccrp.exe claude`、PowerShell 封装、`settings.json` Hook 门禁、固定端口（`30000–46000`）与 WSL2 代理检查 |
+| Claude Desktop | 支持 Windows 11 x64 MSIX `Claude_pzs8sxrjxfjjc`（扫描整个包根目录阻断全部 `.exe` 含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）以及通过 `Anthropic, PBC` 签名的官方独立/Squirrel 安装（含 `Update.exe`）。已在 `Claude_19.9903.1.0_x64__pzs8sxrjxfjjc` 完成真机 `pktmon` 抓包与 MSIX 后台更新 2 秒拦截实测（详见[测试报告](docs/TestReport.md)）；Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内 |
+| Claude Code | 全渠道自动发现 npm（含 `~/.npmrc`）、WinGet（含 Links 目标解析）、原生安装（含 `~/.claude/{bin,local}` 与 `<ver>.exe`）、NVM / fnm / Volta / pnpm / Bun / Scoop、VS Code / Cursor / Windsurf / Antigravity / JetBrains 插件、Desktop 内置 `Claude-Data` 两级目录及自定义路径中的 `claude.exe`，离线校验 `Anthropic, PBC` 签名；支持 `ppc.exe claude`、PowerShell 封装、`settings.json` Hook 门禁、固定端口（`30000–46000`）与 WSL2 代理检查 |
 | v2rayN（精细模式） | 支持 `sing-box`（HTTP/mixed 端口 + 回环 Clash API）与 `Xray` 内核自动识别解析。精细节点级 WFP 精确 IP+端口放行 |
 | Clash / Mihomo 家族（精细模式） | 支持 Clash Verge Rev、Mihomo Party、Clash Party、Clash Nyanpasu、FlClash、Sparkle 与独立 Mihomo。Rule 跟随所选策略组，Global 跟随 GLOBAL，支持嵌套 Selector/URLTest/Fallback；无法确定唯一节点时停止放行 |
 | sing-box 通用内核（精细模式） | 支持 Hiddify、NekoBox / NekoRay、Karing 及独立 `sing-box`（本机配置 + 回环 Clash API）；精细节点级放行 |
@@ -138,13 +138,13 @@ CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠�
 | 节点协议（精细模式） | Shadowsocks（AEAD / 2022 及部分 obfs-local）、VLESS（TCP / Reality / WebSocket / gRPC / HTTPUpgrade + xtls-rprx-vision）、Trojan（TCP / WebSocket / gRPC）、VMess（`alter_id=0`，TCP / WS / gRPC / HTTPUpgrade）、Hysteria2（UDP）、TUIC（UDP）。拒绝 `insecure`/`skip-cert-verify`、链式代理、外部 provider 与 multiplex/smux |
 | 网络联动 | 精细模式支持固定系统代理或显式 TUN（要求可核实虚拟路由与唯一物理上行）；通用本地代理与通用 VPN 虚拟网卡直接核验回环端口或虚拟网卡状态。拒绝 PAC、假 IP 与无法核验的端口或接口 |
 
-**当前验证进度** · 已通过离线 WFP 策略结构测试、代理适配测试、模拟状态切换和真实 sing-box 本机回环测试。尚无经过管理员实机抓包认证的应用版本。不要把模拟测试通过当作防泄漏证明。
+**实测验收进度（v1.0.0）** · 已完成 15/15 自动化测试套件（含离线 WFP 策略结构、代理适配、模拟状态切换与锁定 `sing-box 1.14.9` 真机回环）以及 Windows 11 x64 管理员实机 `pktmon` 内核级抓包验收（32,600 包、C1–C5 5/5 零泄漏通过、`666 ms` 会话硬断流、MSIX 更新 2 秒自动拦截、21/21 联网深检通过；目标 `Claude_19.9903.1.0_x64__pzs8sxrjxfjjc` + `Claude Code 2.1.159`，详见[测试报告](docs/TestReport.md)）。每台主机安装后仍需按[验证指南](docs/Verification.md)针对本机 `Claude.exe` SHA-256 本地签署 `Verified`。
 
 ## 数据与隐私
 
 仪表盘、网络检测、JSON 报告、命令行和新建的出口记录均保留完整地址。专用通道建立并取得有效结果后，仪表盘会自动持续显示出口 IP、ASN 机房/住宅分层，并在当前节点下方显示节点所在地区/城市（如「台湾 · 新竹市」）。浏览器自检显示浏览器返回的候选地址，有时只能得到 mDNS 主机名。旧版已经隐藏的地址片段无法恢复。分享截图、JSON 或 CSV 文件前请核对其中的地址。
 
-代理凭据仅在进程内存和本机匿名标准输入管道中传递。读取客户端已有的配置，不复制订阅库。工作进程禁用日志。用户设置与本机事件保存在 %LOCALAPPDATA%\CC-RouteProtect，卸载时保留。
+代理凭据仅在进程内存和本机匿名标准输入管道中传递。读取客户端已有的配置，不复制订阅库。工作进程禁用日志。用户设置与本机事件保存在 `%LOCALAPPDATA%\ProxyProtect-Claude`，卸载时保留（从早期预览版升级首次启动时，若新目录尚无 `settings.json`，将自动一次性迁移旧版 `%LOCALAPPDATA%\CC-RouteProtect\settings.json` 偏好配置）。
 
 本机事件最多保存 500 条，保留期限可选 1 天、7 天、30 天或永不（不按时间清理，仍受 500 条上限约束），默认 7 天。启用定时保留时，首次启动此版本会按保留期限清理旧记录。已经验收并连接的环境会保留一份对比记录，节点、软件包和网卡标识经摘要处理。「清空记录」同时清除历史、对比记录和本次检测结果，保留代理设置和手动阻断偏好。
 
@@ -152,7 +152,7 @@ CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠�
 
 单次联网检测与持续查询独立。12 对照 claude.ai 的追踪结果和 Country.is，仅比较同一地址族。13 和 22 会将 Country.is 返回的代理出口 IP 提交给 [Proxycheck](https://proxycheck.io/api/) 查询。12、13、16、17、22 严格仅经专用通道执行。18 使用 [Claude Status](https://status.claude.com/api)，专用通道就绪时优先经专用通道查询，专用通道不可用时可回退至经核验的本机代理客户端端口查询（来源标为 `status.claude.com（经本机代理）`），绝不降级为直连。服务方能看到代理出口 IP，服务不可用或没有返回字段时显示未知。HTTP 403、IP 标签和地理差异不会单独改变放行决定。
 
-「设置」页底部提供「版本与更新」卡片以显示当前版本号，默认开启「启动后自动检查更新（每 6 小时检查一次）」（可在设置中随时关闭），也可手动点击「检查更新」查询 GitHub Releases API（`GarGarfie/CC-RouteProtect`）。检查更新与自动更新下载会按顺序自动回退线路：优先经专用通道，专用通道不可用时回退至已配置的本机代理客户端端口（如 v2rayN / Mihomo / sing-box / 通用本地代理），最后回退至系统代理或直连。发现新版本时，左侧栏版本号下方会显示「有新版本，点击更新」与「更新」按钮，「设置」页同步显示更新按钮；点击后下载对应发行包 `.zip` 并按 `.sha256` 文件严格校验摘要，通过后自动完成便携版或已安装服务版的更新。
+「设置」页底部提供「版本与更新」卡片以显示当前版本号，默认开启「启动后自动检查更新（每 6 小时检查一次）」（全部设置项更改后即时自动保存生效），也可手动点击「检查更新」查询 GitHub Releases API（`GarGarfie/ProxyProtect-Claude`）。检查更新与自动更新下载会按顺序自动回退线路：优先经专用通道，专用通道不可用时回退至已配置的本机代理客户端端口（如 v2rayN / Mihomo / sing-box / 通用本地代理），最后回退至系统代理或直连。发现新版本时，左侧栏版本号下方会显示「有新版本，点击更新」与「更新」按钮，「设置」页同步显示更新按钮；点击后下载对应发行包 `.zip` 并按 `.sha256` 文件严格校验摘要，通过后自动完成便携版或已安装服务版的更新。
 
 ## 源码构建
 
@@ -167,13 +167,13 @@ CC-RouteProtect 支持对 **Claude Code / CLI（`claude.exe`）** 进行全渠�
 
 ## 许可证
 
-CC-RouteProtect 自身源代码采用 [MIT 许可证](LICENSE)。随发行包附带的第三方组件（包括以 GPL-3.0 许可的 `sing-box`、.NET 运行时等）继续遵循各自原有许可证，详见 [docs/ThirdParty.md](docs/ThirdParty.md) 与 [licenses/](licenses/) 目录。
+ProxyProtect-Claude 自身源代码采用 [MIT 许可证](LICENSE)。随发行包附带的第三方组件（包括以 GPL-3.0 许可的 `sing-box`、.NET 运行时等）继续遵循各自原有许可证，详见 [docs/ThirdParty.md](docs/ThirdParty.md) 与 [licenses/](licenses/) 目录。
 
 ## Star 走势
 
-<a href="https://www.star-history.com/?repos=GarGarfie%2FCC-RouteProtect&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=GarGarfie%2FProxyProtect-Claude&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;theme=dark&amp;legend=top-left">
-    <img alt="CC-RouteProtect 在 GitHub 上的 Star 数量变化" src="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;legend=top-left" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GarGarfie/ProxyProtect-Claude&amp;type=date&amp;theme=dark&amp;legend=top-left">
+    <img alt="ProxyProtect-Claude 在 GitHub 上的 Star 数量变化" src="https://api.star-history.com/chart?repos=GarGarfie/ProxyProtect-Claude&amp;type=date&amp;legend=top-left" width="100%">
   </picture>
 </a>

@@ -143,7 +143,7 @@ public static class ProtectedBrowser
         if (string.IsNullOrWhiteSpace(localAppData))
             return (false, "无法定位本地应用数据目录。");
 
-        string profileDir = Path.Combine(localAppData, "CC-RouteProtect", "browser-profile");
+        string profileDir = Path.Combine(localAppData, "ProxyProtect-Claude", "browser-profile");
         if (!TryValidateProfileDir(profileDir, out string normalizedProfile) ||
             !NoExistingReparsePoints(normalizedProfile))
             return (false, "隔离浏览器配置目录包含不受信任的链接或路径，已中止启动。");
@@ -341,7 +341,7 @@ public static class ProtectedBrowser
     }
 
     // Temporarily clear HANDLE_FLAG_INHERIT on our own stdio handles during Process.Start
-    // so Edge/Chrome never inherits a caller's PowerShell pipeline handle (e.g. `ccrp --browser | Out-String`).
+    // so Edge/Chrome never inherits a caller's PowerShell pipeline handle (e.g. `ppc --browser | Out-String`).
     private static bool StartDetached(ProcessStartInfo psi)
     {
         lock (LaunchGate)

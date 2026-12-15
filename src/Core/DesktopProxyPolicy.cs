@@ -12,7 +12,7 @@ public sealed record DesktopPolicyStatus(
 public static class DesktopProxyPolicy
 {
     private const string PolicySubKey = @"SOFTWARE\Policies\Claude";
-    private const string OwnershipSubKey = @"SOFTWARE\CC-RouteProtect\DesktopProxyPolicy";
+    private const string OwnershipSubKey = @"SOFTWARE\ProxyProtect-Claude\DesktopProxyPolicy";
     private const string ValueEgressProxyUrl = "egressProxyUrl";
     private const string ValueEgressProxyPacUrl = "egressProxyPacUrl";
     private const string MarkerExisted = "existed";
@@ -94,7 +94,7 @@ public static class DesktopProxyPolicy
         {
             var (hasMarker, existed, previous, ownedUrl) = ReadOwnership(userHive, ownershipSubKey);
             if (!hasMarker)
-                return (true, false, "未检测到由 CC-RouteProtect 写入的 Claude Desktop 注册表策略。");
+                return (true, false, "未检测到由 ProxyProtect-Claude 写入的 Claude Desktop 注册表策略。");
 
             var (hasCurrent, currentUrl) = ReadOptionalStringValue(userHive, userPolicySubKey, ValueEgressProxyUrl);
             if (!hasCurrent && !existed)
@@ -124,7 +124,7 @@ public static class DesktopProxyPolicy
             userHive.DeleteSubKeyTree(ownershipSubKey, throwOnMissingSubKey: false);
             return (true, false, existed
                 ? "已恢复原有的 Claude Desktop 注册表代理策略。"
-                : "已移除 CC-RouteProtect 写入的 Claude Desktop 注册表代理策略。");
+                : "已移除 ProxyProtect-Claude 写入的 Claude Desktop 注册表代理策略。");
         }
         catch
         {
@@ -155,11 +155,11 @@ public static class DesktopProxyPolicy
 
             string detail;
             if (machineManaged)
-                detail = "检测到 HKLM 企业级 Claude 代理策略生效，CC-RouteProtect 不会覆盖管理员策略。";
+                detail = "检测到 HKLM 企业级 Claude 代理策略生效，ProxyProtect-Claude 不会覆盖管理员策略。";
             else if (pacConflict)
                 detail = "检测到用户级 egressProxyPacUrl 策略，存在 PAC 冲突，已跳过自动覆盖。";
             else if (ownedMismatch)
-                detail = "检测到 HKCU egressProxyUrl 已被外部修改，与 CC-RouteProtect 接管值不一致。";
+                detail = "检测到 HKCU egressProxyUrl 已被外部修改，与 ProxyProtect-Claude 接管值不一致。";
             else if (active)
                 detail = $"官方注册表出口策略已启用（{currentUserUrl}）。";
             else if (!string.IsNullOrWhiteSpace(currentUserUrl))

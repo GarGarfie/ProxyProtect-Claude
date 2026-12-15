@@ -12,7 +12,8 @@ internal sealed class Storage
     private volatile int retention = 7;
     public Storage(string? root = null, bool readOnly = false)
     {
-        folder = root ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CC-RouteProtect");
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        folder = root ?? Path.Combine(localAppData, "ProxyProtect-Claude");
         connection = new SqliteConnectionStringBuilder
         {
             DataSource = Path.Combine(folder, "activity.db"), Pooling = false, DefaultTimeout = 1,
@@ -25,6 +26,8 @@ internal sealed class Storage
             return;
         }
         Directory.CreateDirectory(folder);
+        if (root is null && !string.IsNullOrWhiteSpace(localAppData))
+            MigrateLegacySettings(folder, Path.Combine(localAppData, "CC-RouteProtect"));
         using var db = Open();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -47,9 +50,14 @@ internal sealed class Storage
     public Options Load()
     {
         if (!File.Exists(FilePath)) return new(new(), false);
+        return TryParseSettingsFile(FilePath) ?? new(new(), true);
+    }
+
+    private static Options? TryParseSettingsFile(string path)
+    {
         try
         {
-            var saved = JsonSerializer.Deserialize<Options>(File.ReadAllBytes(FilePath));
+            var saved = JsonSerializer.Deserialize<Options>(File.ReadAllBytes(path));
             if (saved?.Settings is { ConfigPath: not null, Client: "v2rayN" or "Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface",
                 Controller: not null, Group: not null } s)
             {
@@ -67,7 +75,44 @@ internal sealed class Storage
             }
         }
         catch { }
-        return new(new(), true);
+        return null;
+    }
+
+    internal static bool MigrateLegacySettings(string targetFolder, string legacyFolder)
+    {
+        try
+        {
+            string targetFile = Path.Combine(targetFolder, "settings.json");
+            if (File.Exists(targetFile)) return false;
+            string legacyFile = Path.Combine(legacyFolder, "settings.json");
+            if (!ClaudeCode.IsSafeLocalFile(legacyFile)) return false;
+            var info = new FileInfo(legacyFile);
+            if (info.Length is <= 0 or > 256 * 1024) return false;
+            var parsed = TryParseSettingsFile(legacyFile);
+            if (parsed is null) return false;
+
+            Directory.CreateDirectory(targetFolder);
+            string tmp = Path.Combine(targetFolder, Path.GetRandomFileName());
+            try
+            {
+                using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    JsonSerializer.Serialize(file, parsed);
+                    file.Flush(true);
+                }
+                File.Move(tmp, targetFile, overwrite: false);
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public void Save(Settings settings, bool manual)
@@ -124,8 +169,16 @@ internal sealed class Storage
     public static void SetAutoStart(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        if (enabled) key.SetValue("CC-RouteProtect", $"\"{Environment.ProcessPath}\" --tray");
-        else key.DeleteValue("CC-RouteProtect", false);
+        if (enabled)
+        {
+            key.SetValue("ProxyProtect-Claude", $"\"{Environment.ProcessPath}\" --tray");
+            key.DeleteValue("CC-RouteProtect", false);
+        }
+        else
+        {
+            key.DeleteValue("ProxyProtect-Claude", false);
+            key.DeleteValue("CC-RouteProtect", false);
+        }
     }
 
     public void Append(GuardState state, string reason) => Append(state switch

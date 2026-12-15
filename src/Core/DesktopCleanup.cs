@@ -489,7 +489,7 @@ public static class DesktopCleanup
             }
             if (removed.Count == 0) return [];
 
-            string tmp = path + ".ccrp-tmp-" + Guid.NewGuid().ToString("N")[..8];
+            string tmp = path + ".ppc-tmp-" + Guid.NewGuid().ToString("N")[..8];
             try
             {
                 byte[] bytes = new UTF8Encoding(false).GetBytes(obj.ToJsonString(JsonFormat) + "\n");

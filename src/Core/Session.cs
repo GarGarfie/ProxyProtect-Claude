@@ -708,7 +708,7 @@ internal sealed class Session : IDisposable
             CreateNoWindow = false,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
-        foreach (var arg in new[] { "-NoLogo", "-NoExit", "-Command", "& $env:CCRP_CLAUDE_EXE" })
+        foreach (var arg in new[] { "-NoLogo", "-NoExit", "-Command", "& $env:PPC_CLAUDE_EXE" })
             info.ArgumentList.Add(arg);
         info.Environment["HTTP_PROXY"] = proxy;
         info.Environment["HTTPS_PROXY"] = proxy;
@@ -720,7 +720,7 @@ internal sealed class Session : IDisposable
             info.Environment[key] = val;
         info.Environment.Remove("ALL_PROXY");
         info.Environment.Remove("all_proxy");
-        info.Environment["CCRP_CLAUDE_EXE"] = primary.Path;
+        info.Environment["PPC_CLAUDE_EXE"] = primary.Path;
         using var process = Process.Start(info) ?? throw new InvalidOperationException();
         return "已在新终端窗口中通过专用通道启动 Claude Code。";
     }

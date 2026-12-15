@@ -9,6 +9,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -48,6 +49,10 @@ public partial class MainWindow : Window
     private Dashboard _state = new(GuardState.Unknown, "尚未连接保护服务。请先安装服务，并选择代理运行配置。",
         "", "", "", "", null, false, false, false, false);
     private Settings Saved => _controller?.Settings ?? _offlineSettings;
+    private Settings BaseSettings => _savingSettings ?? Saved;
+    private Settings? _savingSettings;
+    private bool _hasQueuedSave;
+    private bool _queuedRefreshCode;
     private bool _exiting;
     private bool _loading;
     private bool _notifiedHide;
@@ -114,7 +119,7 @@ public partial class MainWindow : Window
     private void CreateTray()
     {
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("打开 CC-RouteProtect", null, (_, _) => Restore());
+        menu.Items.Add("打开 ProxyProtect-Claude", null, (_, _) => Restore());
         _trayLaunch = new Forms.ToolStripMenuItem("启动 Claude", null, (_, _) => RequestLaunch());
         menu.Items.Add(_trayLaunch);
         _trayLaunchCode = new Forms.ToolStripMenuItem("启动 Claude Code", null, (_, _) => RequestLaunchCode());
@@ -141,15 +146,16 @@ public partial class MainWindow : Window
     private async void RequestExit()
     {
         if (_exiting || _confirming) return;
+        FlushFocusedSettingsField();
         _confirming = true;
         UpdateActions();
         try
         {
-            bool keepBlocked = Saved.BlockOnExit;
+            bool keepBlocked = BaseSettings.BlockOnExit;
             string prompt = keepBlocked
                 ? "退出后将停止节点跟随并关闭专用通道。已安装的持久阻断规则会保留（可在「设置 → 启动、退出与通知」中关闭“退出后保持持久阻断规则”，改为退出时自动解除阻断）。是否退出？"
                 : "退出后将停止节点跟随并关闭专用通道，并自动解除本机持久阻断规则（可在「设置 → 启动、退出与通知」中重新开启“退出后保持持久阻断规则”）。是否退出？";
-            if (MessageBox.Show(prompt, "退出 CC-RouteProtect", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            if (MessageBox.Show(prompt, "退出 ProxyProtect-Claude", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
             if (!keepBlocked && _controller is not null)
             {
@@ -158,8 +164,8 @@ public partial class MainWindow : Window
                 catch (Exception) { res = new ExitReleaseResult(false, false, "未能自动解除系统阻断规则。"); }
                 if (_exiting) return;
                 if (!res.Ok && MessageBox.Show(
-                    "未能自动解除系统阻断规则，请检查 CCRouteProtect 服务状态。\n\n是否仍要退出程序？",
-                    "退出 CC-RouteProtect", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    "未能自动解除系统阻断规则，请检查 ProxyProtectClaude 服务状态。\n\n是否仍要退出程序？",
+                    "退出 ProxyProtect-Claude", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return;
             }
             _exiting = true;
@@ -191,7 +197,7 @@ public partial class MainWindow : Window
         Hide();
         if (!_notifiedHide && Saved.Notifications)
         {
-            _tray.ShowBalloonTip(3000, "CC-RouteProtect 正在后台运行", "从系统托盘重新打开窗口，或右键选择退出程序。", Forms.ToolTipIcon.Info);
+            _tray.ShowBalloonTip(3000, "ProxyProtect-Claude 正在后台运行", "从系统托盘重新打开窗口，或右键选择退出程序。", Forms.ToolTipIcon.Info);
             _notifiedHide = true;
         }
     }
@@ -217,6 +223,8 @@ public partial class MainWindow : Window
     {
         var index = Array.IndexOf(_tabs, (RadioButton)sender);
         if (index < 0) return;
+        if (SettingsPage.Visibility == Visibility.Visible && index != 5)
+            FlushFocusedSettingsField();
         for (var i = 0; i < _pages.Length; i++)
             _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
         PageTitle.Text = _tabs[index].Content?.ToString();
@@ -265,10 +273,7 @@ public partial class MainWindow : Window
             LocalProxyHttp.IsChecked = LocalProxySocks.IsChecked != true;
             LocalProxyEndpointBox.Text = settings.ProxyEndpoint;
             VpnAdapterBox.Text = settings.VpnAdapter;
-            KeepOne.IsChecked = settings.RetentionDays == 1;
-            KeepMonth.IsChecked = settings.RetentionDays == 30;
-            KeepForever.IsChecked = settings.RetentionDays == 0;
-            KeepWeek.IsChecked = settings.RetentionDays is not (0 or 1 or 30);
+            SetRetentionRadios(settings.RetentionDays);
             AutoStart.IsChecked = settings.AutoStart;
             Notifications.IsChecked = settings.Notifications;
             BlockOnExit.IsChecked = settings.BlockOnExit;
@@ -509,7 +514,7 @@ public partial class MainWindow : Window
         UpdateActions();
         if (_tray is not null)
         {
-            _tray.Text = "CC-RouteProtect · " + (current == GuardState.Audit ? "仅供隔离测试 · 保护未验证" : heading);
+            _tray.Text = "ProxyProtect-Claude · " + (current == GuardState.Audit ? "仅供隔离测试 · 保护未验证" : heading);
             if (Saved.Notifications && !string.IsNullOrWhiteSpace(next.Alert) &&
                 (next.Alert != previous.Alert || next.Ip != previous.Ip || next.Country != previous.Country))
                 _tray.ShowBalloonTip(5000, "代理出口变化", next.Alert, Forms.ToolTipIcon.Warning);
@@ -628,7 +633,7 @@ public partial class MainWindow : Window
             : _cliIntegration.HookInstalled ? "从 ~/.claude/settings.json 移除 SessionStart 与 UserPromptSubmit 门禁 Hook" : "向 ~/.claude/settings.json 安装 SessionStart 与 UserPromptSubmit 门禁 Hook";
         IdeEnvButton.ToolTip = _controller is null ? "连接保护服务后可管理 IDE 防漏环境同步。"
             : _cliIntegration is null ? "正在读取 IDE 环境变量同步状态…"
-            : _cliIntegration.IdeEnvInstalled ? "从 ~/.claude/settings.json 移除 CC-RouteProtect IDE 防漏环境变量" : "向 ~/.claude/settings.json 写入固定端口代理与 7 项官方防泄露环境变量";
+            : _cliIntegration.IdeEnvInstalled ? "从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 防漏环境变量" : "向 ~/.claude/settings.json 写入固定端口代理与 7 项官方防泄露环境变量";
         CopyClashRulesButton.IsEnabled = CopySingBoxRulesButton.IsEnabled = CopyV2rayRulesButton.IsEnabled = _controller is not null;
         InspectCleanupButton.IsEnabled = _controller is not null && !_busy && !_blocking && !_cleaningDesktop;
         InspectCleanupButton.ToolTip = _controller is null ? "连接保护服务后可只读盘点本机 Claude Desktop 登录痕迹。" : "只读扫描本机 Claude Desktop 登录残留与缓存目录（不删除任何文件）";
@@ -641,7 +646,7 @@ public partial class MainWindow : Window
         RefreshClaudeCode.IsEnabled = _controller is not null && !_busy && !_discoveringCode;
         DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
         RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
-        SaveClient.IsEnabled = SavePreferences.IsEnabled = SelfTest.IsEnabled = AutoCheckUpdates.IsEnabled = !_busy;
+        SaveClient.IsEnabled = SelfTest.IsEnabled = !_busy;
         Install.IsEnabled = !_busy && !_updating;
         CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
         RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
@@ -1261,7 +1266,11 @@ public partial class MainWindow : Window
         {
             if (interrupt) _blocking = false;
             else _busy = false;
-            if (!_exiting) UpdateActions();
+            if (!_exiting)
+            {
+                UpdateActions();
+                if (!interrupt && _hasQueuedSave) DrainQueuedSettingsSave();
+            }
         }
     }
 
@@ -1454,79 +1463,184 @@ public partial class MainWindow : Window
         Run(() => _controller.SaveAsync(settings));
     }
 
-    private void SaveSettings(object sender, RoutedEventArgs e)
+    private void SetRetentionRadios(int days)
     {
-        if (_controller is null) return;
-        int fixedPort = 0;
-        var rawPort = FixedPortBox.Text.Trim();
-        if (rawPort.Length > 0 && (!int.TryParse(rawPort, out fixedPort) || fixedPort is < 30000 or > 46000))
+        bool prev = _loading;
+        _loading = true;
+        try
         {
-            Notify("固定专用代理端口需留空或填写 30000–46000 之间的整数。");
-            return;
+            KeepOne.IsChecked = days == 1;
+            KeepMonth.IsChecked = days == 30;
+            KeepForever.IsChecked = days == 0;
+            KeepWeek.IsChecked = days is not (0 or 1 or 30);
         }
-        var rawPaths = ExtraCodePaths.Text.Trim();
-        var extraEntries = rawPaths.Split(['\r', '\n', ';'], StringSplitOptions.RemoveEmptyEntries)
-            .Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
-        if (extraEntries.Length > ClaudeCode.MaxExtraPaths)
-        {
-            Notify($"额外 claude.exe 路径最多填写 {ClaudeCode.MaxExtraPaths} 个。");
-            return;
-        }
-        if (!ClaudeCode.ValidExtraPathsText(rawPaths))
-        {
-            Notify("额外路径须为本机固定磁盘上的完整 claude.exe 文件路径，每行一个。");
-            return;
-        }
-        var normalizedPaths = string.Join(Environment.NewLine, ClaudeCode.ParseExtraPaths(rawPaths));
-        var rawCountries = AllowedCountriesBox.Text.Trim();
-        if (!ExitPolicy.ValidAllowedCountries(rawCountries))
-        {
-            Notify("允许出口国家/地区格式无效，请使用逗号分隔的两位 ISO 代码（如 US,JP,TW）。");
-            return;
-        }
-        var normalizedCountries = string.Join(",", ExitPolicy.ParseAllowedCountries(rawCountries));
-        var rawLockedIp = LockedExitIpBox.Text.Trim();
-        if (!ExitPolicy.ValidLockedExitIp(rawLockedIp))
-        {
-            Notify("锁定出口 IP 或 CIDR 格式无效（示例：203.0.113.10 或 203.0.113.0/24）。");
-            return;
-        }
-        var settings = Saved with
-        {
-            AutoStart = AutoStart.IsChecked == true,
-            Notifications = Notifications.IsChecked == true,
-            BlockOnExit = BlockOnExit.IsChecked == true,
-            AutoCheckUpdates = AutoCheckUpdates.IsChecked == true,
-            RetentionDays = KeepOne.IsChecked == true ? 1 : KeepMonth.IsChecked == true ? 30 : KeepForever.IsChecked == true ? 0 : 7,
-            QueryIp = true,
-            ProtectClaudeCode = ProtectClaudeCode.IsChecked == true,
-            FixedPort = fixedPort,
-            ClaudeCodePaths = normalizedPaths,
-            BootGuard = BootGuardCheck.IsChecked == true,
-            SyncDesktopProxyPolicy = SyncDesktopProxyPolicyCheck.IsChecked == true,
-            AutoBlockUnsafeExit = AutoBlockUnsafeExit.IsChecked == true,
-            AllowedCountries = normalizedCountries,
-            LockedExitIp = rawLockedIp
-        };
-        static int Span(int days) => days == 0 ? int.MaxValue : days;
-        if (settings.RetentionDays > 0 && Span(settings.RetentionDays) < Span(Saved.RetentionDays) && MessageBox.Show(this,
-            $"保存后将清理超过 {settings.RetentionDays} 天的本机记录，清理后无法恢复。继续保存吗？",
-            "缩短保留时间", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        FixedPortBox.Text = fixedPort > 0 ? fixedPort.ToString() : "";
-        ExtraCodePaths.Text = normalizedPaths;
-        AllowedCountriesBox.Text = normalizedCountries;
-        LockedExitIpBox.Text = rawLockedIp;
+        finally { _loading = prev; }
+    }
+
+    private void EnqueueSettingsSave(Settings next, bool refreshCode = false)
+    {
+        if (_controller is null || _exiting) return;
+        _savingSettings = next;
+        _hasQueuedSave = true;
+        _queuedRefreshCode |= refreshCode;
+        if (!_busy) DrainQueuedSettingsSave();
+    }
+
+    private void DrainQueuedSettingsSave()
+    {
+        if (_controller is null || _exiting || _busy || !_hasQueuedSave) return;
         Run(async () =>
         {
-            var result = await _controller.SaveAsync(settings);
-            RefreshClaudeCodeSummary();
-            return result;
+            string lastResult = "";
+            try
+            {
+                while (!_exiting && _hasQueuedSave && _savingSettings is { } target)
+                {
+                    _hasQueuedSave = false;
+                    bool refreshCode = _queuedRefreshCode;
+                    _queuedRefreshCode = false;
+                    lastResult = await _controller.SaveAsync(target);
+                    if (refreshCode && !_exiting) RefreshClaudeCodeSummary();
+                }
+            }
+            finally
+            {
+                if (!_hasQueuedSave) _savingSettings = null;
+            }
+            return lastResult;
         });
+    }
+
+    private void SettingsOptionToggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _controller is null || _exiting) return;
+        var current = BaseSettings;
+        Settings next = sender == BootGuardCheck ? current with { BootGuard = BootGuardCheck.IsChecked == true, QueryIp = true }
+            : sender == SyncDesktopProxyPolicyCheck ? current with { SyncDesktopProxyPolicy = SyncDesktopProxyPolicyCheck.IsChecked == true, QueryIp = true }
+            : sender == ProtectClaudeCode ? current with { ProtectClaudeCode = ProtectClaudeCode.IsChecked == true, QueryIp = true }
+            : sender == AutoStart ? current with { AutoStart = AutoStart.IsChecked == true, QueryIp = true }
+            : sender == Notifications ? current with { Notifications = Notifications.IsChecked == true, QueryIp = true }
+            : sender == BlockOnExit ? current with { BlockOnExit = BlockOnExit.IsChecked == true, QueryIp = true }
+            : sender == AutoBlockUnsafeExit ? current with { AutoBlockUnsafeExit = AutoBlockUnsafeExit.IsChecked == true, QueryIp = true }
+            : current;
+        if (next == current) return;
+        EnqueueSettingsSave(next, refreshCode: sender == ProtectClaudeCode);
+    }
+
+    private void RetentionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _controller is null || _exiting) return;
+        int nextDays = KeepOne.IsChecked == true ? 1
+            : KeepMonth.IsChecked == true ? 30
+            : KeepForever.IsChecked == true ? 0
+            : 7;
+        var current = BaseSettings;
+        if (nextDays == current.RetentionDays) return;
+        static int Span(int days) => days == 0 ? int.MaxValue : days;
+        if (nextDays > 0 && Span(nextDays) < Span(current.RetentionDays) && MessageBox.Show(this,
+            $"修改后将清理超过 {nextDays} 天的本机记录，清理后无法恢复。确认缩短保留时间吗？",
+            "缩短保留时间", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            SetRetentionRadios(current.RetentionDays);
+            return;
+        }
+        EnqueueSettingsSave(current with { RetentionDays = nextDays, QueryIp = true });
+    }
+
+    private void SettingsFieldCommitted(object sender, RoutedEventArgs e) => CommitSettingsField(sender);
+
+    private void SettingsSingleLineKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        CommitSettingsField(sender);
+    }
+
+    private void SettingsMultiLineKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || (Keyboard.Modifiers & ModifierKeys.Control) != ModifierKeys.Control) return;
+        e.Handled = true;
+        CommitSettingsField(sender);
+    }
+
+    private void FlushFocusedSettingsField()
+    {
+        var focused = Keyboard.FocusedElement;
+        if (focused == FixedPortBox || focused == ExtraCodePaths || focused == AllowedCountriesBox || focused == LockedExitIpBox)
+            CommitSettingsField(focused);
+    }
+
+    private void CommitSettingsField(object? source)
+    {
+        if (_loading || _controller is null || _exiting) return;
+        var current = BaseSettings;
+        if (source == FixedPortBox)
+        {
+            int fixedPort = 0;
+            var rawPort = FixedPortBox.Text.Trim();
+            if (rawPort.Length > 0 && (!int.TryParse(rawPort, out fixedPort) || fixedPort is < 30000 or > 46000))
+            {
+                Notify("固定专用代理端口需留空或填写 30000–46000 之间的整数。");
+                return;
+            }
+            var normalized = fixedPort > 0 ? fixedPort.ToString() : "";
+            if (FixedPortBox.Text != normalized) FixedPortBox.Text = normalized;
+            if (fixedPort == current.FixedPort) return;
+            EnqueueSettingsSave(current with { FixedPort = fixedPort, QueryIp = true }, refreshCode: true);
+            return;
+        }
+        if (source == ExtraCodePaths)
+        {
+            var rawPaths = ExtraCodePaths.Text.Trim();
+            var extraEntries = rawPaths.Split(['\r', '\n', ';'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim()).Where(x => x.Length > 0).ToArray();
+            if (extraEntries.Length > ClaudeCode.MaxExtraPaths)
+            {
+                Notify($"额外 claude.exe 路径最多填写 {ClaudeCode.MaxExtraPaths} 个。");
+                return;
+            }
+            if (!ClaudeCode.ValidExtraPathsText(rawPaths))
+            {
+                Notify("额外路径须为本机固定磁盘上的完整 claude.exe 文件路径，每行一个。");
+                return;
+            }
+            var normalizedPaths = string.Join(Environment.NewLine, ClaudeCode.ParseExtraPaths(rawPaths));
+            if (ExtraCodePaths.Text != normalizedPaths) ExtraCodePaths.Text = normalizedPaths;
+            if (normalizedPaths == current.ClaudeCodePaths) return;
+            EnqueueSettingsSave(current with { ClaudeCodePaths = normalizedPaths, QueryIp = true }, refreshCode: true);
+            return;
+        }
+        if (source == AllowedCountriesBox)
+        {
+            var rawCountries = AllowedCountriesBox.Text.Trim();
+            if (!ExitPolicy.ValidAllowedCountries(rawCountries))
+            {
+                Notify("允许出口国家/地区格式无效，请使用逗号分隔的两位 ISO 代码（如 US,JP,TW）。");
+                return;
+            }
+            var normalizedCountries = string.Join(",", ExitPolicy.ParseAllowedCountries(rawCountries));
+            if (AllowedCountriesBox.Text != normalizedCountries) AllowedCountriesBox.Text = normalizedCountries;
+            if (normalizedCountries == current.AllowedCountries) return;
+            EnqueueSettingsSave(current with { AllowedCountries = normalizedCountries, QueryIp = true });
+            return;
+        }
+        if (source == LockedExitIpBox)
+        {
+            var rawLockedIp = LockedExitIpBox.Text.Trim();
+            if (!ExitPolicy.ValidLockedExitIp(rawLockedIp))
+            {
+                Notify("锁定出口 IP 或 CIDR 格式无效（示例：203.0.113.10 或 203.0.113.0/24）。");
+                return;
+            }
+            if (LockedExitIpBox.Text != rawLockedIp) LockedExitIpBox.Text = rawLockedIp;
+            if (rawLockedIp == current.LockedExitIp) return;
+            EnqueueSettingsSave(current with { LockedExitIp = rawLockedIp, QueryIp = true });
+        }
     }
 
     private void AutoCheckUpdatesToggled(object sender, RoutedEventArgs e)
     {
-        if (_loading || _controller is null) return;
+        if (_loading || _controller is null || _exiting) return;
         bool enabled = AutoCheckUpdates.IsChecked == true;
         if (enabled)
         {
@@ -1546,8 +1660,9 @@ public partial class MainWindow : Window
         {
             _autoUpdateTimer.Stop();
         }
-        var settings = Saved with { AutoCheckUpdates = enabled };
-        Run(() => _controller.SaveAsync(settings));
+        var current = BaseSettings;
+        if (current.AutoCheckUpdates == enabled) return;
+        EnqueueSettingsSave(current with { AutoCheckUpdates = enabled, QueryIp = true });
     }
 
     private async void AutoUpdateTick(object? sender, EventArgs e)
@@ -1940,8 +2055,8 @@ public partial class MainWindow : Window
             SetBadge(CompCodeBadge, CompCodeBadgeText, next.ClaudeCodeInvalid > 0 ? "部分异常" : "已验签",
                 next.ClaudeCodeInvalid > 0 ? BadgeTone.Warn : BadgeTone.Ok);
             CompCodeDetail.Text = next.ClaudeCodeInvalid > 0
-                ? $"已验签 {next.ClaudeCodeAllowed} 个，{next.ClaudeCodeInvalid} 个签名异常已阻断。可使用 ccrp.exe claude 启动。"
-                : $"已验签 {next.ClaudeCodeAllowed} 个 Anthropic 官方二进制，可使用 ccrp.exe claude 或固定端口启动。";
+                ? $"已验签 {next.ClaudeCodeAllowed} 个，{next.ClaudeCodeInvalid} 个签名异常已阻断。可使用 ppc.exe claude 启动。"
+                : $"已验签 {next.ClaudeCodeAllowed} 个 Anthropic 官方二进制，可使用 ppc.exe claude 或固定端口启动。";
         }
         else if (next.ClaudeCodeInvalid > 0)
         {
@@ -2101,7 +2216,7 @@ public partial class MainWindow : Window
         if (_controller is null) return;
         var save = new SaveFileDialog
         {
-            FileName = $"CC-RouteProtect-{DateTime.Now:yyyyMMdd-HHmmss}",
+            FileName = $"ProxyProtect-Claude-{DateTime.Now:yyyyMMdd-HHmmss}",
             DefaultExt = ".csv", Filter = "CSV 文件|*.csv", OverwritePrompt = true
         };
         if (save.ShowDialog(this) != true) return;
@@ -2124,7 +2239,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return;
         if (!IsVisible && _tray is not null)
         {
-            if (Saved.Notifications) _tray.ShowBalloonTip(4000, "CC-RouteProtect", text, Forms.ToolTipIcon.Info);
+            if (Saved.Notifications) _tray.ShowBalloonTip(4000, "ProxyProtect-Claude", text, Forms.ToolTipIcon.Info);
             return;
         }
         Message.Text = text;
@@ -2151,9 +2266,9 @@ public partial class MainWindow : Window
         if (string.Equals(tab, "0-update", StringComparison.OrdinalIgnoreCase))
         {
             _tabs[0].IsChecked = true;
-            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "0.5.0", "v0.5.0",
-                "https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.5.0", "", "",
-                "发现新版本 v0.5.0，点击「立即更新」将下载校验并自动更新。"), userInitiated: true);
+            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.1.0", "v1.1.0",
+                "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0", "", "",
+                "发现新版本 v1.1.0，点击「立即更新」将下载校验并自动更新。"), userInitiated: true);
         }
         else if (int.TryParse(tab, out int index) && index >= 0 && index < _tabs.Length)
         {

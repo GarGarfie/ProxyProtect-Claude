@@ -1,26 +1,67 @@
-# CC-RouteProtect 预览版测试记录
+# ProxyProtect-Claude 测试报告
 
-## 2026-12-14 v0.4.0-preview.5
+## 2026-12-15 v1.0.0（全栈真机实测与 pktmon 内核抓包验收）
+
+本正式版起项目由原开发代号更名为 `ProxyProtect-Claude`（以下历史 `v0.3` / `v0.4` 记录保留更名前开发阶段的测试留痕）。
+
+### 实测环境与构建检验
+
+- **系统与运行时**：Windows 11 26H2 x64 · .NET 10 SDK · 锁定 `sing-box 1.14.9`（SHA-256 校验通过）
+- **实测目标应用**：`Claude_19.9903.1.0_x64__pzs8sxrjxfjjc`（MSIX）与 `Claude Code 2.1.159`
+- **发布构建**：`ProxyProtect-Claude.slnx` 全 6 个项目（`Shared`、`Core`、`Service`、`Cli`、`Desktop`、`Tests`）以 `-c Release --no-incremental -warnaserror -p:TreatWarningsAsErrors=true` 编译通过，**0 错误、0 警告**；全部 PowerShell 脚本通过 Windows PowerShell 5.1 语法解析校验。
+- **自动化测试套件**：`Tests.csproj` 搭配锁定 `sing-box 1.14.9` 实机回环引擎执行 **15/15 全部通过**（覆盖 WFP 策略、5 种代理/VPN 适配、输入边界、限权命名管道、状态机切换、桌面控制器、本地存储及旧目录 `settings.json` 自动迁移、真机引擎回环断流、子进程作业对象清理、Anti-Ban 2.0 规则与离线 UI 断言）。
+
+### Windows 11 原生 `pktmon` 内核级抓包验收（C1–C5 5/5 PASS）
+
+使用 Windows 11 内置内核抓包工具 `pktmon` 全组件捕获 **32,600 个数据包**（911 KB ETL / 27.0 MB 文本日志），完整复核[验证指南](Verification.md)定义的五条硬性零泄漏判据，**5/5 全部通过**：
+
+| 判据 | 实测结果 | 实测证据摘要 |
+| --- | --- | --- |
+| **C1** | **PASS** | 连续 30 次 × 500 ms 进程连接采样与抓包对照，`Claude.exe`、`claude.exe` 及受保护辅助/子进程 **0 条非回环外部 TCP/UDP** 连接，仅允许连接专用回环端口 `127.0.0.1:<port>` |
+| **C2** | **PASS** | 全程 **0 条**指向 `claude.ai`、`anthropic.com`、`claude.com`、`claudeusercontent.com`、`statsig.anthropic.com` 的明文 UDP/53 DNS 直连查询 |
+| **C3** | **PASS** | 全程 **0 条**未拦截的直连 Anthropic IP、IPv6 或 UDP/443 QUIC 外发包 |
+| **C4** | **PASS** | 共捕获 **27,562 个**加密外发包 100% 发往所选单一代理节点，`sing-box.exe` **0 条**未授权外部对端连接 |
+| **C5** | **PASS** | 阻断态直连启动触发 WFP 内核硬拦截：服务 `FwpmNetEventSubscribe4` 实时订阅累计丢包 `TotalDrops` 递增 `+8`，`pktmon` 内核层记录 **1,291 次** Drop 事件，**0 条逃逸连接** |
+
+### 实时断流、升级拦截与全功能核验
+
+- **会话中手动硬断流**：保持活跃连接时点击「阻断 Claude 联网」，**`666 ms`** 内完成断流（专用 `sing-box.exe` 立即终止，0 条外部回退连接）。
+- **MSIX 后台自动更新实时拦截**：实测捕获 `AppXDeploymentServer` 后台推送 `Claude_19.9903.1.0` 更新；服务 `MonitorPackages()` 在 **2 秒内**检出新包路径、自动追加 WFP 阻断规则并故障关闭回退至 `Unverified`。
+- **本地签署 `Verified` 与持续实连**：完成全部验收并签署 `Verified` 后进入绿色「已保护」状态，一键启动 `Claude_19.9903.1.0` 持续运行保持 12/12 回环 TCP、0 条外部 TCP/UDP。
+- **21 项网络检测深检**：运行 `ppc.exe --check deep --allow-network` 共 **21/21 项通过/验证**；检查项 `17` 正确区分匿名 Cloudflare `cf-mitigated: challenge`（「信息」，非封禁误报）与真实 HTTP 403 拒绝；检查项 `27` 确认本机无公网 IPv6 直连泄漏；专用通道就绪后默认自动核验出口 IP、地区/城市与 ASN 分层。
+- **Anti-Ban 2.0 与交互体验**：实机验证 `BootGuard`（WFP Boot-Time 开机防漏子层）、`SyncDesktopProxyPolicy`（`HKCU\SOFTWARE\Policies\Claude\egressProxyUrl` 同步及关闭/退出时自动清理空键）、`ExitPolicy` 放行前自动熔断与 10.5 秒零抖动锁定、加固 `ProtectedBrowser`（`221 ms` 非阻塞管道启动、12/12 回环 TCP）、`ppc.exe --hook-gate`（`129 ms` 响应）、`--env-audit`、`--cleanup-inspect`（只读盘点）、`--rules clash|singbox|v2rayn` 以及「设置」页全部选项即时自动保存（无需额外点击「保存设置」）。
+
+### 适用范围与安全边界
+
+- 便携模式未安装后台服务时仅提供诊断能力，实际网络防漏依赖管理员安装保护服务与 WFP 规则。
+- `Verified` 为每台主机管理员针对本机当前 `Claude.exe` SHA-256 的本地签署记录；升级 Claude Desktop、切换代理模式/客户端或变更系统网络拓扑后应按[验证指南](Verification.md)重新复核。
+- 单进程 WFP 阻断覆盖 Claude Desktop MSIX 整包（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`）或经 `Anthropic, PBC` 签名的官方独立安装（含 `Update.exe`）以及全渠道已发现的 `claude.exe`；由 Claude Code 派生的普通子开发工具、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部 WinNAT 流量不在单进程 WFP 阻断范围内（由「连接状态」与检查项 `26` 提供持续审计与风险提示）。
+
+---
+
+## 历史预览版记录（更名前开发阶段）
+
+### 2026-12-14 v0.4.0-preview.5
 
 完整地址显示与导出通过离线检查。出口对照测试覆盖同一网段的不同 IPv4、IPv6 和混合地址族，属性与信誉查询覆盖共用结果。临时数据库验证新地址写入历史、CSV 导出、JSON 预览与命令行报告，旧版已遮挡的地址原样保留，JSON 对应的 ExitIp 为空。
 
 WPF 模拟 860 和 1040 两档宽度，已保护和隔离测试状态下 8 个地址与 8 次切页返回均显示完整 IP，52 个无效或不可用场景会清除地址。浏览器自检通过模拟候选地址检查，覆盖同网段去重、IPv6、mDNS 和缺失地址。未向外部服务发送真实查询。
 
-## 2026-12-14 v0.4.0-preview.4
+### 2026-12-14 v0.4.0-preview.4
 
 节点验证中的横幅改为车站验票。与上一版源码包逐张比对，只有 Switching.png 的 SHA-256 摘要发生变化。使用模拟状态检查 860、1040 和 1536 三档宽度下的 18 个画面，布局与资源检查通过。三档宽度下均能看清车票和等候验票的少女。
 
-## 2026-12-14 v0.4.0-preview.3
+### 2026-12-14 v0.4.0-preview.3
 
 自动阻断横幅改为背对镜头的交警抬手示停，少女正面抱书。对照上版源码包的 SHA-256 摘要，确认另外五张插画保持原样。用模拟状态复测 860、1040、1536 三档宽度下的 18 个画面，均通过布局与资源检查。逐一查看自动阻断截图，确认交警手势和少女正脸均可见。
 
-## 2026-12-14 v0.4.0-preview.2
+### 2026-12-14 v0.4.0-preview.2
 
 仪表盘的离线界面测试使用模拟状态。860、1040 和 1536 三档内容宽度各验证六种状态，共 18 个布局。核对状态标签、标题、按钮边界和每张插画的资源路径，六个状态的图像摘要互不相同。最窄布局下的超长说明会省略末尾，悬停可读全文。
 
 同一状态刷新 18 次，说明文字更新，插画保持不变。模拟 18 次缺失规则、通道或版本验收证据的情况，确认界面退回待确认并停用启动按钮。测试未安装服务或启动真实 Claude，网络验收范围沿用前版。
 
-## 2026-12-14 v0.4.0-preview.1
+### 2026-12-14 v0.4.0-preview.1
 
 本版覆盖选型表的全部 26 项。其中 18 个可逐项执行，其余 8 个分布在首页、检测页、记录、浏览器与命令行。
 
@@ -36,13 +77,13 @@ WPF 模拟 860 和 1040 两档宽度，已保护和隔离测试状态下 8 个�
 
 本次未安装系统服务、写入 WFP 规则或更改代理设置。没有用真实 Claude 账号联测，未通过真实节点调用外部诊断接口，也未发起真实 STUN 探测。实际联网路径、第三方服务可用性、审计日志完整性和断流延迟仍需按验证指南检查。
 
-## 历史版本
+### 2026-12-14 v0.3.0-preview.1（历史版本）
 
 2026-12-14 · Windows 11 x64 · .NET SDK 10.0.405 · v0.3.0-preview.1
 
 发行文件 CC-RouteProtect-0.3.0-preview.1-win-x64.zip 的 SHA-256 为 `9b6224c1d22e179de5350035e9ad9af9d6aeb8b1aacc225138b7afb41526d4a3`。
 
-### 已完成
+#### 已完成
 
 Release 构建没有错误或警告。四个安装及维护脚本通过 PowerShell 语法解析。解压后比对了引擎摘要与验证指南，并从解压目录运行离线窗口渲染。首页截图与原构建结果一致。另检查了代理管理、网络检测、保护记录和设置页面。
 
@@ -63,7 +104,7 @@ Release 构建没有错误或警告。四个安装及维护脚本通过 PowerShe
 
 可用 PowerShell 7 运行 Build.ps1 -TestOnly 重复离线及回环测试。第八项为可选的本机检查，需要匹配的本机环境和额外参数 --live-read。
 
-### 待验证
+#### 待验证
 
 未在日常电脑安装管理员服务或写入 WFP 规则。未用真实 Claude 会话测试专用代理启动参数，也未做管理员安装、重启、升级、卸载和实机网卡抓包。Clash、TUN、DNS 代发、IPv6、QUIC 和实时断流延迟仍需在隔离环境验证。没有已通过完整验收的组合。
 

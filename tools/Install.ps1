@@ -2,7 +2,7 @@
 #requires -RunAsAdministrator
 [CmdletBinding()]
 param()
-. (Join-Path $PSScriptRoot 'CC-RouteProtect.Common.ps1')
+. (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
 
 Write-Warning 'This installs a LocalSystem service and persistent machine-wide WFP rules. Both packaged Claude Desktop (and its helpers) and discovered Claude Code (claude.exe) binaries will be blocked for all accounts until verified or uninstalled. Other applications keep their network settings.'
 Assert-RouteProtectClosed -AllowPortable
@@ -14,8 +14,8 @@ if ((Test-Path -LiteralPath $rpHome) -or (Test-Path -LiteralPath $rpShortcut) -o
     throw 'Existing directory, shortcut or service detected. Uninstall the existing copy first.'
 }
 $claude = Get-RouteProtectClaude
-foreach ($required in 'app\CC-RouteProtect.exe','service\RouteProtect.Service.exe',
-    'engine\sing-box.exe','Uninstall.ps1','Set-Verification.ps1','CC-RouteProtect.Common.ps1') {
+foreach ($required in 'app\ProxyProtect-Claude.exe','service\ProxyProtect.Service.exe',
+    'engine\sing-box.exe','Uninstall.ps1','Set-Verification.ps1','ProxyProtect-Claude.Common.ps1') {
     Assert-RouteProtectPath (Join-Path $PSScriptRoot $required)
 }
 if ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'engine\sing-box.exe') -Algorithm SHA256).Hash -ne $rpWorkerHash) {
@@ -26,7 +26,7 @@ $payload = @(foreach ($dir in 'app','service','engine') {
     Get-Item -LiteralPath $source
     Get-RouteProtectTree $source
 })
-foreach ($filename in 'Uninstall.ps1','Set-Verification.ps1','CC-RouteProtect.Common.ps1') {
+foreach ($filename in 'Uninstall.ps1','Set-Verification.ps1','ProxyProtect-Claude.Common.ps1') {
     $payload += Get-Item -LiteralPath (Join-Path $PSScriptRoot $filename)
 }
 
@@ -57,7 +57,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $rpHome 'claude.path'), $claude, $rpUtf8)
     [IO.File]::WriteAllText($rpMode, 'pending', $rpUtf8)
     $manifest = @{
-        Product='CC-RouteProtect/v1'; Owner=$rpSid.Value; Root=$rpHome
+        Product='ProxyProtect-Claude/v1'; Owner=$rpSid.Value; Root=$rpHome
         ServiceHash=(Get-FileHash -LiteralPath $rpServiceExe -Algorithm SHA256).Hash
         Entries=@(Get-RouteProtectTree $rpHome | ForEach-Object { $_.FullName.Substring($rpHome.Length + 1) })
     }
@@ -74,7 +74,7 @@ try {
         throw 'Engine changed during installation.'
     }
     Assert-RouteProtectClosed -AllowPortable
-    New-Service -Name $rpService -BinaryPathName ('"' + $rpServiceExe + '"') -DependsOn 'BFE' -StartupType Automatic -DisplayName 'CC-RouteProtect' | Out-Null
+    New-Service -Name $rpService -BinaryPathName ('"' + $rpServiceExe + '"') -DependsOn 'BFE' -StartupType Automatic -DisplayName 'ProxyProtect-Claude' | Out-Null
     $createdService = $true
     Start-Service -Name $rpService
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($rpShortcut)
@@ -104,7 +104,7 @@ try {
     catch {
         # Best-effort Shell icon cache refresh; never fail installation.
     }
-    Write-Host 'CC-RouteProtect installed. Access is pending. Validate in an isolated Windows VM before enabling this build.'
+    Write-Host 'ProxyProtect-Claude installed. Access is pending. Validate in an isolated Windows VM before enabling this build.'
 }
 catch {
     $failure = $_

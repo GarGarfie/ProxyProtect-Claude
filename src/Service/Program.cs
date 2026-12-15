@@ -399,7 +399,7 @@ internal sealed class GuardService : ServiceBase
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 8192, 8192, acl);
                 await pipe.WaitForConnectionAsync(stop.Token);
                 if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid) &&
-                    MatchesProcess(pid, Path.Combine(GuardProtocol.Home, "app", "CC-RouteProtect.exe")))
+                    MatchesProcess(pid, Path.Combine(GuardProtocol.Home, "app", "ProxyProtect-Claude.exe")))
                     await Serve(pipe);
             }
             catch (Exception) when (!stop.IsCancellationRequested) { await Task.Delay(35); }

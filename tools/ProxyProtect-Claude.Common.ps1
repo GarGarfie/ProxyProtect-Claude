@@ -6,14 +6,14 @@ if (-not [Environment]::Is64BitProcess -or $PSVersionTable.PSEdition -ne 'Deskto
     throw 'Use an elevated, 64-bit Windows PowerShell 5.1 window for the Claude account.'
 }
 $rpProgramFiles = [Environment]::GetFolderPath('ProgramFiles')
-$rpHome = Join-Path $rpProgramFiles 'CC-RouteProtect'
-$rpService = 'CCRouteProtect'
-$rpServiceExe = Join-Path $rpHome 'service\RouteProtect.Service.exe'
-$rpApp = Join-Path $rpHome 'app\CC-RouteProtect.exe'
+$rpHome = Join-Path $rpProgramFiles 'ProxyProtect-Claude'
+$rpService = 'ProxyProtectClaude'
+$rpServiceExe = Join-Path $rpHome 'service\ProxyProtect.Service.exe'
+$rpApp = Join-Path $rpHome 'app\ProxyProtect-Claude.exe'
 $rpEngine = Join-Path $rpHome 'engine\sing-box.exe'
 $rpMode = Join-Path $rpHome 'release.mode'
 $rpMarker = Join-Path $rpHome 'install.json'
-$rpShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'CC-RouteProtect.lnk'
+$rpShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'ProxyProtect-Claude.lnk'
 $rpSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $rpAdmins = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $rpSystem = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
@@ -105,16 +105,16 @@ function Assert-RouteProtectClosed([switch]$AllowPortable) {
     if (Get-Process -Name Claude -ErrorAction SilentlyContinue) {
         throw 'Quit Claude before continuing.'
     }
-    $portable = Join-Path $PSScriptRoot 'app\CC-RouteProtect.exe'
-    $guis = @(Get-CimInstance Win32_Process -Filter "Name = 'CC-RouteProtect.exe'")
+    $portable = Join-Path $PSScriptRoot 'app\ProxyProtect-Claude.exe'
+    $guis = @(Get-CimInstance Win32_Process -Filter "Name = 'ProxyProtect-Claude.exe'")
     foreach ($gui in $guis) {
         if (-not $AllowPortable -or $guis.Count -ne 1 -or $gui.ExecutablePath -ne $portable) {
-            throw 'Exit all other CC-RouteProtect instances from the system tray first.'
+            throw 'Exit all other ProxyProtect-Claude instances from the system tray first.'
         }
     }
     $active = Get-CimInstance Win32_Process -Filter "Name = 'sing-box.exe'" |
         Where-Object { $_.ExecutablePath -eq $rpEngine }
-    if ($active) { throw 'The dedicated worker is still running. Exit CC-RouteProtect and retry.' }
+    if ($active) { throw 'The dedicated worker is still running. Exit ProxyProtect-Claude and retry.' }
 }
 
 function Assert-RouteProtectOwnership([string]$ItemPath) {
@@ -135,7 +135,7 @@ function Get-RouteProtectInstallation {
     Assert-RouteProtectOwnership $rpHome
     Assert-RouteProtectOwnership $rpMarker
     $manifest = [IO.File]::ReadAllText($rpMarker) | ConvertFrom-Json
-    if ($manifest.Product -ne 'CC-RouteProtect/v1' -or $manifest.Root -ne $rpHome -or
+    if ($manifest.Product -ne 'ProxyProtect-Claude/v1' -or $manifest.Root -ne $rpHome -or
         $manifest.Owner -ne $rpSid.Value) { throw 'Installation owner or product marker does not match.' }
     $files = @(Get-RouteProtectTree $rpHome)
     foreach ($file in $files) {
@@ -176,7 +176,7 @@ function Remove-RouteProtectFiles {
     # Never recursively delete an arbitrary path. Only remove the files and
     # empty directories within the verified, fixed Program Files destination.
     Assert-RouteProtectPath $rpHome
-    if ((Get-Item -LiteralPath $rpHome -Force).FullName -ne (Join-Path $rpProgramFiles 'CC-RouteProtect')) {
+    if ((Get-Item -LiteralPath $rpHome -Force).FullName -ne (Join-Path $rpProgramFiles 'ProxyProtect-Claude')) {
         throw 'Unexpected installation path.'
     }
     $entries = @(Get-RouteProtectTree $rpHome | Sort-Object { $_.FullName.Length } -Descending)

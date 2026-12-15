@@ -20,7 +20,7 @@ public partial class MainWindow
         // even when the controller publishes a fresh snapshot every half second.
         image = new BitmapImage();
         image.BeginInit();
-        image.UriSource = new Uri($"pack://application:,,,/CC-RouteProtect;component/Artwork/{state}.png");
+        image.UriSource = new Uri($"pack://application:,,,/ProxyProtect-Claude;component/Artwork/{state}.png");
         image.CacheOption = BitmapCacheOption.OnLoad;
         image.DecodePixelWidth = 1280;
         image.EndInit();

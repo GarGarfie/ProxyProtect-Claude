@@ -20,7 +20,7 @@ internal readonly record struct UpdateRoute(string Label, int? ProxyPort);
 public static class AppUpdater
 {
     public const string RepoOwner = "GarGarfie";
-    public const string RepoName = "CC-RouteProtect";
+    public const string RepoName = "ProxyProtect-Claude";
 
     private const string ReleasesApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases?per_page=10";
     private const string DownloadPrefix = $"/{RepoOwner}/{RepoName}/releases/download/";
@@ -33,13 +33,13 @@ public static class AppUpdater
 
     private static readonly string[] RequiredPackageFiles =
     [
-        Path.Combine("app", "CC-RouteProtect.exe"),
-        Path.Combine("service", "RouteProtect.Service.exe"),
+        Path.Combine("app", "ProxyProtect-Claude.exe"),
+        Path.Combine("service", "ProxyProtect.Service.exe"),
         Path.Combine("engine", "sing-box.exe"),
         "Install.ps1",
         "Uninstall.ps1",
         "Set-Verification.ps1",
-        "CC-RouteProtect.Common.ps1"
+        "ProxyProtect-Claude.Common.ps1"
     ];
 
     private static readonly string[] TrustedCdnHosts =
@@ -420,7 +420,7 @@ public static class AppUpdater
         if (!installed)
         {
             targetRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
-            if (!File.Exists(Path.Combine(targetRoot, "app", "CC-RouteProtect.exe")))
+            if (!File.Exists(Path.Combine(targetRoot, "app", "ProxyProtect-Claude.exe")))
                 throw new InvalidOperationException("当前运行目录不是标准发行包结构，请前往 GitHub 手动下载更新。");
         }
 
@@ -469,7 +469,7 @@ public static class AppUpdater
                 $sourceDir = {{qSource}}
                 $zipPath = {{qZip}}
                 $logPath = {{qLog}}
-                $homeDir = Join-Path $env:ProgramFiles 'CC-RouteProtect'
+                $homeDir = Join-Path $env:ProgramFiles 'ProxyProtect-Claude'
 
                 try {
                     for ($i = 0; $i -lt 40; $i++) {
@@ -500,7 +500,7 @@ public static class AppUpdater
                         Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
                     }
 
-                    $appExe = Join-Path $homeDir 'app\CC-RouteProtect.exe'
+                    $appExe = Join-Path $homeDir 'app\ProxyProtect-Claude.exe'
                     if (Test-Path -LiteralPath $appExe) {
                         Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$appExe`""
                     }
@@ -516,7 +516,7 @@ public static class AppUpdater
                     } catch {}
                     try {
                         Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-                        [System.Windows.Forms.MessageBox]::Show("CC-RouteProtect 自动更新失败：`r`n$($_.Exception.Message)`r`n`r`n日志：$logPath", 'CC-RouteProtect 更新', 'OK', 'Error') | Out-Null
+                        [System.Windows.Forms.MessageBox]::Show("ProxyProtect-Claude 自动更新失败：`r`n$($_.Exception.Message)`r`n`r`n日志：$logPath", 'ProxyProtect-Claude 更新', 'OK', 'Error') | Out-Null
                     } catch {
                         Write-Error $msg
                         Read-Host '按回车键关闭' | Out-Null
@@ -554,7 +554,7 @@ public static class AppUpdater
                 }
 
                 $appDir = Join-Path $targetRoot 'app'
-                $appExe = Join-Path $appDir 'CC-RouteProtect.exe'
+                $appExe = Join-Path $appDir 'ProxyProtect-Claude.exe'
                 if (Test-Path -LiteralPath $appExe) {
                     Start-Process -FilePath $appExe -WorkingDirectory $appDir
                 }
@@ -570,7 +570,7 @@ public static class AppUpdater
                 } catch {}
                 try {
                     Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-                    [System.Windows.Forms.MessageBox]::Show("CC-RouteProtect 自动更新失败：`r`n$($_.Exception.Message)`r`n`r`n日志：$logPath", 'CC-RouteProtect 更新', 'OK', 'Error') | Out-Null
+                    [System.Windows.Forms.MessageBox]::Show("ProxyProtect-Claude 自动更新失败：`r`n$($_.Exception.Message)`r`n`r`n日志：$logPath", 'ProxyProtect-Claude 更新', 'OK', 'Error') | Out-Null
                 } catch {}
                 exit 1
             }

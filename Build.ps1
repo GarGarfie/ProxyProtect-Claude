@@ -32,7 +32,7 @@ $engineZip = "$PSScriptRoot\.local\worker.zip"
 $engineHash = '51FE912F6B357ACA1863A747E9E521603C922FDC1557EECBEF5F1271186C76F1'
 $binaryHash = '3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C'
 $base = "sing-box-$engineVersion-windows-amd64"
-$release = "CC-RouteProtect-$version-win-x64"
+$release = "ProxyProtect-Claude-$version-win-x64"
 $out = "$PSScriptRoot\artifacts"
 $folder = Join-Path $out $release
 $stage = Join-Path "$PSScriptRoot\.local" ('pkg-' + [Guid]::NewGuid().ToString('N'))
@@ -54,7 +54,7 @@ try {
     $worker = "$stage\engine\sing-box.exe"
     if ((Get-FileHash $worker).Hash -ne $binaryHash) { throw "Unverified worker." }
     # Publish can reuse project references from this build. Keep debug paths out of those binaries too.
-    Invoke-RouteProtectBuild build CC-RouteProtect.slnx -c Release --no-incremental '-p:DebugType=None' '-p:DebugSymbols=false'
+    Invoke-RouteProtectBuild build ProxyProtect-Claude.slnx -c Release --no-incremental '-p:DebugType=None' '-p:DebugSymbols=false'
     Invoke-RouteProtectBuild run --project tests/Tests.csproj -c Release --no-build '--' --engine $worker
     if ($TestOnly) { return }
     foreach ($p in 'Desktop','Service') {
@@ -64,10 +64,10 @@ try {
     # Share the app's pinned self-contained runtime with the console host.
     $cli = Join-Path $PSScriptRoot ('.local\cli-' + [Guid]::NewGuid().ToString('N'))
     Invoke-RouteProtectBuild publish 'src/Cli/Cli.csproj' -c Release -r win-x64 --self-contained true '-p:DebugType=None' '-p:DebugSymbols=false' -o $cli
-    foreach ($name in 'ccrp.exe','ccrp.dll','ccrp.deps.json','ccrp.runtimeconfig.json') {
+    foreach ($name in 'ppc.exe','ppc.dll','ppc.deps.json','ppc.runtimeconfig.json') {
         Copy-Item -LiteralPath (Join-Path $cli $name) -Destination "$stage\app"
     }
-    Copy-Item -LiteralPath 'tools\Install.ps1','tools\Set-Verification.ps1','tools\Uninstall.ps1','tools\CC-RouteProtect.Common.ps1','README.md','README.en.md','LICENSE','docs\ThirdParty.md' -Destination $stage
+    Copy-Item -LiteralPath 'tools\Install.ps1','tools\Set-Verification.ps1','tools\Uninstall.ps1','tools\ProxyProtect-Claude.Common.ps1','README.md','README.en.md','LICENSE','docs\ThirdParty.md' -Destination $stage
     Copy-Item -LiteralPath 'docs\Verification.md' -Destination "$stage\app"
     Copy-Item -LiteralPath 'licenses' -Destination "$stage\app\licenses" -Recurse
     New-Item -ItemType Directory -Path "$stage\docs" | Out-Null
@@ -81,7 +81,7 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($folder, "$folder.zip", [IO.Compression.CompressionLevel]::Fastest, $true)
     $sha = (Get-FileHash "$folder.zip").Hash.ToLowerInvariant()
     [IO.File]::WriteAllText("$folder.zip.sha256", "$sha  $([IO.Path]::GetFileName($folder)).zip" + [Environment]::NewLine)
-    Write-Host "Preview package: $folder.zip"
+    Write-Host "Release package: $folder.zip"
 }
 finally {
     if (-not $stageMoved -and (Test-Path -LiteralPath $stage)) {

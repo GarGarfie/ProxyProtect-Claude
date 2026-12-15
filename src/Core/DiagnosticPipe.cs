@@ -28,7 +28,7 @@ public static class DiagnosticPipe
     {
         using var user = WindowsIdentity.GetCurrent();
         using var self = Process.GetCurrentProcess();
-        return $"CCRouteProtect.Diagnose.v1.{user.User!.Value}.{self.SessionId}";
+        return $"ProxyProtect-Claude.Diag.v1.{user.User!.Value}.{self.SessionId}";
     }
 
     private static bool Peer(int pid, string expected)
@@ -50,7 +50,7 @@ public static class DiagnosticPipe
                 using var server = new NamedPipeServerStream(Name(),PipeDirection.InOut,1,PipeTransmissionMode.Byte,
                     PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance | PipeOptions.Asynchronous);
                 await server.WaitForConnectionAsync(stop);
-                if (!GetNamedPipeClientProcessId(server.SafePipeHandle,out int pid) || !Peer(pid,"ccrp.exe")) continue;
+                if (!GetNamedPipeClientProcessId(server.SafePipeHandle,out int pid) || !Peer(pid,"ppc.exe")) continue;
                 using var timer = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 timer.CancelAfter(1500);
                 var request = await GuardProtocol.Read<string>(server,timer.Token);
@@ -94,7 +94,7 @@ public static class DiagnosticPipe
             var summary = await standalone.DiagnoseAsync(selector);
             return standalone.Report(selector, "独立模式，未连接同目录的桌面端。未运行外部请求。" + summary);
         }
-        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out int pid) || !Peer(pid,"CC-RouteProtect.exe"))
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle,out int pid) || !Peer(pid,"ProxyProtect-Claude.exe"))
             throw new IOException();
         await GuardProtocol.Write(pipe,selector,timer.Token);
         var header = new byte[4];
@@ -136,10 +136,10 @@ public static class DiagnosticPipe
             try { await pipe.ConnectAsync(connectMs, timer.Token); }
             catch (TimeoutException)
             {
-                return new(false, "Offline", 0, "同目录的 CC-RouteProtect 桌面端未运行。");
+                return new(false, "Offline", 0, "同目录的 ProxyProtect-Claude 桌面端未运行。");
             }
-            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out int pid) || !Peer(pid, "CC-RouteProtect.exe"))
-                return new(false, "Offline", 0, "同目录的 CC-RouteProtect 桌面端未运行或程序路径不匹配。");
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out int pid) || !Peer(pid, "ProxyProtect-Claude.exe"))
+                return new(false, "Offline", 0, "同目录的 ProxyProtect-Claude 桌面端未运行或程序路径不匹配。");
             await GuardProtocol.Write(pipe, "__channel", timer.Token);
             var header = new byte[4];
             await pipe.ReadExactlyAsync(header, timer.Token);
@@ -151,7 +151,7 @@ public static class DiagnosticPipe
         }
         catch
         {
-            return new(false, "Offline", 0, "无法连接同目录的 CC-RouteProtect 桌面端。");
+            return new(false, "Offline", 0, "无法连接同目录的 ProxyProtect-Claude 桌面端。");
         }
     }
 }

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/banner.png" alt="CC-RouteProtect" width="100%">
+  <img src="docs/readme/banner.png" alt="ProxyProtect-Claude" width="100%">
 </p>
 
 <h1 align="center">Network guard for Claude Desktop and Claude Code / CLI</h1>
@@ -13,7 +13,7 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v0.4.0-preview.5"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.0"></a>
 </p>
 
 <p align="center">
@@ -24,20 +24,20 @@
   <a href="#star-history">Star history</a>
 </p>
 
-<p align="center"><strong>For isolated testing only. Without the service, only diagnostics are available. Live traffic still needs packet-capture verification.</strong></p>
+<p align="center"><strong>v1.0.0 has completed full Windows 11 x64 real-machine <code>pktmon</code> kernel packet-capture verification (see <a href="docs/TestReport.md">Test Report</a>). Portable mode is diagnostics-only; after installing the service, each host still signs <code>Verified</code> locally against its own <code>Claude.exe</code> SHA-256 per the <a href="docs/Verification.md">verification guide</a>.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip"><img src="docs/readme/download-en.svg" alt="Download for Windows x64"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip"><img src="docs/readme/download-en.svg" alt="Download for Windows x64"></a>
   <br>
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip.sha256">SHA-256 checksum</a> ·
-  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5">Release notes</a> ·
-  <a href="docs/TestReport.md">Test results (Chinese)</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip.sha256">SHA-256 checksum</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0">Release notes</a> ·
+  <a href="docs/TestReport.md">Test report (Chinese)</a>
 </p>
 
 ## Quick start
 
-1. **Extract and run.** Unzip the complete package and open `app/CC-RouteProtect.exe`. No separate .NET installation is required.
-2. **Select your proxy or VPN.** In **代理管理** (Proxy management), choose from five modes (v2rayN, Clash / Mihomo family, generic sing-box, generic local proxy, or VPN virtual adapter), review the configuration, and save.
+1. **Extract and run.** Unzip the complete package and open `app/ProxyProtect-Claude.exe`. No separate .NET installation is required.
+2. **Select your proxy or VPN.** In **代理管理** (Proxy management), choose from five modes (v2rayN, Clash / Mihomo family, generic sing-box, generic local proxy, or VPN virtual adapter), review the configuration, and save. All toggles and input fields on the **设置** (Settings) page auto-save immediately without a separate Save button.
 3. **Run a self-check.** Select **立即自检** (Check now) to review proxy conflicts and the current node. The check reads the local configuration and queries the loopback controller.
 
 The portable app has a Chinese interface. Launching it does not install the service or change your system proxy settings. Claude can still connect directly.
@@ -79,36 +79,36 @@ Check 01 simulates proxy loss, a switch to DIRECT with the port still open and l
 Run these commands in the extracted `app` directory. To run a single check, supply its two-digit ID. Tunnel and deep checks require `--allow-network` and an active tunnel in the desktop app running from the same directory. Standalone checks only read local settings and existing records.
 
 ~~~powershell
-.\ccrp.exe --help
-.\ccrp.exe --check local
-.\ccrp.exe --check 26
-.\ccrp.exe --check tunnel --allow-network
-.\ccrp.exe --check deep --allow-network
-.\ccrp.exe --claude-code
-.\ccrp.exe --proxy-env
-.\ccrp.exe claude [args...]
-.\ccrp.exe --hook-gate
-.\ccrp.exe --browser [URL]
-.\ccrp.exe --clean-orphans
-.\ccrp.exe --install-shell / --uninstall-shell
-.\ccrp.exe --install-hook / --uninstall-hook
-.\ccrp.exe --install-ide-env [--port 30000-46000] / --uninstall-ide-env
-.\ccrp.exe --wsl-check
-.\ccrp.exe --env-audit
-.\ccrp.exe --rules clash|singbox|v2rayn
-.\ccrp.exe --cleanup-inspect
-.\ccrp.exe --cleanup-apply --root <path>
+.\ppc.exe --help
+.\ppc.exe --check local
+.\ppc.exe --check 26
+.\ppc.exe --check tunnel --allow-network
+.\ppc.exe --check deep --allow-network
+.\ppc.exe --claude-code
+.\ppc.exe --proxy-env
+.\ppc.exe claude [args...]
+.\ppc.exe --hook-gate
+.\ppc.exe --browser [URL]
+.\ppc.exe --clean-orphans
+.\ppc.exe --install-shell / --uninstall-shell
+.\ppc.exe --install-hook / --uninstall-hook
+.\ppc.exe --install-ide-env [--port 30000-46000] / --uninstall-ide-env
+.\ppc.exe --wsl-check
+.\ppc.exe --env-audit
+.\ppc.exe --rules clash|singbox|v2rayn
+.\ppc.exe --cleanup-inspect
+.\ppc.exe --cleanup-apply --root <path>
 ~~~
 
 Exit code `0` means success/allow, `1` indicates a failed invocation, `2` indicates incomplete arguments/authorization or a fail-closed `--hook-gate` block, and `3` indicates the tunnel is not ready or no verified binary was found.
 
 ## Claude Code / CLI
 
-CC-RouteProtect provides full-channel protection for **Claude Code / CLI (`claude.exe`)**. It automatically discovers `claude.exe` binaries across npm (including `~/.npmrc` `prefix` and `NPM_CONFIG_PREFIX`), WinGet (including `WinGet\Links` final target resolution), native installers (`~/.local/bin`, `~/.claude/bin`, `~/.claude/local`, and versioned `<ver>.exe`), NVM / fnm / Volta / pnpm / Bun / Scoop, VS Code / Cursor / Windsurf / Antigravity / JetBrains plugins, and Claude Desktop built-in locations (`%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` 2-level `<version>\<hash>\claude.exe` and `claude-code-spare`, plus custom paths in Settings), verifying every binary's offline `Anthropic, PBC` Authenticode signature. Unsigned, non-Anthropic, or corrupted copies remain blocked by WFP and are never permitted to use the tunnel.
+ProxyProtect-Claude provides full-channel protection for **Claude Code / CLI (`claude.exe`)**. It automatically discovers `claude.exe` binaries across npm (including `~/.npmrc` `prefix` and `NPM_CONFIG_PREFIX`), WinGet (including `WinGet\Links` final target resolution), native installers (`~/.local/bin`, `~/.claude/bin`, `~/.claude/local`, and versioned `<ver>.exe`), NVM / fnm / Volta / pnpm / Bun / Scoop, VS Code / Cursor / Windsurf / Antigravity / JetBrains plugins, and Claude Desktop built-in locations (`%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\claude-code` 2-level `<version>\<hash>\claude.exe` and `claude-code-spare`, plus custom paths in Settings), verifying every binary's offline `Anthropic, PBC` Authenticode signature. Unsigned, non-Anthropic, or corrupted copies remain blocked by WFP and are never permitted to use the tunnel.
 
 Ways to route and integrate Claude Code through the dedicated tunnel:
 
-1. **Managed CLI launcher, PowerShell wrapper & dual Hook gate (recommended)**: run `.\ccrp.exe claude [args...]` (fails closed if the tunnel is not ready; clears `NO_PROXY` and injects `HTTP_PROXY`, `HTTPS_PROXY`, and 7 official Claude Code anti-leak/telemetry-disable env vars). From Settings or CLI you can install a **PowerShell `$PROFILE` wrapper** (`--install-shell`) and **dual `~/.claude/settings.json` hook gates** (`SessionStart` + `UserPromptSubmit`, `--install-hook` / `--hook-gate`) that fail closed before session start or prompt submission if the tunnel drops.
+1. **Managed CLI launcher, PowerShell wrapper & dual Hook gate (recommended)**: run `.\ppc.exe claude [args...]` (fails closed if the tunnel is not ready; clears `NO_PROXY` and injects `HTTP_PROXY`, `HTTPS_PROXY`, and 7 official Claude Code anti-leak/telemetry-disable env vars). From Settings or CLI you can install a **PowerShell `$PROFILE` wrapper** (`--install-shell`) and **dual `~/.claude/settings.json` hook gates** (`SessionStart` + `UserPromptSubmit`, `--install-hook` / `--hook-gate`) that fail closed before session start or prompt submission if the tunnel drops.
 2. **Optional fixed loopback port (`30000–46000`), IDE env sync & ecosystem rules**: configure a fixed port in Settings, sync **VS Code / Cursor / JetBrains IDE anti-leak env settings** (`--install-ide-env` / `--uninstall-ide-env`), copy the `~/.claude/settings.json` proxy snippet, export 12-domain **Claude ecosystem proxy rules** (Clash / sing-box / v2rayN via `--rules`), and audit WSL2 / env pollution via Settings or `--wsl-check` / `--env-audit`.
 
 **Security boundary**: WFP rules cover every `.exe` inside the Claude Desktop MSIX package (or verified standalone install including `Update.exe`, host `cowork-svc.exe`, and `github-mcp-server.exe`) as well as discovered `claude.exe` processes. Child dev tools spawned by Claude Code (`git`, `npm`, `python`, shells, third-party local MCP), normal external browsers, delegated DNS, and traffic inside the Cowork Hyper-V/HNS Linux VM remain outside per-process WFP blocking, while Connection Status and Check `26` continuously audit descendant child-process external TCP connections and flag Cowork VM WinNAT risk.
@@ -121,8 +121,8 @@ The desktop app launches a dedicated `sing-box` worker restricted by WFP accordi
 
 | Component | Requirements and limitations |
 | --- | --- |
-| Claude Desktop | Supports Windows 11 x64 MSIX `Claude_pzs8sxrjxfjjc` (scans the full package root to block every bundled `.exe` helper including host `cowork-svc.exe` and `github-mcp-server.exe`) as well as official `Anthropic, PBC`-signed non-MSIX/Squirrel installs (including `Update.exe`). Live traffic and blocking during upgrades still need packet-capture verification; traffic inside the Cowork Linux VM over Hyper-V/HNS is outside per-process WFP scope. |
-| Claude Code | Full-channel discovery across npm (`~/.npmrc`), WinGet (incl. Links target resolution), native (`~/.claude/{bin,local}`, `<ver>.exe`), NVM / fnm / Volta / pnpm / Bun / Scoop, VS Code / Cursor / Windsurf / Antigravity / JetBrains plugins, Desktop built-in 2-level `Claude-Data` & `claude-code-spare`, and custom paths with offline `Anthropic, PBC` signature checks. Supports `ccrp.exe claude`, PowerShell wrapper, `settings.json` hook gate, fixed port (`30000–46000`), and WSL2 checks. |
+| Claude Desktop | Supports Windows 11 x64 MSIX `Claude_pzs8sxrjxfjjc` (scans the full package root to block every bundled `.exe` helper including host `cowork-svc.exe` and `github-mcp-server.exe`) as well as official `Anthropic, PBC`-signed non-MSIX/Squirrel installs (including `Update.exe`). Verified with real-machine `pktmon` capture and live 2-second MSIX update interception on `Claude_19.9903.1.0_x64__pzs8sxrjxfjjc` (see [Test Report](docs/TestReport.md)); traffic inside the Cowork Linux VM over Hyper-V/HNS remains outside per-process WFP scope. |
+| Claude Code | Full-channel discovery across npm (`~/.npmrc`), WinGet (incl. Links target resolution), native (`~/.claude/{bin,local}`, `<ver>.exe`), NVM / fnm / Volta / pnpm / Bun / Scoop, VS Code / Cursor / Windsurf / Antigravity / JetBrains plugins, Desktop built-in 2-level `Claude-Data` & `claude-code-spare`, and custom paths with offline `Anthropic, PBC` signature checks. Supports `ppc.exe claude`, PowerShell wrapper, `settings.json` hook gate, fixed port (`30000–46000`), and WSL2 checks. |
 | v2rayN (direct tier) | Supports both `sing-box` (local HTTP/mixed listener + loopback Clash API) and auto-detected `Xray` configs with exact remote IP+port WFP enforcement. |
 | Clash / Mihomo family (direct tier) | Covers Clash Verge Rev, Mihomo Party, Clash Party, Clash Nyanpasu, FlClash, Sparkle, and standalone Mihomo. Rule mode follows the selected group, Global follows GLOBAL, with nested Selector/URLTest/Fallback support. Ambiguous routing pauses access. |
 | Generic sing-box (direct tier) | Covers Hiddify, NekoBox / NekoRay, Karing, and standalone `sing-box` (local config + loopback Clash API) with exact remote IP+port enforcement. |
@@ -131,19 +131,19 @@ The desktop app launches a dedicated `sing-box` worker restricted by WFP accordi
 | Protocols (direct tier) | Shadowsocks (AEAD / 2022 and supported obfs-local), VLESS (TCP / Reality / WebSocket / gRPC / HTTPUpgrade + xtls-rprx-vision), Trojan (TCP / WebSocket / gRPC), VMess (`alter_id=0`, TCP / WS / gRPC / HTTPUpgrade), Hysteria2 (UDP), and TUIC (UDP). Rejects `insecure`/`skip-cert-verify`, proxy chains, external providers, and multiplex/smux. |
 | Network mode | Direct tier supports fixed system proxy or explicit TUN (verifiable virtual route + single physical uplink); `LocalProxy` and `VpnInterface` verify the loopback listener or virtual adapter directly. PAC, fake IP, and unverifiable ports or interfaces are rejected. |
 
-**Test coverage.** Offline tests cover WFP policy structures, adapters, simulated state changes and a real sing-box exchange over loopback. No Claude version has passed administrator-level packet-capture verification for the launch path, live enforcement and DNS coverage.
+**Verification status (v1.0.0).** Passed 15/15 automated test suites (WFP policy structures, proxy/VPN adapters, simulated state transitions, and real loopback exchanges with pinned `sing-box 1.14.9`) as well as administrator-level real-machine Windows 11 x64 `pktmon` kernel packet-capture verification (32,600 packets, C1–C5 5/5 zero-leak PASS, `666 ms` live hard cut, live 2-second MSIX auto-update interception, and 21/21 deep checks on `Claude_19.9903.1.0_x64__pzs8sxrjxfjjc` + `Claude Code 2.1.159`; see [Test Report](docs/TestReport.md)). Each fresh installation still starts in `Pending` and requires the local administrator to sign `Verified` against the host's own `Claude.exe` SHA-256 per the [verification guide](docs/Verification.md).
 
 ## Data and privacy
 
 The dashboard, diagnostic results, CLI, JSON reports and new exit history entries show full addresses when available. Review screenshots and exported JSON or CSV files before sharing. Older masked addresses cannot be reconstructed. The WebRTC page displays the candidate address supplied by the browser, which can be an mDNS hostname.
 
-Connection credentials go to the worker through standard input. The app does not store copies of subscriptions or chat content. A HEAD request to claude.ai tests the dedicated path, verifies the TLS certificate issuer, and distinguishes normal anonymous Cloudflare `cf-mitigated: challenge` responses from non-challenge HTTP 403 rejections. Whenever the dedicated tunnel is connected, the app automatically cross-validates the exit IP and country code through the dedicated tunnel using `claude.ai/cdn-cgi/trace`, `api.country.is`, and `1.1.1.1/cdn-cgi/trace`, and queries proxycheck.io once per distinct exit IP to display the node's region/city location (e.g. "台湾 · 新竹市") and ASN tier underneath the current node on the dashboard — those providers see the proxy exit IP. Local history is capped at 500 records.
+Connection credentials go to the worker through standard input. The app does not store copies of subscriptions or chat content. Settings and local history are stored in `%LOCALAPPDATA%\ProxyProtect-Claude` and retained on uninstall (on first run after upgrading from legacy preview builds, if the new directory does not yet contain `settings.json`, preferences are automatically migrated once from `%LOCALAPPDATA%\CC-RouteProtect\settings.json`). A HEAD request to claude.ai tests the dedicated path, verifies the TLS certificate issuer, and distinguishes normal anonymous Cloudflare `cf-mitigated: challenge` responses from non-challenge HTTP 403 rejections. Whenever the dedicated tunnel is connected, the app automatically cross-validates the exit IP and country code through the dedicated tunnel using `claude.ai/cdn-cgi/trace`, `api.country.is`, and `1.1.1.1/cdn-cgi/trace`, and queries proxycheck.io once per distinct exit IP to display the node's region/city location (e.g. "台湾 · 新竹市") and ASN tier underneath the current node on the dashboard — those providers see the proxy exit IP. Local history is capped at 500 records.
 
 Retention is 1, 7, 30 days or never (no age-based expiry, still capped at 500 records), with 7 days by default. Older events are purged on startup when a timed retention period is set. Clearing history removes previous environment comparisons and diagnostic results while preserving preferences. A change of exit on the same node triggers a notice.
 
 On-demand checks can contact claude.ai, api.country.is and status.claude.com. Network attributes and reputation checks also submit the proxy exit IP to proxycheck.io. Checks 12, 13, 16, 17, and 22 strictly require the dedicated tunnel. Check 18 (`status.claude.com`) uses the dedicated tunnel when ready, and when the dedicated tunnel is unavailable may fall back to the verified local proxy client port (`status.claude.com（经本机代理）`), never falling back to direct. Each service can see the exit IP. Optional browser links open outside the protected path. Starting the separate WebRTC test may expose the real public IP to stun.cloudflare.com.
 
-A **Version & Updates** card at the bottom of Settings displays the current version. Automatic update checking on startup (every 6 hours) is enabled by default and can be disabled anytime in Settings; you can also click **Check for updates**（「检查更新」) manually to query the GitHub Releases API for `GarGarfie/CC-RouteProtect`. Both update checks and auto-update downloads automatically try the dedicated tunnel first, fall back to the configured local proxy client port (such as v2rayN / Mihomo / sing-box / LocalProxy) when the dedicated tunnel is unavailable, and finally fall back to system proxy or direct. When a newer release is available, a compact update notice ("有新版本，点击更新" + **Update** button) appears below the version number in the bottom-left sidebar alongside the update button in Settings, downloading the `.zip` archive and verifying it against its `.sha256` digest before automatically updating either a portable copy or an installed service copy.
+A **Version & Updates** card at the bottom of Settings displays the current version. Automatic update checking on startup (every 6 hours) is enabled by default and can be toggled anytime (all Settings controls auto-save immediately); you can also click **Check for updates**（「检查更新」) manually to query the GitHub Releases API for `GarGarfie/ProxyProtect-Claude`. Both update checks and auto-update downloads automatically try the dedicated tunnel first, fall back to the configured local proxy client port (such as v2rayN / Mihomo / sing-box / LocalProxy) when the dedicated tunnel is unavailable, and finally fall back to system proxy or direct. When a newer release is available, a compact update notice ("有新版本，点击更新" + **Update** button) appears below the version number in the bottom-left sidebar alongside the update button in Settings, downloading the `.zip` archive and verifying it against its `.sha256` digest before automatically updating either a portable copy or an installed service copy.
 
 ## Build from source
 
@@ -158,13 +158,13 @@ The full build runs the tests and writes a self-contained Windows package and SH
 
 ## License
 
-CC-RouteProtect's own source code is licensed under the [MIT License](LICENSE). Bundled third-party components (including `sing-box` under GPL-3.0, the .NET runtime, and others) remain under their respective licenses; see [docs/ThirdParty.md](docs/ThirdParty.md) and the [licenses/](licenses/) directory.
+ProxyProtect-Claude's own source code is licensed under the [MIT License](LICENSE). Bundled third-party components (including `sing-box` under GPL-3.0, the .NET runtime, and others) remain under their respective licenses; see [docs/ThirdParty.md](docs/ThirdParty.md) and the [licenses/](licenses/) directory.
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=GarGarfie%2FCC-RouteProtect&amp;type=date&amp;legend=top-left">
+<a href="https://www.star-history.com/?repos=GarGarfie%2FProxyProtect-Claude&amp;type=date&amp;legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;theme=dark&amp;legend=top-left">
-    <img alt="GitHub stars over time for CC-RouteProtect" src="https://api.star-history.com/chart?repos=GarGarfie/CC-RouteProtect&amp;type=date&amp;legend=top-left" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=GarGarfie/ProxyProtect-Claude&amp;type=date&amp;theme=dark&amp;legend=top-left">
+    <img alt="GitHub stars over time for ProxyProtect-Claude" src="https://api.star-history.com/chart?repos=GarGarfie/ProxyProtect-Claude&amp;type=date&amp;legend=top-left" width="100%">
   </picture>
 </a>

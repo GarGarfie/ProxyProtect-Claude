@@ -458,17 +458,17 @@ public sealed partial class DesktopController : IDisposable
 
     public IntegrationStatus GetCliIntegrationStatus() => CliIntegration.GetStatus(Settings.Tun);
 
-    private static string ResolveCcrpPath() =>
-        Path.Combine(AppContext.BaseDirectory, "ccrp.exe");
+    private static string ResolveCliPath() =>
+        Path.Combine(AppContext.BaseDirectory, "ppc.exe");
 
     public (bool Ok, string Message) TogglePowerShellIntegration(bool install) =>
-        install ? CliIntegration.InstallPowerShellWrapper(ResolveCcrpPath())
+        install ? CliIntegration.InstallPowerShellWrapper(ResolveCliPath())
             : CliIntegration.UninstallPowerShellWrapper();
 
     public (bool Ok, string Message) ToggleClaudeHookIntegration(bool install)
     {
         int? fixedPort = Settings.FixedPort is >= 30000 and <= 46000 ? Settings.FixedPort : null;
-        return install ? CliIntegration.InstallClaudeHook(ResolveCcrpPath(), fixedPort)
+        return install ? CliIntegration.InstallClaudeHook(ResolveCliPath(), fixedPort)
             : CliIntegration.UninstallClaudeHook();
     }
 

@@ -1,6 +1,6 @@
 # Third-party components
 
-This Windows preview includes software from independent projects. The package contains the third-party notices in app/licenses and the engine license in engine/LICENSE. CC-RouteProtect is independent of Anthropic and the proxy client projects.
+This Windows release includes software from independent projects. The package contains the third-party notices in app/licenses and the engine license in engine/LICENSE. ProxyProtect-Claude is independent of Anthropic and the proxy client projects.
 
 | Component | Role | Upstream source and notices |
 | --- | --- | --- |
