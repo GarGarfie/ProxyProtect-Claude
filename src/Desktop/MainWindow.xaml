@@ -346,35 +346,45 @@
                                 <Border x:Name="ExitAlert" Visibility="Collapsed" Background="#FFF3DA" CornerRadius="7" Margin="0,11,0,0" Padding="12,8">
                                     <TextBlock x:Name="ExitNotice" Style="{StaticResource Note}" Foreground="#78410A" AutomationProperties.LiveSetting="Polite"/>
                                 </Border>
-                                <UniformGrid Rows="2" Columns="3">
-                                    <StackPanel Margin="0,10,0,0">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,10,12,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="代理客户端"/>
                                         <TextBlock x:Name="ClientName" Style="{StaticResource Field}"/>
                                     </StackPanel>
-                                    <StackPanel Margin="0,10,0,0">
+                                    <StackPanel Grid.Row="0" Grid.Column="1" Margin="0,10,12,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="当前节点"/>
                                         <TextBlock x:Name="Node" Style="{StaticResource Field}" TextTrimming="None" TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                                        <TextBlock x:Name="NodeLocation" Style="{StaticResource Caption}" Margin="0,2,16,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
+                                        <TextBlock x:Name="NodeLocation" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
-                                    <StackPanel Margin="0,10,0,0">
+                                    <StackPanel Grid.Row="0" Grid.Column="2" Margin="0,10,0,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="运行模式"/>
                                         <TextBlock x:Name="Mode" Style="{StaticResource Field}"/>
                                     </StackPanel>
-                                    <StackPanel Margin="0,10,0,0">
+                                    <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,11,12,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="出口地区"/>
                                         <TextBlock x:Name="Country" Style="{StaticResource Field}"/>
-                                        <TextBlock x:Name="AsnTierText" Style="{StaticResource Caption}" Margin="0,2,16,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
+                                        <TextBlock x:Name="AsnTierText" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
-                                    <StackPanel Margin="0,10,0,0">
+                                    <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,11,12,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="出口 IP"/>
                                         <TextBlock x:Name="Ip" Style="{StaticResource Field}" TextWrapping="Wrap" TextTrimming="None"/>
-                                        <TextBlock x:Name="IpMetaText" Style="{StaticResource Caption}" Margin="0,2,16,0" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
+                                        <TextBlock x:Name="IpMetaText" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap" TextTrimming="None" LineHeight="17" Visibility="Collapsed"/>
                                     </StackPanel>
-                                    <StackPanel Margin="0,10,0,0">
+                                    <StackPanel Grid.Row="1" Grid.Column="2" Margin="0,11,0,0">
                                         <TextBlock Style="{StaticResource Caption}" Text="最近检测"/>
                                         <TextBlock x:Name="LastCheck" Style="{StaticResource Field}" TextWrapping="Wrap" TextTrimming="None"/>
+                                        <TextBlock x:Name="LastCheckZone" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" Visibility="Collapsed"/>
                                     </StackPanel>
-                                </UniformGrid>
+                                </Grid>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,9,0,5"/>
                                 <DockPanel>
                                     <Button x:Name="CopyProxyEnv" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="复制代理变量" Click="CopyProxyEnvClicked" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>

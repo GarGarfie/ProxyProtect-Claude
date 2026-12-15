@@ -480,6 +480,94 @@ public partial class MainWindow : Window
             : $"UTC{sign}{Math.Abs(offset.Hours)}:{Math.Abs(offset.Minutes):00}";
     }
 
+    private static string FormatLocalTimeZoneCity()
+    {
+        var tz = TimeZoneInfo.Local;
+        string mapped = tz.Id switch
+        {
+            "China Standard Time" => "北京",
+            "Taipei Standard Time" => "台北",
+            "Ekaterinburg Standard Time" => "叶卡捷琳堡",
+            "Russian Standard Time" => "莫斯科",
+            "Russia Time Zone 3" => "萨马拉",
+            "Kaliningrad Standard Time" => "加里宁格勒",
+            "N. Central Asia Standard Time" => "新西伯利亚",
+            "North Asia Standard Time" => "克拉斯诺亚尔斯克",
+            "North Asia East Standard Time" => "伊尔库茨克",
+            "Yakutsk Standard Time" => "雅库茨克",
+            "Vladivostok Standard Time" => "符拉迪沃斯托克",
+            "Turkey Standard Time" => "伊斯坦布尔",
+            "Tokyo Standard Time" => "东京",
+            "Korea Standard Time" => "首尔",
+            "Singapore Standard Time" => "新加坡",
+            "SE Asia Standard Time" => "曼谷",
+            "West Asia Standard Time" => "塔什干",
+            "Central Asia Standard Time" => "阿拉木图",
+            "Pakistan Standard Time" => "伊斯兰堡",
+            "India Standard Time" => "新德里",
+            "Sri Lanka Standard Time" => "科伦坡",
+            "Nepal Standard Time" => "加德满都",
+            "Bangladesh Standard Time" => "达卡",
+            "Myanmar Standard Time" => "仰光",
+            "Ulaanbaatar Standard Time" => "乌兰巴托",
+            "Arabian Standard Time" => "迪拜",
+            "Arab Standard Time" => "利雅得",
+            "Arabic Standard Time" => "巴格达",
+            "Iran Standard Time" => "德黑兰",
+            "Israel Standard Time" => "耶路撒冷",
+            "Azerbaijan Standard Time" => "巴库",
+            "Georgian Standard Time" => "第比利斯",
+            "Caucasus Standard Time" => "埃里温",
+            "Egypt Standard Time" => "开罗",
+            "South Africa Standard Time" => "约翰内斯堡",
+            "E. Africa Standard Time" => "内罗毕",
+            "W. Central Africa Standard Time" => "拉各斯",
+            "GMT Standard Time" => "伦敦",
+            "Greenwich Standard Time" => "雷克雅未克",
+            "W. Europe Standard Time" => "柏林",
+            "Romance Standard Time" => "巴黎",
+            "Central Europe Standard Time" => "布拉格",
+            "Central European Standard Time" => "华沙",
+            "E. Europe Standard Time" or "FLE Standard Time" => "赫尔辛基",
+            "GTB Standard Time" => "雅典",
+            "Eastern Standard Time" => "纽约",
+            "US Eastern Standard Time" => "印第安纳",
+            "Central Standard Time" => "芝加哥",
+            "Central Standard Time (Mexico)" => "墨西哥城",
+            "Mountain Standard Time" => "丹佛",
+            "US Mountain Standard Time" => "菲尼克斯",
+            "Pacific Standard Time" => "洛杉矶",
+            "Alaskan Standard Time" => "安克雷奇",
+            "Hawaiian Standard Time" => "檀香山",
+            "Atlantic Standard Time" => "哈利法克斯",
+            "Newfoundland Standard Time" => "圣约翰斯",
+            "E. South America Standard Time" => "圣保罗",
+            "Argentina Standard Time" => "布宜诺斯艾利斯",
+            "SA Pacific Standard Time" => "波哥大",
+            "Pacific SA Standard Time" => "圣地亚哥",
+            "AUS Eastern Standard Time" => "悉尼",
+            "E. Australia Standard Time" => "布里斯班",
+            "Cen. Australia Standard Time" => "阿德莱德",
+            "AUS Central Standard Time" => "达尔文",
+            "W. Australia Standard Time" => "珀斯",
+            "Tasmania Standard Time" => "霍巴特",
+            "New Zealand Standard Time" => "奥克兰",
+            "UTC" => "协调世界时",
+            _ => ""
+        };
+        if (mapped.Length > 0) return mapped;
+        string display = (tz.DisplayName ?? "").Trim();
+        if (display.StartsWith('(') || display.StartsWith('（'))
+        {
+            int close = display.IndexOfAny([')', '）']);
+            if (close > 0 && close + 1 < display.Length)
+                display = display[(close + 1)..].Trim();
+        }
+        int sep = display.IndexOfAny([',', '，', ';', '；']);
+        if (sep > 0) display = display[..sep].Trim();
+        return display;
+    }
+
     private static GuardState Verified(Dashboard d)
     {
         if (!d.RulesOk) return GuardState.Unknown;
@@ -524,10 +612,15 @@ public partial class MainWindow : Window
         {
             var local = checkedAt.ToLocalTime();
             LastCheck.Text = $"{local:MM-dd HH:mm:ss} {FormatUtcOffset(local)}";
+            string city = FormatLocalTimeZoneCity();
+            LastCheckZone.Text = city.Length > 0 ? $"时区：{city}" : "";
+            LastCheckZone.Visibility = city.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         else
         {
             LastCheck.Text = "尚未检测";
+            LastCheckZone.Text = "";
+            LastCheckZone.Visibility = Visibility.Collapsed;
         }
         Connection.Text = Display(next.Connection, "未观测");
         UpdateHeroGuide(current, next);
@@ -830,34 +923,42 @@ public partial class MainWindow : Window
             IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : "查询中…";
         if (live)
         {
-            var metaParts = new List<string>(2);
-            if (!string.IsNullOrWhiteSpace(_state.Location))
-                metaParts.Add(_state.Location.Trim());
+            string location = (_state.Location ?? "").Trim();
             string asnPart = _state.Asn > 0 && !string.IsNullOrWhiteSpace(_state.AsnOrg)
                 ? $"AS{_state.Asn} {_state.AsnOrg.Trim()}"
                 : _state.Asn > 0 ? $"AS{_state.Asn}"
                 : !string.IsNullOrWhiteSpace(_state.AsnOrg) ? _state.AsnOrg.Trim()
                 : "";
-            if (asnPart.Length > 0) metaParts.Add(asnPart);
-            if (metaParts.Count > 0)
+            if (location.Length > 0 && asnPart.Length > 0)
             {
-                IpMetaText.Text = string.Join(" · ", metaParts);
+                IpMetaText.Text = $"{location}\n{asnPart}";
+                IpMetaText.ToolTip = $"{location} · {asnPart}";
+                IpMetaText.Visibility = Visibility.Visible;
+            }
+            else if (location.Length > 0 || asnPart.Length > 0)
+            {
+                string single = location.Length > 0 ? location : asnPart;
+                IpMetaText.Text = single;
+                IpMetaText.ToolTip = single;
                 IpMetaText.Visibility = Visibility.Visible;
             }
             else if (Ip.Text == "查询中…")
             {
                 IpMetaText.Text = "正在查询归属信息…";
+                IpMetaText.ToolTip = IpMetaText.Text;
                 IpMetaText.Visibility = Visibility.Visible;
             }
             else
             {
                 IpMetaText.Text = "";
+                IpMetaText.ToolTip = null;
                 IpMetaText.Visibility = Visibility.Collapsed;
             }
         }
         else
         {
             IpMetaText.Text = "";
+            IpMetaText.ToolTip = null;
             IpMetaText.Visibility = Visibility.Collapsed;
         }
         if (live && !string.IsNullOrWhiteSpace(_state.AsnTier))
@@ -2907,10 +3008,12 @@ public partial class MainWindow : Window
             var logs = _controller?.Logs ?? Array.Empty<LogEntry>();
             if (History.ItemsSource is not LogEntry[] previous || !previous.SequenceEqual(logs))
                 History.ItemsSource = logs.ToArray();
-            string tz = FormatUtcOffset(DateTime.Now);
+            string tzOffset = FormatUtcOffset(DateTime.Now);
+            string tzCity = FormatLocalTimeZoneCity();
+            string tzLabel = tzCity.Length > 0 ? $"{tzOffset} · {tzCity}" : tzOffset;
             HistoryHint.Text = Saved.RetentionDays == 0
-                ? $"永不按时间清理（最多 500 条），共 {logs.Count} 条。新记录包含完整出口 IP，本机时区：{tz}。"
-                : $"保留 {Saved.RetentionDays} 天，共 {logs.Count} 条。新记录包含完整出口 IP，本机时区：{tz}。";
+                ? $"永不按时间清理（最多 500 条），共 {logs.Count} 条。新记录包含完整出口 IP，本机时区：{tzLabel}。"
+                : $"保留 {Saved.RetentionDays} 天，共 {logs.Count} 条。新记录包含完整出口 IP，本机时区：{tzLabel}。";
             ClearLogs.IsEnabled = ExportLogs.IsEnabled = logs.Count > 0;
             NoLogs.Text = "暂无保护记录";
             NoLogs.Visibility = logs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -3002,7 +3105,7 @@ public partial class MainWindow : Window
                 Location = "日本 · 东京",
                 AsnTier = ExitPolicy.TierResidentialIsp,
                 Asn = 64512,
-                AsnOrg = "Example ISP",
+                AsnOrg = "Example Telecommunications Inc.",
                 ClaudeCodeAllowed = 4,
                 ClaudeCodeInvalid = 1,
                 ChildLeakCount = 2,

@@ -13,7 +13,7 @@
 <p align="center">Служба защиты поддерживает v2rayN, семейство Clash / Mihomo, универсальный sing-box, любой локальный прокси и виртуальные VPN-адаптеры, приостанавливая доступ Claude к сети при обрыве прокси, переходе в режим DIRECT или отключении VPN-интерфейса.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.5"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.5"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.6"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.6"></a>
 </p>
 
 <p align="center">
@@ -27,19 +27,19 @@
 <p align="center"><strong>v1.0.0 прошёл полную проверку перехватом пакетов уровня ядра <code>pktmon</code> на реальной системе Windows 11 x64 (см. <a href="docs/TestReport.md">отчёт о тестировании</a>). Без установки службы доступна только диагностика; после установки службы каждый компьютер по-прежнему локально подписывает <code>Verified</code> для SHA-256 собственного <code>Claude.exe</code> по <a href="docs/Verification.md">руководству по проверке</a>.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.5/ProxyProtect-Claude-Setup-1.0.5-win-x64.exe"><img src="docs/readme/download-ru.svg" alt="Скачать установщик для Windows x64"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-Setup-1.0.6-win-x64.exe"><img src="docs/readme/download-ru.svg" alt="Скачать установщик для Windows x64"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.5/ProxyProtect-Claude-Setup-1.0.5-win-x64.exe.sha256">SHA-256 установщика</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.5/ProxyProtect-Claude-1.0.5-win-x64.zip">Портативный ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.5/ProxyProtect-Claude-1.0.5-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.5">Описание выпуска</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-Setup-1.0.6-win-x64.exe.sha256">SHA-256 установщика</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-1.0.6-win-x64.zip">Портативный ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.6/ProxyProtect-Claude-1.0.6-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.6">Описание выпуска</a> ·
   <a href="docs/TestReport.md">Отчёт о тестировании (на китайском)</a>
 </p>
 
 ## Быстрый старт
 
 1. **Установите или запустите портативно.**
-   - **Рекомендуется (установщик `.exe`)**: сверьте SHA-256 и запустите `ProxyProtect-Claude-Setup-1.0.5-win-x64.exe` (сборка без платного сертификата подписи — при предупреждении Windows SmartScreen сначала сверьте SHA-256 и выберите «Подробнее → Выполнить в любом случае»). Мастер развернёт `C:\Program Files\ProxyProtect-Claude`, установит службу `ProxyProtectClaude`, сохранит локальный статус `Verified` при обновлении с неизменным SHA-256 `Claude.exe` и зарегистрирует стандартное удаление в Windows.
-   - **Портативный ZIP (диагностика / ручная установка)**: распакуйте `ProxyProtect-Claude-1.0.5-win-x64.zip` и откройте `app/ProxyProtect-Claude.exe` (устанавливать .NET отдельно не нужно); на главной панели также есть карточка установки службы в один клик.
+   - **Рекомендуется (установщик `.exe`)**: сверьте SHA-256 и запустите `ProxyProtect-Claude-Setup-1.0.6-win-x64.exe` (сборка без платного сертификата подписи — при предупреждении Windows SmartScreen сначала сверьте SHA-256 и выберите «Подробнее → Выполнить в любом случае»). Мастер развернёт `C:\Program Files\ProxyProtect-Claude`, установит службу `ProxyProtectClaude`, сохранит локальный статус `Verified` при обновлении с неизменным SHA-256 `Claude.exe` и зарегистрирует стандартное удаление в Windows.
+   - **Портативный ZIP (диагностика / ручная установка)**: распакуйте `ProxyProtect-Claude-1.0.6-win-x64.zip` и откройте `app/ProxyProtect-Claude.exe` (устанавливать .NET отдельно не нужно); на главной панели также есть карточка установки службы в один клик.
 2. **Выберите прокси или VPN.** В разделе «代理管理» (управление прокси) выберите один из 5 режимов (`v2rayN`, семейство `Clash / Mihomo`, универсальный `sing-box`, универсальный локальный прокси или виртуальный VPN-адаптер), проверьте конфигурацию и сохраните. Все переключатели и поля на странице «设置» (Настройки) сохраняются автоматически и мгновенно без отдельной кнопки сохранения.
 3. **Запустите проверку.** Нажмите «立即自检» (проверить сейчас), чтобы проверить текущий узел и выявить конфликты прокси. Программа читает локальную конфигурацию и опрашивает контроллер через петлевой интерфейс.
 

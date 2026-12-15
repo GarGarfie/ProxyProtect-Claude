@@ -1,5 +1,11 @@
 # ProxyProtect-Claude 测试报告
 
+## 2026-12-16 v1.0.6（出口 IP 双行完整归属信息与中文时区城市标识）
+
+- **出口 IP 双行完整归属展示**：移除 `IpMetaText` 过紧的 `MaxHeight="34"` 截断限制，将归属地与 `AS / ISP` 信息自然分两行完整显示（首行归属地、次行完整 `AS<Asn> <AsnOrg>`，避免出现过早省略号）。
+- **中文时区城市标识**：为「最近检测」下方新增 `时区：<中文城市>`（覆盖 60+ 常见 Windows 时区 ID，跨中英文系统一致显示），并在「保护记录」页头同步展示 `本机时区：UTC±X · <城市>`。
+- **构建与验证**：`ProxyProtect-Claude.slnx` Release 严格构建 0 错误 0 警告，`ISCC.exe` 0 错误 0 警告编译安装程序，离线双行归属地与时区预览视觉检查通过，自动化测试全部通过。
+
 ## 2026-12-16 v1.0.5（修复卸载/重装 Claude Code 后明细列表残留与刷新状态联动）
 
 - **自动同步 `claude.exe` 逐项明细列表**：在 `MainWindow.Update` 中监听 `ClaudeCodeAllowed` / `ClaudeCodeInvalid` 计数变化并加入防循环计数追踪（`_syncedCodeCounts`）与排队复扫标记（`_pendingCodeRefresh`），卸载、新增或重新签名任意 `claude.exe` 后，「仪表盘 → 受保护组件状态」与「设置 → Claude Code / CLI 保护」中的逐项列表会立即同步更新，且在列表归零时正确清空。
