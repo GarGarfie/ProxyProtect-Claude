@@ -6,27 +6,59 @@
   <a href="./README.ru.md"><kbd>&nbsp;Русский&nbsp;</kbd></a>
 </p>
 
-# CC-RouteProtect
+<p align="center">
+  <img src="docs/readme/banner.png" alt="CC-RouteProtect" width="100%">
+</p>
 
-Windows 11 x64 上的 Claude Desktop 网络诊断与代理保护工具
+<h1 align="center">Claude Desktop 网络诊断与代理保护</h1>
 
-CC-RouteProtect 跟随 v2rayN 或 Mihomo 当前选中的节点。它可以检查代理冲突、核对多个来源的出口 IP，并在保护服务发现代理中断、切为直连或节点变更时暂停 Claude 联网。本项目独立开发，与 Anthropic 无隶属关系。
+<p align="center">保护服务跟随 v2rayN 或 Mihomo 的当前节点，检测到代理中断、切为直连或节点变更时暂停 Claude 联网。</p>
 
-**v0.4.0-preview.5 供隔离测试。尚未验证真实 Claude 的完整网络路径。** 工具旨在减少意外直连，不能保证账号状态。请遵守所在地区适用的规则和服务条款。
+<p align="center">
+  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v0.4.0-preview.5"></a>
+</p>
 
-[下载 Windows x64 预览包](https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip) · [SHA-256](https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip.sha256) · [发行说明](https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5) · [测试记录](docs/TestReport.md)
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#网络检测">网络检测</a> ·
+  <a href="#兼容情况">兼容性</a> ·
+  <a href="#数据与隐私">隐私</a> ·
+  <a href="#star-走势">Star 走势</a>
+</p>
+
+<p align="center"><strong>仅供隔离测试。未安装保护服务时只能诊断，真实流量路径仍待抓包验证。</strong></p>
+
+<p align="center">
+  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 预览包"></a>
+  <br>
+  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/download/v0.4.0-preview.5/CC-RouteProtect-0.4.0-preview.5-win-x64.zip.sha256">SHA-256 校验文件</a> ·
+  <a href="https://github.com/GarGarfie/CC-RouteProtect/releases/tag/v0.4.0-preview.5">发行说明</a> ·
+  <a href="docs/TestReport.md">测试记录</a>
+</p>
+
+## 快速开始
+
+1. **解压运行**。完整解压 ZIP，打开 `app` 文件夹中的 `CC-RouteProtect.exe`，无需另装 .NET。
+2. **选择代理**。在「代理管理」中选择 v2rayN 或 Mihomo（如 Clash Verge Rev），核对当前配置后保存。
+3. **立即自检**。点击「立即自检」，查看代理冲突和当前节点的检测结果。自检会读取本机配置和回环控制接口。
+
+试用界面不会安装保护服务或修改系统代理。未安装服务时，Claude 仍可能直连。
 
 ![仪表盘离线预览，未连接保护服务](docs/dashboard.png)
 
-## 先试用界面
-
 仪表盘根据待确认、验证中、已保护、自动阻断、手动阻断和隔离测试六种状态切换「文学少女」插画。图片随程序提供，无需联网。请根据横幅左侧的状态和原因判断能否联网。
 
-解压完整发行包，运行 app 目录里的 CC-RouteProtect.exe。无需安装 .NET。预览不会安装服务或修改系统代理。点击「立即自检」会读取本机代理运行配置和回环控制接口。未安装服务时只能诊断，Claude 仍可正常直连。
+### 代理设置与服务安装
 
-1. 在「代理管理」选择客户端。v2rayN 使用 sing-box 的 binConfigs\config.json。Clash Verge Rev 使用实际生效的 Mihomo YAML，Rule 模式还需填写要跟随的策略组。请勿粘贴订阅地址或密码。
-2. 默认要求系统代理开启并指向本机对应端口。仅在使用 TUN 时手动选择该模式。保存后会周期性读取节点状态，不修改客户端或系统代理配置。
-3. **先阅读验证指南，再决定是否安装。** 源码中见 docs/Verification.md，发行包中见 app/Verification.md，也可在「设置」打开。安装会在本机所有账户上添加持久联网限制，未验证前可能导致 Claude 及其辅助工具一直无法联网。仅关闭窗口、退出程序或停用服务均不会删除限制。请先在可还原的隔离环境中验证。
+v2rayN 使用 sing-box 的 `binConfigs\config.json`。Clash Verge Rev 使用实际生效的 Mihomo YAML，Rule 模式还需填写要跟随的策略组。请勿粘贴订阅地址或密码。
+
+默认要求系统代理开启并指向本机对应端口。仅在使用 TUN 时手动选择该模式。保存后会周期性读取节点状态，不修改客户端或系统代理配置。
+
+**安装服务前请阅读[验证指南](docs/Verification.md)。** 发行包里可打开 `app/Verification.md`，也可在「设置」中查看。安装会在本机所有账户上添加持久联网限制，未验证前可能导致 Claude 及其辅助工具一直无法联网。仅关闭窗口、退出程序或停用服务均不会删除限制。请先在可还原的隔离环境中验证。
+
+安装和卸载服务请使用同一账户，以管理员身份运行 64 位 Windows PowerShell 5.1。如需撤销限制，先退出 Claude 和托盘中的 CC-RouteProtect，再运行发行包内的 `Uninstall.ps1`。卸载后会保留本地偏好与事件记录。
+
+本项目独立开发，与 Anthropic 无隶属关系。工具旨在减少意外直连，不能保证账号状态。请遵守所在地区适用的规则和服务条款。
 
 ## 网络检测
 
