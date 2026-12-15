@@ -1,9 +1,7 @@
 <p align="center">
-  <a href="./README.md"><kbd>&nbsp;<strong>✓ 简体中文</strong>&nbsp;</kbd></a>
-  &nbsp;
-  <a href="./README.en.md"><kbd>&nbsp;English&nbsp;</kbd></a>
-  &nbsp;
-  <a href="./README.ru.md"><kbd>&nbsp;Русский&nbsp;</kbd></a>
+  <a href="./README.md"><img src="docs/readme/lang-zh-active.svg" alt="简体中文（当前语言）" width="96" height="36"></a>
+  <a href="./README.en.md"><img src="docs/readme/lang-en.svg" alt="English" width="88" height="36"></a>
+  <a href="./README.ru.md"><img src="docs/readme/lang-ru.svg" alt="Русский" width="92" height="36"></a>
 </p>
 
 <p align="center">
