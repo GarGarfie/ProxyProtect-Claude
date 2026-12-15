@@ -477,6 +477,34 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
         await polSession.Halt("test halt");
         Check(restoreCount == 2, "DesktopProxyPolicy not restored on Halt/Deny");
     }
+
+    // Periodic background Probe() tolerates 1 transient failure, resets on success, and fails closed on 2 consecutive failures
+    {
+        var probeGuard = new SimulatedGuard();
+        Queue<bool> probes = new([true, false, true, false, false]);
+        var probeEnv = new SimulatedEnvironment { NextProbe = () => probes.Dequeue() };
+        using var probeSession = new Session(probeGuard, probeEnv);
+        Check((await probeSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "probe retry startup");
+        Check((await probeSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected && probeGuard.Enabled,
+            "probe retry initial protected");
+        // Starts 1st periodic probe (returns false)
+        Check((await probeSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected,
+            "1st periodic probe launch");
+        // Consumes 1st failure (tolerated!) and launches recovery probe (returns true)
+        Check((await probeSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected && probeGuard.Enabled,
+            "single transient periodic probe failure must not tear down tunnel");
+        // Consumes recovery true (resets counter to 0) and launches next probe (returns false)
+        Check((await probeSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected && probeGuard.Enabled,
+            "periodic probe recovery failed");
+        // Consumes 1st failure after reset (tolerated!) and launches 2nd consecutive failure probe (returns false)
+        Check((await probeSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected && probeGuard.Enabled,
+            "failure counter did not reset after recovery");
+        // Consumes 2nd consecutive failure -> must fail closed to Blocked!
+        var failedProbe = await probeSession.Step(new(), false, true, true, _ => { }, default);
+        Check(failedProbe.State == GuardState.Blocked && !probeGuard.Enabled && probes.Count == 0 &&
+            failedProbe.Reason.Contains("连通性检测失败"),
+            "2 consecutive periodic probe failures must fail closed");
+    }
 }
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
@@ -645,6 +673,7 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public Func<string, ProxySnapshot>? SnapshotFactory;
     public IReadOnlyList<ClaudeCodeBinary> DiscoveredCode = [];
     public Func<(string Ip, string Country)>? NextLookup;
+    public Func<bool>? NextProbe;
     public int NextStatusCode = 200;
     public string NextMitmWarning = "";
     public SimulatedTunnel? Worker;
@@ -672,11 +701,11 @@ sealed class SimulatedEnvironment : SessionEnvironment
         LastPort = port;
         bool fail = FailStartOnce;
         FailStartOnce = false;
-        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning);
+        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning, NextProbe);
     }
 }
 sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string Ip, string Country)>? lookup = null,
-    int statusCode = 200, string mitmWarning = "") : ITunnel
+    int statusCode = 200, string mitmWarning = "", Func<bool>? probe = null) : ITunnel
 {
     public string Node => node;
     public int Pid => 123;
@@ -690,7 +719,7 @@ sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string I
         Healthy = true;
         return Task.CompletedTask;
     }
-    public Task<bool> Probe(CancellationToken token) { ProbeCalls++; return Task.FromResult(Healthy); }
+    public Task<bool> Probe(CancellationToken token) { ProbeCalls++; return Task.FromResult(Healthy && (probe is null || probe())); }
     public Task<(string Ip, string Country)> Lookup() =>
         Task.FromResult(lookup is not null ? lookup() : ("", ""));
     public void Dispose() => Healthy = false;

@@ -49,16 +49,20 @@ public sealed partial class DesktopController
                     store.Remember(stamp);
                 }
                 string incomingAlert = value.Alert;
-                value = exits.Observe(value, store.Append);
+                value = exits.Observe(value, (status, reason) =>
+                {
+                    store.Append(status, reason);
+                    InvalidateExitHistoryCache();
+                });
                 if (incomingAlert.Length > 0 && !value.Alert.Contains(incomingAlert, StringComparison.Ordinal))
                     value = value with { Alert = value.Alert.Length > 0 ? value.Alert + " " + incomingAlert : incomingAlert };
                 string ipStabilityAlert = "";
                 if (value.TunnelOk && value.Ip.Length > 0)
                 {
                     var (asn, org) = session.LastExitNetwork();
-                    var recent = store.RecentExitCountries(7);
+                    var (recentCountries, recentIps) = CachedExitHistory();
                     var verdict = ExitPolicy.Evaluate(value.Ip, value.Country, asn, org,
-                        Settings.AllowedCountries, Settings.LockedExitIp, recent);
+                        Settings.AllowedCountries, Settings.LockedExitIp, recentCountries);
                     string asnTier = verdict.AsnTier != ExitPolicy.TierUnknown ? verdict.AsnTier : value.AsnTier;
                     var alerts = new List<string>();
                     if (value.Alert.Length > 0) alerts.Add(value.Alert);
@@ -66,7 +70,7 @@ public sealed partial class DesktopController
                         alerts.Add(verdict.Reason);
                     if (verdict.GeoVelocityAlert.Length > 0 && !alerts.Contains(verdict.GeoVelocityAlert))
                         alerts.Add(verdict.GeoVelocityAlert);
-                    var stability = ExitPolicy.EvaluateIpStability(value.Ip, store.RecentExitIps(30));
+                    var stability = ExitPolicy.EvaluateIpStability(value.Ip, recentIps);
                     if (stability.Warning) ipStabilityAlert = stability.Summary;
                     value = value with { AsnTier = asnTier, Alert = string.Join(" ", alerts) };
                 }
@@ -76,13 +80,10 @@ public sealed partial class DesktopController
                 string hygieneAlert = (hygiene.AnyRunning && !hygiene.AllProtected) || hygiene.OrphanCount > 0
                     ? hygiene.Summary
                     : "";
-                string? desktopPath = null;
-                try { desktopPath = ClaudePackage.Current(); }
-                catch { }
                 IReadOnlyList<ClaudeCodeBinary> discovered = [];
                 try { discovered = CachedClaudeCode(Settings.ClaudeCodePaths); }
                 catch { }
-                var childAlerts = CachedChildAlerts(desktopPath, discovered.Select(b => b.Path));
+                var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));
                 var cowork = CachedCoworkVm(Settings.Tun);
                 var desktopPolicy = CachedDesktopPolicy();
                 return value with
@@ -106,6 +107,12 @@ public sealed partial class DesktopController
             store.Clear();
             prior = null;
             exits = new();
+        }
+        lock (auditCacheSync)
+        {
+            recentExitCountriesCache = [];
+            recentExitIpsCache = [];
+            exitHistoryExpires = 0;
         }
         lock (resultSync) { results.Clear(); generation++; }
     }

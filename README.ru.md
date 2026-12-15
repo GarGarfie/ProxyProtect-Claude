@@ -13,7 +13,7 @@
 <p align="center">Служба защиты поддерживает v2rayN, семейство Clash / Mihomo, универсальный sing-box, любой локальный прокси и виртуальные VPN-адаптеры, приостанавливая доступ Claude к сети при обрыве прокси, переходе в режим DIRECT или отключении VPN-интерфейса.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.0"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.1"></a>
 </p>
 
 <p align="center">
@@ -27,10 +27,10 @@
 <p align="center"><strong>v1.0.0 прошёл полную проверку перехватом пакетов уровня ядра <code>pktmon</code> на реальной системе Windows 11 x64 (см. <a href="docs/TestReport.md">отчёт о тестировании</a>). Без установки службы доступна только диагностика; после установки службы каждый компьютер по-прежнему локально подписывает <code>Verified</code> для SHA-256 собственного <code>Claude.exe</code> по <a href="docs/Verification.md">руководству по проверке</a>.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip"><img src="docs/readme/download-ru.svg" alt="Скачать для Windows x64"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip"><img src="docs/readme/download-ru.svg" alt="Скачать для Windows x64"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip.sha256">Контрольная сумма SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0">Описание выпуска</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip.sha256">Контрольная сумма SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1">Описание выпуска</a> ·
   <a href="docs/TestReport.md">Отчёт о тестировании (на китайском)</a>
 </p>
 
@@ -113,7 +113,7 @@ ProxyProtect-Claude обеспечивает полную защиту **Claude 
 
 ## Как работает защита
 
-Настольное приложение запускает выделенный процесс `sing-box`, ограниченный правилами WFP в соответствии с выбранным режимом: точные режимы (`v2rayN`, `Mihomo`, `sing-box`) разрешают только точный публичный IP и порт выбранного узла (TCP или UDP для Hysteria2/TUIC); `LocalProxy` разрешает только проверенный локальный порт `127.0.0.1:<порт>` с контролем PID; `VpnInterface` привязывает движок к `NET_LUID` VPN-адаптера (запрещая прямой выход через физические сетевые карты и обход UDP). Claude Desktop запускается с флагами `--proxy-server`, `--disable-quic`, `--dns-prefetch-disable`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, а опциональный переключатель в настройках синхронизирует официальный ключ политики `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl` (с защитой от конфликтов HKLM/PAC и автооткатом при отключении или выходе). События сети, Wi-Fi и выхода из сна (`wlanapi`, `NetworkChange`, `PowerModeChanged` и контроль скачков системных часов) немедленно запускают повторную проверку. Опциональная **политика выхода (ExitPolicy)** выполняет многоисточниковую проверку (`claude.ai/cdn-cgi/trace`, `api.country.is`, `1.1.1.1/cdn-cgi/trace`), проверку TLS MITM и HTTP `403`, контроль белого списка стран, фиксацию выходного IP/CIDR, мгновенное автоматическое отключение до выдачи разрешения WFP, автономную классификацию 81 ASN, анализ стабильности IP за 48ч/30д и оповещения Geo-Velocity за 7 дней. Доступны также очистка остаточных процессов (`--clean-orphans`) и безопасная очистка следов входа Desktop с предварительным аудитом (`--cleanup-inspect` / `--cleanup-apply`, с проверкой SHA-256 сохранённых файлов MCP и рабочих пространств). Контроллер опрашивается примерно каждые 500 мс, тайм-аут аренды службы для активных соединений — 2 секунды, поэтому мгновенный нулевой интервал не гарантируется.
+Настольное приложение запускает выделенный процесс `sing-box`, ограниченный правилами WFP в соответствии с выбранным режимом: точные режимы (`v2rayN`, `Mihomo`, `sing-box`) разрешают только точный публичный IP и порт выбранного узла (TCP или UDP для Hysteria2/TUIC); `LocalProxy` разрешает только проверенный локальный порт `127.0.0.1:<порт>` с контролем PID; `VpnInterface` привязывает движок к `NET_LUID` VPN-адаптера (запрещая прямой выход через физические сетевые карты и обход UDP). Claude Desktop запускается с флагами `--proxy-server`, `--disable-quic`, `--dns-prefetch-disable`, `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, а опциональный переключатель в настройках синхронизирует официальный ключ политики `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl` (с защитой от конфликтов HKLM/PAC и автооткатом при отключении или выходе). События сети, Wi-Fi и выхода из сна (`wlanapi`, `NetworkChange`, `PowerModeChanged` и контроль скачков системных часов) немедленно запускают повторную проверку. Опциональная **политика выхода (ExitPolicy)** выполняет многоисточниковую проверку (`claude.ai/cdn-cgi/trace`, `api.country.is`, `1.1.1.1/cdn-cgi/trace`), проверку TLS MITM и HTTP `403`, контроль белого списка стран, фиксацию выходного IP/CIDR, мгновенное автоматическое отключение до выдачи разрешения WFP, автономную классификацию 81 ASN, анализ стабильности IP за 48ч/30д и оповещения Geo-Velocity за 7 дней. Доступны также очистка остаточных процессов (`--clean-orphans`) и безопасная очистка следов входа Desktop с предварительным аудитом (`--cleanup-inspect` / `--cleanup-apply`, с проверкой SHA-256 сохранённых файлов MCP и рабочих пространств). Контроллер опрашивается примерно каждые 500 мс, тайм-аут аренды службы для активных соединений — 4 секунды, поэтому мгновенный нулевой интервал не гарантируется.
 
 ## Совместимость
 

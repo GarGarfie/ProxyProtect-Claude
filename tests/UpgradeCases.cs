@@ -27,6 +27,7 @@ public static class UpgradeCases
         TestDesktopProxyPolicy();
         TestDesktopCleanup();
         TestTunnelTraceParsing();
+        TestLocationFormatterAndSigCache();
     }
 
     private static void TestExitPolicy()
@@ -874,6 +875,55 @@ public static class UpgradeCases
         using var otherHeader403 = new HttpResponseMessage(HttpStatusCode.Forbidden);
         otherHeader403.Headers.Add("cf-mitigated", "other");
         Check(!Tunnel.IsCloudflareChallenge(otherHeader403), "unrelated cf-mitigated value must not be classified as challenge");
+    }
+
+    private static void TestLocationFormatterAndSigCache()
+    {
+        // 1. Public LocationFormatter.CountryName coverage & normalization
+        Check(LocationFormatter.CountryName("TR") == "土耳其", "TR -> 土耳其");
+        Check(LocationFormatter.CountryName("US") == "美国", "US -> 美国");
+        Check(LocationFormatter.CountryName("JP") == "日本", "JP -> 日本");
+        Check(LocationFormatter.CountryName("SG") == "新加坡", "SG -> 新加坡");
+        Check(LocationFormatter.CountryName("GB") == "英国" && LocationFormatter.CountryName("UK") == "英国", "GB/UK -> 英国");
+        Check(LocationFormatter.CountryName("TW") == "台湾", "TW -> 台湾");
+        Check(LocationFormatter.CountryName("HK") == "香港", "HK -> 香港");
+        Check(LocationFormatter.CountryName("MO") == "澳门", "MO -> 澳门");
+        Check(LocationFormatter.CountryName("BG") == "保加利亚", "BG -> 保加利亚");
+        Check(LocationFormatter.CountryName("KZ") == "哈萨克斯坦", "KZ -> 哈萨克斯坦");
+        Check(LocationFormatter.CountryName("  tr  ") == "土耳其", "lowercase/whitespace country code");
+        Check(LocationFormatter.CountryName(" us ") == "美国", "lowercase US");
+        Check(LocationFormatter.CountryName("ZZ") == "ZZ", "unknown 2-letter code fallback");
+        Check(LocationFormatter.CountryName("ZZ", "Turkey") == "土耳其", "countryName fallback");
+        Check(LocationFormatter.CountryName("", "CustomPlace") == "CustomPlace", "raw countryName fallback");
+        Check(LocationFormatter.CountryName("") == "" && LocationFormatter.CountryName(null) == "", "empty country code");
+
+        // 2. ClaudeCode.VerifyAnthropicSignature (Path, LastWriteTimeUtc.Ticks, Length) cache hit & invalidation
+        var temp = Directory.CreateTempSubdirectory("ppc-sigcache-");
+        try
+        {
+            string exe = Path.Combine(temp.FullName, "claude.exe");
+            File.WriteAllBytes(exe, [0x4D, 0x5A, 0x90, 0x00]);
+            ClaudeCode.ClearSignatureCache();
+
+            var r1 = ClaudeCode.VerifyAnthropicSignature(exe);
+            Check(!r1.Valid && ClaudeCode.SignatureCacheHits == 0, "first verify should miss cache");
+
+            var r2 = ClaudeCode.VerifyAnthropicSignature(exe);
+            Check(r2 == r1 && ClaudeCode.SignatureCacheHits == 1, "repeat verify on unchanged file must hit cache");
+
+            // Modify content + timestamp -> must invalidate cache entry
+            File.WriteAllBytes(exe, [0x4D, 0x5A, 0x90, 0x00, 0x01, 0x02]);
+            File.SetLastWriteTimeUtc(exe, DateTime.UtcNow.AddSeconds(5));
+            var r3 = ClaudeCode.VerifyAnthropicSignature(exe);
+            Check(!r3.Valid && ClaudeCode.SignatureCacheHits == 1, "modified file must invalidate signature cache");
+
+            var r4 = ClaudeCode.VerifyAnthropicSignature(exe);
+            Check(r4 == r3 && ClaudeCode.SignatureCacheHits == 2, "second verify after modification must hit updated cache");
+        }
+        finally
+        {
+            try { temp.Delete(recursive: true); } catch { }
+        }
     }
 
     private static byte[] BuildStunResponse(byte[] txId, ushort attrType, IPAddress ip, bool xor)

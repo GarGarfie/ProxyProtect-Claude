@@ -11,7 +11,7 @@
 
 ~~~powershell
 # 核对压缩包 SHA-256（将文件名替换为实际下载包）
-Get-FileHash -LiteralPath .\ProxyProtect-Claude-1.0.0-win-x64.zip -Algorithm SHA256
+Get-FileHash -LiteralPath .\ProxyProtect-Claude-1.0.1-win-x64.zip -Algorithm SHA256
 
 # 解压后进入发行目录：方式 A（解除脚本锁定）
 Unblock-File -LiteralPath .\Install.ps1, .\Set-Verification.ps1, .\Uninstall.ps1, .\ProxyProtect-Claude.Common.ps1

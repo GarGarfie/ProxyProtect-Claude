@@ -263,7 +263,7 @@ internal sealed class WindowsGuard : IGuardChannel
             if (pipe is null && q.Op is "Block" or "Release") Connect();
             if (pipe is null) throw new IOException();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(q.Op is "Block" or "Prepare" or "Release" ? 2500 : 750);
+            timeout.CancelAfter(q.Op is "Block" or "Prepare" or "Release" ? 2500 : 1500);
             await GuardProtocol.Write(pipe, q, timeout.Token);
             var result = await GuardProtocol.Read<Reply>(pipe, timeout.Token);
             if (!result.Ok) throw new IOException();

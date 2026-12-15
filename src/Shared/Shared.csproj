@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.16" />
+    <InternalsVisibleTo Include="RouteProtect.Tests" />
   </ItemGroup>
 </Project>

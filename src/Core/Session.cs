@@ -111,6 +111,7 @@ internal sealed class Session : IDisposable
     private long lastStepUnbiasedMs;
     private int desktopPolicyAttemptedPort;
     private bool desktopPolicyApplied, desktopPolicyActive;
+    private int consecutiveProbeFailures;
     private sealed class PolicyViolationError(string message) : Exception(message);
     internal ChannelView View() => enabled
         ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel,
@@ -220,6 +221,7 @@ internal sealed class Session : IDisposable
         workerLocalIps = [];
         location = null;
         probe = null;
+        consecutiveProbeFailures = 0;
         selection.Reset();
     }
 
@@ -600,6 +602,7 @@ internal sealed class Session : IDisposable
                 VerifyConnections(false, settings);
                 SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
                 enabled = true;
+                consecutiveProbeFailures = 0;
                 Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
                 if (!settings.AutoBlockUnsafeExit)
@@ -637,9 +640,21 @@ internal sealed class Session : IDisposable
                 {
                     if (probe?.IsCompleted == true)
                     {
-                        if (!await probe) throw new AdapterError("专用通道连通性检测失败。");
+                        bool probeOk = await probe;
                         probe = null;
-                        CheckExitPolicy(settings);
+                        if (probeOk)
+                        {
+                            consecutiveProbeFailures = 0;
+                            CheckExitPolicy(settings);
+                        }
+                        else if (++consecutiveProbeFailures >= 2)
+                        {
+                            throw new AdapterError("专用通道连通性检测失败。");
+                        }
+                        else
+                        {
+                            Volatile.Write(ref nextProbe, Environment.TickCount64 + 5000);
+                        }
                     }
                     if (probe is null && (selfTest || Environment.TickCount64 >= Volatile.Read(ref nextProbe)))
                     {

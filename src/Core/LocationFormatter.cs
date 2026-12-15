@@ -1,18 +1,37 @@
+using System.Globalization;
+
 namespace RouteProtect.Core;
 
-internal static class LocationFormatter
+public static class LocationFormatter
 {
     private static readonly Dictionary<string, string> Countries = new(StringComparer.OrdinalIgnoreCase)
     {
         ["TW"] = "台湾", ["HK"] = "香港", ["MO"] = "澳门", ["JP"] = "日本", ["US"] = "美国",
-        ["SG"] = "新加坡", ["KR"] = "韩国", ["GB"] = "英国", ["DE"] = "德国", ["FR"] = "法国",
+        ["SG"] = "新加坡", ["KR"] = "韩国", ["GB"] = "英国", ["UK"] = "英国", ["DE"] = "德国", ["FR"] = "法国",
         ["NL"] = "荷兰", ["CA"] = "加拿大", ["AU"] = "澳大利亚", ["NZ"] = "新西兰", ["CH"] = "瑞士",
         ["SE"] = "瑞典", ["NO"] = "挪威", ["FI"] = "芬兰", ["DK"] = "丹麦", ["IE"] = "爱尔兰",
         ["IT"] = "意大利", ["ES"] = "西班牙", ["PL"] = "波兰", ["AT"] = "奥地利", ["BE"] = "比利时",
         ["CZ"] = "捷克", ["PT"] = "葡萄牙", ["RO"] = "罗马尼亚", ["TR"] = "土耳其", ["IL"] = "以色列",
         ["AE"] = "阿联酋", ["IN"] = "印度", ["TH"] = "泰国", ["MY"] = "马来西亚", ["VN"] = "越南",
         ["PH"] = "菲律宾", ["ID"] = "印度尼西亚", ["BR"] = "巴西", ["MX"] = "墨西哥", ["AR"] = "阿根廷",
-        ["CL"] = "智利", ["ZA"] = "南非", ["RU"] = "俄罗斯", ["UA"] = "乌克兰", ["CN"] = "中国"
+        ["CL"] = "智利", ["ZA"] = "南非", ["RU"] = "俄罗斯", ["UA"] = "乌克兰", ["CN"] = "中国",
+        ["BG"] = "保加利亚", ["GR"] = "希腊", ["HU"] = "匈牙利", ["SK"] = "斯洛伐克", ["SI"] = "斯洛文尼亚",
+        ["HR"] = "克罗地亚", ["RS"] = "塞尔维亚", ["EE"] = "爱沙尼亚", ["LV"] = "拉脱维亚", ["LT"] = "立陶宛",
+        ["IS"] = "冰岛", ["LU"] = "卢森堡", ["CY"] = "塞浦路斯", ["MT"] = "马耳他", ["MD"] = "摩尔多瓦",
+        ["AL"] = "阿尔巴尼亚", ["BA"] = "波黑", ["MK"] = "北马其顿", ["ME"] = "黑山", ["BY"] = "白俄罗斯",
+        ["GE"] = "格鲁吉亚", ["AM"] = "亚美尼亚", ["AZ"] = "阿塞拜疆", ["KZ"] = "哈萨克斯坦", ["UZ"] = "乌兹别克斯坦",
+        ["KG"] = "吉尔吉斯斯坦", ["MN"] = "蒙古", ["SA"] = "沙特阿拉伯", ["QA"] = "卡塔尔", ["KW"] = "科威特",
+        ["BH"] = "巴林", ["OM"] = "阿曼", ["JO"] = "约旦", ["LB"] = "黎巴嫩", ["IQ"] = "伊拉克",
+        ["IR"] = "伊朗", ["SY"] = "叙利亚", ["EG"] = "埃及", ["MA"] = "摩洛哥", ["TN"] = "突尼斯",
+        ["DZ"] = "阿尔及利亚", ["NG"] = "尼日利亚", ["KE"] = "肯尼亚", ["GH"] = "加纳", ["ET"] = "埃塞俄比亚",
+        ["CO"] = "哥伦比亚", ["PE"] = "秘鲁", ["UY"] = "乌拉圭", ["EC"] = "厄瓜多尔", ["VE"] = "委内瑞拉",
+        ["PA"] = "巴拿马", ["CR"] = "哥斯达黎加", ["DO"] = "多米尼加", ["PR"] = "波多黎各", ["CU"] = "古巴",
+        ["PK"] = "巴基斯坦", ["BD"] = "孟加拉国", ["LK"] = "斯里兰卡", ["NP"] = "尼泊尔", ["KH"] = "柬埔寨",
+        ["LA"] = "老挝", ["MM"] = "缅甸", ["BN"] = "文莱", ["KP"] = "朝鲜", ["AD"] = "安道尔",
+        ["LI"] = "列支敦士登", ["MC"] = "摩纳哥", ["SM"] = "圣马力诺", ["GI"] = "直布罗陀", ["IM"] = "马恩岛",
+        ["JE"] = "泽西岛", ["GG"] = "根西岛", ["FO"] = "法罗群岛", ["GL"] = "格陵兰", ["BO"] = "玻利维亚",
+        ["PY"] = "巴拉圭", ["GT"] = "危地马拉", ["SV"] = "萨尔瓦多", ["HN"] = "洪都拉斯", ["NI"] = "尼加拉瓜",
+        ["JM"] = "牙买加", ["TT"] = "特立尼达和多巴哥", ["BS"] = "巴哈马", ["BM"] = "百慕大", ["KY"] = "开曼群岛"
     };
 
     private static readonly Dictionary<string, string> CountryNames = new(StringComparer.OrdinalIgnoreCase)
@@ -71,7 +90,7 @@ internal static class LocationFormatter
         ["Sao Paulo"] = "圣保罗", ["São Paulo"] = "圣保罗"
     };
 
-    internal static string CountryName(string? countryCode, string? countryName = null)
+    public static string CountryName(string? countryCode, string? countryName = null)
     {
         var code = countryCode?.Trim();
         if (!string.IsNullOrEmpty(code) && Countries.TryGetValue(code, out var zh))
@@ -79,7 +98,22 @@ internal static class LocationFormatter
         var name = countryName?.Trim();
         if (!string.IsNullOrEmpty(name))
             return CountryNames.TryGetValue(name, out var zhName) ? zhName : name;
-        return !string.IsNullOrEmpty(code) ? code.ToUpperInvariant() : "";
+        if (!string.IsNullOrEmpty(code))
+        {
+            string upper = code.ToUpperInvariant();
+            if (upper.Length == 2 && char.IsAsciiLetterUpper(upper[0]) && char.IsAsciiLetterUpper(upper[1]))
+            {
+                try
+                {
+                    var region = new RegionInfo(upper);
+                    if (!string.IsNullOrWhiteSpace(region.DisplayName))
+                        return region.DisplayName;
+                }
+                catch { }
+            }
+            return upper;
+        }
+        return "";
     }
 
     internal static string CityName(string? cityName)

@@ -15,7 +15,8 @@ public sealed partial class DesktopController : IDisposable
     private readonly object auditCacheSync = new();
     private string? liveCodeKey;
     private long liveCodeExpires, hygieneExpires, nextEventsFetch;
-    private long childAlertsExpires, coworkExpires, envPollutionExpires, desktopPolicyExpires;
+    private long childAlertsExpires, coworkExpires, envPollutionExpires, desktopPolicyExpires, exitHistoryExpires;
+    private int liveCodeRefreshing, hygieneRefreshing, childAlertsRefreshing, coworkRefreshing, envPollutionRefreshing, desktopPolicyRefreshing, exitHistoryRefreshing;
     private bool coworkCachedTun;
     private int hygienePort = -1;
     private HygieneReport hygieneCache = new(false, true, 0, 0, "未检测到运行中的 Claude Desktop 进程。");
@@ -24,6 +25,9 @@ public sealed partial class DesktopController : IDisposable
     private EnvPollutionReport envPollutionCache = new(false, [], "未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。");
     private DesktopPolicyStatus desktopPolicyCache = new(false, "", false, false, "未启用 Claude Desktop 注册表出口策略。");
     private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
+    private IReadOnlyList<(DateTime Time, string Country)> recentExitCountriesCache = [];
+    private IReadOnlyList<(DateTime Time, string Ip)> recentExitIpsCache = [];
+    private Task? exitHistoryTask;
     private NetworkEvents? networkEvents;
     private CancellationTokenSource? checking;
     private Task? loop;
@@ -235,6 +239,7 @@ public sealed partial class DesktopController : IDisposable
                 Publish(await session.Halt("正在应用设置。", manual));
             }
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
+            if (options.RetentionDays != Settings.RetentionDays) InvalidateExitHistoryCache();
             store.Save(options, manual);
             Settings = options;
             if (proxyChanged || (!configured && !prefChanged))
@@ -275,17 +280,34 @@ public sealed partial class DesktopController : IDisposable
 
     private IReadOnlyList<ClaudeCodeBinary> CachedClaudeCode(string extraPaths)
     {
-        lock (liveCodeSync)
-            if (liveCodeKey == extraPaths && Environment.TickCount64 < liveCodeExpires)
-                return liveCodeCache;
-        var fresh = ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(extraPaths));
+        IReadOnlyList<ClaudeCodeBinary> snapshot;
+        bool stale;
         lock (liveCodeSync)
         {
-            liveCodeCache = fresh;
-            liveCodeKey = extraPaths;
-            liveCodeExpires = Environment.TickCount64 + 15000;
+            snapshot = liveCodeCache;
+            stale = liveCodeKey != extraPaths || Environment.TickCount64 >= liveCodeExpires;
         }
-        return fresh;
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref liveCodeRefreshing, 1, 0) == 0)
+        {
+            string captured = extraPaths;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var fresh = ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(captured));
+                    lock (liveCodeSync)
+                    {
+                        liveCodeCache = fresh;
+                        liveCodeKey = captured;
+                        liveCodeExpires = Environment.TickCount64 + 15000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref liveCodeRefreshing, 0); }
+            });
+        }
+        return snapshot;
     }
 
     public LiveStatusSnapshot LiveStatus()
@@ -310,12 +332,16 @@ public sealed partial class DesktopController : IDisposable
             view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
         var ev = session.EventsSnapshot();
         var hygiene = CachedHygiene(view.Port);
-        var childAlerts = CachedChildAlerts(path, discovered.Select(b => b.Path));
+        var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));
         var cowork = CachedCoworkVm(options.Tun);
         var envPollution = CachedEnvPollution();
         var desktopPolicy = CachedDesktopPolicy();
         string ipStabilitySummary = "";
-        try { ipStabilitySummary = ExitPolicy.EvaluateIpStability(Current.Ip, store.RecentExitIps(30)).Summary; }
+        try
+        {
+            var (_, recentIps) = CachedExitHistory();
+            ipStabilitySummary = ExitPolicy.EvaluateIpStability(Current.Ip, recentIps).Summary;
+        }
         catch { }
         return baseSnap with
         {
@@ -335,91 +361,199 @@ public sealed partial class DesktopController : IDisposable
         };
     }
 
-    private ChildConnectionAlert[] CachedChildAlerts(string? desktopPath, IEnumerable<string>? codePaths)
+    private void InvalidateExitHistoryCache()
     {
-        long now = Environment.TickCount64;
-        lock (auditCacheSync)
-            if (now < childAlertsExpires)
-                return childAlertsCache;
-        ChildConnectionAlert[] fresh;
-        try { fresh = ProcessHygiene.AuditChildNetwork(desktopPath, codePaths); }
-        catch { fresh = []; }
+        lock (auditCacheSync) exitHistoryExpires = 0;
+    }
+
+    private (IReadOnlyList<(DateTime Time, string Country)> Countries, IReadOnlyList<(DateTime Time, string Ip)> Ips) CachedExitHistory()
+    {
+        IReadOnlyList<(DateTime Time, string Country)> countries;
+        IReadOnlyList<(DateTime Time, string Ip)> ips;
+        bool stale;
         lock (auditCacheSync)
         {
-            childAlertsCache = fresh;
-            childAlertsExpires = Environment.TickCount64 + 5000;
+            countries = recentExitCountriesCache;
+            ips = recentExitIpsCache;
+            stale = Environment.TickCount64 >= exitHistoryExpires;
         }
-        return fresh;
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref exitHistoryRefreshing, 1, 0) == 0)
+        {
+            var task = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var freshCountries = store.RecentExitCountries(7);
+                    var freshIps = store.RecentExitIps(30);
+                    lock (auditCacheSync)
+                    {
+                        recentExitCountriesCache = freshCountries;
+                        recentExitIpsCache = freshIps;
+                        exitHistoryExpires = Environment.TickCount64 + 30000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref exitHistoryRefreshing, 0); }
+            });
+            Volatile.Write(ref exitHistoryTask, task);
+        }
+        return (countries, ips);
+    }
+
+    private ChildConnectionAlert[] CachedChildAlerts(IEnumerable<string>? codePaths)
+    {
+        ChildConnectionAlert[] snapshot;
+        bool stale;
+        lock (auditCacheSync)
+        {
+            snapshot = childAlertsCache;
+            stale = Environment.TickCount64 >= childAlertsExpires;
+        }
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref childAlertsRefreshing, 1, 0) == 0)
+        {
+            string[] capturedCode = codePaths?.ToArray() ?? [];
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var fresh = ProcessHygiene.AuditChildNetwork(ClaudePackage.Current(), capturedCode);
+                    lock (auditCacheSync)
+                    {
+                        childAlertsCache = fresh;
+                        childAlertsExpires = Environment.TickCount64 + 5000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref childAlertsRefreshing, 0); }
+            });
+        }
+        return snapshot;
     }
 
     private CoworkVmStatus CachedCoworkVm(bool hostUsesTun)
     {
-        long now = Environment.TickCount64;
-        lock (auditCacheSync)
-            if (coworkCachedTun == hostUsesTun && now < coworkExpires)
-                return coworkCache;
-        CoworkVmStatus fresh;
-        try { fresh = ProcessHygiene.InspectCoworkVm(hostUsesTun); }
-        catch { fresh = new(false, false, false, false, "无法检测 Cowork 虚拟机状态。"); }
+        CoworkVmStatus snapshot;
+        bool stale;
         lock (auditCacheSync)
         {
-            coworkCache = fresh;
-            coworkCachedTun = hostUsesTun;
-            coworkExpires = Environment.TickCount64 + 15000;
+            snapshot = coworkCache;
+            stale = coworkCachedTun != hostUsesTun || Environment.TickCount64 >= coworkExpires;
         }
-        return fresh;
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref coworkRefreshing, 1, 0) == 0)
+        {
+            bool capturedTun = hostUsesTun;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var fresh = ProcessHygiene.InspectCoworkVm(capturedTun);
+                    lock (auditCacheSync)
+                    {
+                        coworkCache = fresh;
+                        coworkCachedTun = capturedTun;
+                        coworkExpires = Environment.TickCount64 + 15000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref coworkRefreshing, 0); }
+            });
+        }
+        return snapshot;
     }
 
     private EnvPollutionReport CachedEnvPollution()
     {
-        long now = Environment.TickCount64;
-        lock (auditCacheSync)
-            if (now < envPollutionExpires)
-                return envPollutionCache;
-        EnvPollutionReport fresh;
-        try { fresh = CliIntegration.AuditClaudeEnvPollution(); }
-        catch { fresh = new(false, [], "无法检测 Claude Code 环境变量污染状态。"); }
+        EnvPollutionReport snapshot;
+        bool stale;
         lock (auditCacheSync)
         {
-            envPollutionCache = fresh;
-            envPollutionExpires = Environment.TickCount64 + 15000;
+            snapshot = envPollutionCache;
+            stale = Environment.TickCount64 >= envPollutionExpires;
         }
-        return fresh;
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref envPollutionRefreshing, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var fresh = CliIntegration.AuditClaudeEnvPollution();
+                    lock (auditCacheSync)
+                    {
+                        envPollutionCache = fresh;
+                        envPollutionExpires = Environment.TickCount64 + 15000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref envPollutionRefreshing, 0); }
+            });
+        }
+        return snapshot;
     }
 
     private DesktopPolicyStatus CachedDesktopPolicy()
     {
-        long now = Environment.TickCount64;
-        lock (auditCacheSync)
-            if (now < desktopPolicyExpires)
-                return desktopPolicyCache;
-        DesktopPolicyStatus fresh;
-        try { fresh = DesktopProxyPolicy.Inspect(); }
-        catch { fresh = new(false, "", false, false, "无法读取 Claude Desktop 注册表策略状态。"); }
+        DesktopPolicyStatus snapshot;
+        bool stale;
         lock (auditCacheSync)
         {
-            desktopPolicyCache = fresh;
-            desktopPolicyExpires = Environment.TickCount64 + 15000;
+            snapshot = desktopPolicyCache;
+            stale = Environment.TickCount64 >= desktopPolicyExpires;
         }
-        return fresh;
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref desktopPolicyRefreshing, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var fresh = DesktopProxyPolicy.Inspect();
+                    lock (auditCacheSync)
+                    {
+                        desktopPolicyCache = fresh;
+                        desktopPolicyExpires = Environment.TickCount64 + 15000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref desktopPolicyRefreshing, 0); }
+            });
+        }
+        return snapshot;
     }
 
     private HygieneReport CachedHygiene(int expectedPort)
     {
-        long now = Environment.TickCount64;
-        lock (hygieneSync)
-            if (hygienePort == expectedPort && now < hygieneExpires)
-                return hygieneCache;
-        HygieneReport fresh;
-        try { fresh = ProcessHygiene.AuditDesktop(ClaudePackage.Current(), expectedPort); }
-        catch { fresh = new(false, true, 0, 0, "未检测到运行中的 Claude Desktop 进程。"); }
+        HygieneReport snapshot;
+        bool stale;
         lock (hygieneSync)
         {
-            hygieneCache = fresh;
-            hygienePort = expectedPort;
-            hygieneExpires = Environment.TickCount64 + 5000;
+            snapshot = hygieneCache;
+            stale = hygienePort != expectedPort || Environment.TickCount64 >= hygieneExpires;
         }
-        return fresh;
+        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref hygieneRefreshing, 1, 0) == 0)
+        {
+            int capturedPort = expectedPort;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (stop.IsCancellationRequested) return;
+                    var fresh = ProcessHygiene.AuditDesktop(ClaudePackage.Current(), capturedPort);
+                    lock (hygieneSync)
+                    {
+                        hygieneCache = fresh;
+                        hygienePort = capturedPort;
+                        hygieneExpires = Environment.TickCount64 + 5000;
+                    }
+                }
+                catch { }
+                finally { Volatile.Write(ref hygieneRefreshing, 0); }
+            });
+        }
+        return snapshot;
     }
 
     public HygieneReport AuditDesktopHygiene()
@@ -703,5 +837,6 @@ public sealed partial class DesktopController : IDisposable
             finally { gate.Release(); }
         }
         else session.Dispose();
+        try { Volatile.Read(ref exitHistoryTask)?.Wait(500); } catch { }
     }
 }

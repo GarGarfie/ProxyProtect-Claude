@@ -462,7 +462,7 @@ internal sealed class GuardService : ServiceBase
         while (!stop.IsCancellationRequested)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            deadline.CancelAfter(worker == 0 ? 10000 : 2000);
+            deadline.CancelAfter(worker == 0 ? 10000 : 4000);
             var q = await GuardProtocol.Read<Request>(pipe, deadline.Token);
             (List<string> Deny, List<string> Allow)? refreshedCode = null;
             if (q.Op == "Block")

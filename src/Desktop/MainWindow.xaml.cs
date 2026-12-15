@@ -656,7 +656,7 @@ public partial class MainWindow : Window
     private void RenderIp()
     {
         bool live = Verified(_state) is GuardState.Protected or GuardState.Audit;
-        Country.Text = !live ? "未连接" : Display(_state.Country, "查询中…");
+        Country.Text = !live ? "未连接" : Display(LocationFormatter.CountryName(_state.Country), "查询中…");
         Ip.Text = !live ? "—" :
             IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : "查询中…";
         if (live && !string.IsNullOrWhiteSpace(_state.AsnTier))
@@ -2017,9 +2017,10 @@ public partial class MainWindow : Window
         }
 
         string ipText = live && IPAddress.TryParse(next.Ip, out var ip) ? ip.ToString() : "";
+        string countryName = LocationFormatter.CountryName(next.Country);
         ConnExitText.Text = !live ? "未连接"
-            : ipText.Length > 0 ? $"{Display(next.Country, "未知")} · {ipText}"
-            : Display(next.Country, "查询中…");
+            : ipText.Length > 0 ? $"{Display(countryName, "未知")} · {ipText}"
+            : Display(countryName, "查询中…");
         ConnCheckedText.Text = next.CheckedAt is DateTime t ? $"最近检测 {t.ToLocalTime():MM-dd HH:mm:ss}" : "尚未检测";
 
         if (next.ClaudeRunning)

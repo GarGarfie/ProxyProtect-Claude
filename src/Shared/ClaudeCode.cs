@@ -25,6 +25,17 @@ public static class ClaudeCode
     private static readonly string[] EnvRootKeys =
         ["NPM_CONFIG_PREFIX", "NVM_SYMLINK", "NVM_HOME", "FNM_DIR", "PNPM_HOME", "VOLTA_HOME", "BUN_INSTALL"];
     private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
+    private const int MaxSignatureCacheEntries = 256;
+    private readonly record struct SignatureCacheEntry(long Ticks, long Length, bool Valid, string Version, string Detail);
+    private static readonly object SignatureCacheSync = new();
+    private static readonly Dictionary<string, SignatureCacheEntry> SignatureCache = new(StringComparer.OrdinalIgnoreCase);
+    private static long signatureCacheHits;
+    internal static long SignatureCacheHits => Volatile.Read(ref signatureCacheHits);
+    internal static void ClearSignatureCache()
+    {
+        lock (SignatureCacheSync) SignatureCache.Clear();
+        Interlocked.Exchange(ref signatureCacheHits, 0);
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct WinTrustFileInfo
@@ -145,6 +156,26 @@ public static class ClaudeCode
             if (!TryNormalizeLocalPath(exePath, out var full) || !File.Exists(full) || !NoReparsePointsInChain(full))
                 return (false, "", "文件不存在或路径不受信任");
 
+            long ticksBefore, lengthBefore;
+            try
+            {
+                var before = new FileInfo(full);
+                if (!before.Exists) return (false, "", "文件不存在或路径不受信任");
+                ticksBefore = before.LastWriteTimeUtc.Ticks;
+                lengthBefore = before.Length;
+            }
+            catch { return (false, "", "文件不存在或路径不受信任"); }
+
+            lock (SignatureCacheSync)
+            {
+                if (SignatureCache.TryGetValue(full, out var hit) &&
+                    hit.Ticks == ticksBefore && hit.Length == lengthBefore)
+                {
+                    Interlocked.Increment(ref signatureCacheHits);
+                    return (hit.Valid, hit.Version, hit.Detail);
+                }
+            }
+
             string productName = "";
             try
             {
@@ -168,6 +199,7 @@ public static class ClaudeCode
                 ProvFlags = WtdRevocationCheckNone | WtdCacheOnlyUrlRetrieval
             };
 
+            (bool Valid, string Version, string Detail) result;
             try
             {
                 pPath = Marshal.StringToHGlobalUni(full);
@@ -182,16 +214,19 @@ public static class ClaudeCode
 
                 int status = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
                 if (status != 0)
-                    return (false, version, "签名无效或文件已损坏");
-
-                string signer = ReadSignerSimpleName(data.StateData);
-                if (!signer.Equals(AnthropicSigner, StringComparison.OrdinalIgnoreCase))
-                    return (false, version, "非 Anthropic 官方签名");
-
-                if (productName.Length > 0 && !productName.Contains("Claude", StringComparison.OrdinalIgnoreCase))
-                    return (false, version, "非 Claude 官方程序");
-
-                return (true, version, "Anthropic, PBC 官方签名有效");
+                {
+                    result = (false, version, "签名无效或文件已损坏");
+                }
+                else
+                {
+                    string signer = ReadSignerSimpleName(data.StateData);
+                    if (!signer.Equals(AnthropicSigner, StringComparison.OrdinalIgnoreCase))
+                        result = (false, version, "非 Anthropic 官方签名");
+                    else if (productName.Length > 0 && !productName.Contains("Claude", StringComparison.OrdinalIgnoreCase))
+                        result = (false, version, "非 Claude 官方程序");
+                    else
+                        result = (true, version, "Anthropic, PBC 官方签名有效");
+                }
             }
             finally
             {
@@ -203,6 +238,25 @@ public static class ClaudeCode
                 if (pFile != IntPtr.Zero) Marshal.FreeHGlobal(pFile);
                 if (pPath != IntPtr.Zero) Marshal.FreeHGlobal(pPath);
             }
+
+            try
+            {
+                var after = new FileInfo(full);
+                if (!after.Exists || !NoReparsePointsInChain(full) ||
+                    after.LastWriteTimeUtc.Ticks != ticksBefore || after.Length != lengthBefore)
+                    return (false, version, "文件在签名校验期间发生变化");
+                lock (SignatureCacheSync)
+                {
+                    if (SignatureCache.Count >= MaxSignatureCacheEntries && !SignatureCache.ContainsKey(full))
+                        SignatureCache.Clear();
+                    SignatureCache[full] = new SignatureCacheEntry(ticksBefore, lengthBefore, result.Valid, result.Version, result.Detail);
+                }
+            }
+            catch
+            {
+                return (false, version, "签名校验失败");
+            }
+            return result;
         }
         catch
         {

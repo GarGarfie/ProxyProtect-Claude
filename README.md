@@ -13,7 +13,7 @@
 <p align="center">保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡，检测到代理中断、切为直连或网卡断开时暂停 Claude 联网。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.0"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.1"></a>
 </p>
 
 <p align="center">
@@ -27,10 +27,10 @@
 <p align="center"><strong>v1.0.0 已完成 Windows 11 x64 真机 <code>pktmon</code> 内核抓包防漏验收（详见 <a href="docs/TestReport.md">测试报告</a>）。未安装保护服务时仅提供诊断；每台主机安装后仍需按 <a href="docs/Verification.md">验证指南</a> 针对本机 <code>Claude.exe</code> SHA-256 本地签署 <code>Verified</code>。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 正式版"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 正式版"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.0/ProxyProtect-Claude-1.0.0-win-x64.zip.sha256">SHA-256 校验文件</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.0">发行说明</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip.sha256">SHA-256 校验文件</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1">发行说明</a> ·
   <a href="docs/TestReport.md">测试报告</a>
 </p>
 
@@ -118,7 +118,7 @@ ProxyProtect-Claude 支持对 **Claude Code / CLI（`claude.exe`）** 进行全�
 - 服务将 Claude Desktop 主程序与包/安装目录内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe`、`github-mcp-server.exe` 或独立版 `Update.exe`）、包 SID（MSIX）、全渠道已发现的 Claude Code（`claude.exe`）与专用引擎纳入 WFP 规则；可选开启**开机早期防漏（WFP Boot-Time）**在系统 BFE 启动阶段即施加阻断，同时订阅 `FwpmNetEventSubscribe4` 内核实时丢包流以便即时观测违规直连。另可在「设置 → 后台保护服务」按需开启**「同步官方 Claude Desktop 代理策略」**（写入 `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl`，支持直接从开始菜单/任务栏安全启动 Claude Desktop；检测管理员 HKLM/PAC 或外部修改冲突时自动避让不覆盖，并在退出或关闭时自动还原）。日常代理客户端继续独立运行。
 - 通过检测后，Claude 主程序（启动时附带 `--proxy-server`、`--disable-quic`、`--dns-prefetch-disable`、`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`）及通过离线 `Anthropic, PBC` 签名校验的 `claude.exe` 只能访问受限的专用回环端口（未签名或损坏的 `claude.exe` 始终保持阻断）。独立 `sing-box` 的外联权限按接入模式严格收敛：精细协议模式仅放行单个选定节点的精确远端公网 IP 与端口（TCP，或 Hysteria2 / TUIC 的 UDP）；通用本地代理模式仅放行目标本地代理回环端口（`127.0.0.1:<端口>`）并持续核验监听 PID，无外网直连权限；通用 VPN 虚拟网卡模式通过 WFP `NET_LUID` 将引擎锁定在指定 VPN 虚拟网卡，物理网卡直连与 UDP 绕行全部禁止。
 - 支持**出口风控、多源核验与自动熔断（ExitPolicy）**：通过 `claude.ai/cdn-cgi/trace`、`api.country.is`、`1.1.1.1/cdn-cgi/trace` 多源交叉核验出口 IP 与国家，并检测 HTTPS 证书签发者是否存在 TLS MITM 劫持及 `claude.ai` 是否返回 HTTP `403`。可在「设置」配置允许出口国家/地区白名单（ISO 代码）、锁定出口 IP 或 CIDR 及「出口进入禁区或偏离策略时自动熔断阻断」（开启时在 WFP 放行前先完成出口核验，命中不支持地区、白名单外国家、锁定 IP 变更或 HTTP `403` 时零放行直接熔断并锁定提示）；结合离线 81 项机房/云 ASN 分层、**48 小时/30 天出口 IP 稳定度分层**（48h 变动 `>= 3` 次预警，30d 分为稳定/注意/警告/严重）与 7 天跨区高频变动提醒（Geo-Velocity），在仪表盘与连接状态页提示风险。
-- 监听 Windows 网络地址/可用性变更、`wlanapi` Wi-Fi 漫游/重连与系统休眠唤醒（含时钟跳变检测），网络或睡眠唤醒后立即触发复检（启用自动熔断、本地代理或 VPN 网卡模式时先即时暂停放行再重新核验，消除切换盲区）。原节点、模式、上级代理或虚拟网卡状态改变时先撤销放行并关闭专用进程。两次一致的状态读取、专用 HTTPS 探测和最终复检成功后才放行。外部控制状态约每 500 毫秒读取一次，活动连接的服务租约读超时为 2 秒。实际断流时间有调度与网络延迟，不保证零间隔。
+- 监听 Windows 网络地址/可用性变更、`wlanapi` Wi-Fi 漫游/重连与系统休眠唤醒（含时钟跳变检测），网络或睡眠唤醒后立即触发复检（启用自动熔断、本地代理或 VPN 网卡模式时先即时暂停放行再重新核验，消除切换盲区）。原节点、模式、上级代理或虚拟网卡状态改变时先撤销放行并关闭专用进程。两次一致的状态读取、专用 HTTPS 探测和最终复检成功后才放行。外部控制状态约每 500 毫秒读取一次，活动连接的服务租约读超时为 4 秒。实际断流时间有调度与网络延迟，不保证零间隔。
 - 代理故障恢复后会自动重试。点击「阻断 Claude 联网」会保存手动状态，必须点击「恢复联网」并通过检查才能继续。不会自动重发消息。关闭窗口仅隐藏到托盘，完全退出会中止专用通道；「退出后保持持久阻断规则」默认开启，若在「设置」中关闭该项，从托盘退出程序时将自动解除本机持久 WFP 阻断并在下次启动程序时自动恢复。
 - 放行前检查旧 TCP 连接，运行中核对受保护进程的双栈连接、启动参数审计、派生子进程外网连接与孤儿残留进程（可一键「清理残留进程」或运行 `--clean-orphans`，自动排除 `cowork-svc.exe`、CLI 与交互式 Shell）。设置页与 CLI（`--cleanup-inspect` / `--cleanup-apply`）还提供**先盘点后确认的本地登录痕迹安全清理**，仅清理目标认证缓存与 `config.json` 内 5 项登录键，退出检查与重解析点校验通过后执行，并对 `claude_desktop_config.json`（MCP）、`git-worktrees.json`、`Local State`、`Preferences` 等保留文件做前后 SHA-256 校验。
 - Claude 版本更新时撤销已有放行并尝试追加新路径限制。Windows 全信任应用的包 SID 匹配和路径变更存在覆盖风险。请勿在更新期间使用 Claude，升级后必须重新检查安装及抓包结果。WFP 规则涵盖包/安装目录内全部 `.exe`（含宿主机 `cowork-svc.exe`）与 `claude.exe` 自身；由 Claude Code 派生的子开发工具（`git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器、系统代发的 DNS 以及 Cowork Linux 虚拟机内部流量不在单进程 WFP 范围内。
