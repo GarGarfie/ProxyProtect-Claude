@@ -19,7 +19,7 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
-  <a href="#supported-scope-and-boundaries">Supported scope</a> ·
+  <a href="#supported-scope-and-proxy-modes">Supported scope</a> ·
   <a href="#command-line">Command line</a> ·
   <a href="#usage-notes-and-disclaimer">Usage notes</a> ·
   <a href="#star-history">Star history</a>
@@ -52,7 +52,7 @@ Without the service installed, the app runs in diagnostics-only mode and does no
 - **Live status and 21 network checks:** View exit region, IP/ISP, protected components, active connections, real-time block logs, and outbound risks on the **Dashboard**. **Diagnostics** includes local checks, tunnel checks (STUN/WebRTC and public IPv6), and deep checks (multi-source exit verification, certificate check, and automatic cut-off on policy mismatch).
 - **Helper tools:** Built-in isolated **Safe Browser** (disables QUIC, non-proxied WebRTC, and extensions), one-click orphan process cleanup, preview-before-confirm Desktop login-residue cleanup, and automatic update checks.
 
-## Supported scope and boundaries
+## Supported scope and proxy modes
 
 | Mode | Supported Clients | How Traffic Is Isolated |
 | --- | --- | --- |
