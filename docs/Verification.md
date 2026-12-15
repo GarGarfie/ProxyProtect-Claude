@@ -1,6 +1,6 @@
 # ProxyProtect-Claude 完整实机抓包与防漏验收指南
 
-仅供 Windows 11 x64 隔离环境或受控主机实测验收。**v1.0.0 已在 Windows 11 x64 真机上对 `Claude_19.9903.1.0_x64__pzs8sxrjxfjjc` 与 `Claude Code 2.1.159` 完成完整 `pktmon` 内核级抓包防漏验收（详见[测试报告](TestReport.md)）；出于安全边界原则，每台主机新安装后默认仍处于 `Pending`（待确认）阻断态，需由本机管理员结合自身网络环境复核并针对本机 `Claude.exe` SHA-256 本地签署 `Verified`。** 管理员安装会对这台机器上所有账户的 Claude Desktop（MSIX 整个包内全部 `.exe`，含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`，或经 `Anthropic, PBC` 签名的官方独立/Squirrel 安装含 `Update.exe`）以及全渠道已发现的 Claude Code（`claude.exe`，含 `Claude-Data` 内置副本）施加持久网络限制。安装前建议先建立系统还原点或虚拟机快照，请勿使用重要私人会话进行首次测试。
+适用于 Windows 10（1903+）与 Windows 11 x64 隔离环境或受控主机实测验收。**出于安全边界原则，每台主机新安装后默认处于 `Pending`（待确认）阻断态，需由本机管理员结合自身网络环境复核并针对本机 `Claude.exe` SHA-256 本地签署 `Verified`。** 管理员安装会对这台机器上所有账户的 Claude Desktop（MSIX 整个包内全部 `.exe`，含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`，或经 `Anthropic, PBC` 签名的官方独立/Squirrel 安装含 `Update.exe`）以及全渠道已发现的 Claude Code（`claude.exe`，含 `Claude-Data` 内置副本）施加持久网络限制。安装前建议先建立系统还原点或虚拟机快照，请勿使用重要私人会话进行首次测试。
 
 ---
 
@@ -37,9 +37,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Set-Verification.ps1 -
 
 ---
 
-## 2. Windows 11 原生 `pktmon` 内核级抓包操作指引
+## 2. Windows 原生 `pktmon` 内核级抓包操作指引
 
-无需安装 Wireshark / Npcap 等第三方驱动，可直接使用 Windows 11 内置内核抓包工具 `pktmon` 同时捕获全网卡数据包与 WFP 丢包层事件。
+无需安装 Wireshark / Npcap 等第三方驱动，可直接使用 Windows 10（1903+）/ Windows 11 内置内核抓包工具 `pktmon` 同时捕获全网卡数据包与 WFP 丢包层事件。
 
 ### 2.1 抓包执行命令（管理员 PowerShell）
 
@@ -111,7 +111,7 @@ Select-String -Path $txt -Pattern 'UDP.*443' | Select-Object -First 20
 | 记录项 | 实测登记内容（请脱敏个人节点与公网 IP） |
 | --- | --- |
 | 验收时间（UTC / 本地） | |
-| 操作系统版本与架构 | Windows 11 x64（版本号 / Build） |
+| 操作系统版本与架构 | Windows 10（1903+）/ Windows 11 x64（版本号 / Build） |
 | ProxyProtect-Claude 版本与压缩包 SHA-256 | |
 | Claude Desktop 类型、版本与 `Claude.exe` SHA-256 | MSIX / 独立版 · 版本 · SHA-256 |
 | Claude Code 发现与验签数量 | 总计 N 个（有效 M 个 / 无效已阻断 K 个） |
@@ -157,8 +157,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1
 
 ## English summary
 
-Use a disposable Windows 11 x64 VM or controlled host snapshot. ProxyProtect-Claude v1.0.0 completed full Windows 11 x64 real-machine `pktmon` verification on `Claude_19.9903.1.0_x64__pzs8sxrjxfjjc` and `Claude Code 2.1.159` (see `TestReport.md`), while each fresh installation still starts in `Pending` and requires the local administrator to sign `Verified` against the host's own `Claude.exe` SHA-256. Installation creates persistent machine-wide WFP restrictions covering the entire Claude Desktop MSIX package (including host `cowork-svc.exe` and `github-mcp-server.exe`) or verified `Anthropic, PBC`-signed standalone/Squirrel installs (`Update.exe`), plus all discovered Claude Code (`claude.exe`) binaries. Verify the release zip SHA-256 first, then either run `Unblock-File` on the scripts or launch them in elevated 64-bit Windows PowerShell 5.1 with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1` (and similarly for `Set-Verification.ps1` and `Uninstall.ps1`).
+Use a disposable Windows 10 (1903+) / Windows 11 x64 VM or controlled host snapshot. Each fresh installation starts in `Pending` and requires the local administrator to sign `Verified` against the host's own `Claude.exe` SHA-256. Installation creates persistent machine-wide WFP restrictions covering the entire Claude Desktop MSIX package (including host `cowork-svc.exe` and `github-mcp-server.exe`) or verified `Anthropic, PBC`-signed standalone/Squirrel installs (`Update.exe`), plus all discovered Claude Code (`claude.exe`) binaries. Verify the release zip SHA-256 first, then either run `Unblock-File` on the scripts or launch them in elevated 64-bit Windows PowerShell 5.1 with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1` (and similarly for `Set-Verification.ps1` and `Uninstall.ps1`).
 
-Automatic exit IP, location, and ASN lookup through the dedicated tunnel is always enabled once connected (no opt-in checkbox required), and all Settings toggles and fields auto-save immediately without a separate Save button. Switch to `Test` mode and capture kernel-level traffic with native Windows 11 `pktmon` (`pktmon filter remove` -> `pktmon start --capture --pkt-size 128 --comp all --file-name <etl>` -> run tests -> `pktmon stop` -> `pktmon etl2txt <etl> --out <txt>`). All five hard zero-leak criteria must pass: (C1) zero non-loopback external TCP/UDP from `Claude.exe`/`claude.exe`; (C2) zero plaintext UDP/53 DNS queries for Claude/Anthropic domains; (C3) zero IPv6 or UDP/443 QUIC egress from protected binaries; (C4) 100% of `sing-box.exe` egress strictly constrained to the selected node IP:port, loopback upstream proxy, or bound VPN `NET_LUID`; and (C5) blocked-state launch attempts dropped by WFP with matching `FwpmNetEventSubscribe4` and `pktmon` Drop evidence.
+Automatic exit IP, location, and ASN lookup through the dedicated tunnel is always enabled once connected (no opt-in checkbox required), and all Settings toggles and fields auto-save immediately without a separate Save button. Switch to `Test` mode and capture kernel-level traffic with native Windows `pktmon` (`pktmon filter remove` -> `pktmon start --capture --pkt-size 128 --comp all --file-name <etl>` -> run tests -> `pktmon stop` -> `pktmon etl2txt <etl> --out <txt>`). All five hard zero-leak criteria must pass: (C1) zero non-loopback external TCP/UDP from `Claude.exe`/`claude.exe`; (C2) zero plaintext UDP/53 DNS queries for Claude/Anthropic domains; (C3) zero IPv6 or UDP/443 QUIC egress from protected binaries; (C4) 100% of `sing-box.exe` egress strictly constrained to the selected node IP:port, loopback upstream proxy, or bound VPN `NET_LUID`; and (C5) blocked-state launch attempts dropped by WFP with matching `FwpmNetEventSubscribe4` and `pktmon` Drop evidence.
 
 Exercise all 12 scenarios: isolated launch & sustained session, blocked-state WFP drop proof, live disconnect/manual block, proxy failures & A->B->C switching across applicable proxy/VPN modes, Wi-Fi/network/sleep-wake instant recheck (`NetworkEvents`), `AutoBlockUnsafeExit` pre-`Enable` verification/latch & 48h/30d IP stability, `BootGuard` & `BlockOnExit` lifecycles, opt-in `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl` sync/conflict/restore, full-channel Claude Code (`ppc claude` with 7 anti-leak env vars, PowerShell wrapper, `SessionStart`+`UserPromptSubmit` dual hooks, IDE env sync), descendant child-process TCP audit & Cowork VM WinNAT boundary, hardened `ProtectedBrowser` + all 21 checks (incl. `09` 12-domain conflicts, `17` TLS MITM & challenge vs. 403, `24` timezone match, `25` domestic+global STUN, `26` hygiene/child/Cowork/WSL2, `27` public IPv6 probe), and read-only `--cleanup-inspect` / scoped cleanup (SHA-256 preserving MCP) + clean `Uninstall.ps1` rollback. Only after recording full evidence, run `Set-Verification.ps1 -Mode Verified -PacketCapturePassed` (which binds solely to the current `Claude.exe` SHA-256 and must be re-verified after any Claude or proxy architecture change); otherwise restore `Pending` or uninstall.

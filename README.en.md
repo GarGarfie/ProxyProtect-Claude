@@ -30,8 +30,7 @@
   <br>
   <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-Setup-1.1.0-win-x64.exe.sha256">Installer SHA-256</a> ·
   <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-1.1.0-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-1.1.0-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0">Release notes</a> ·
-  <a href="docs/TestReport.md">Test report (Chinese)</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0">Release notes</a>
 </p>
 
 ## Quick start
@@ -42,11 +41,9 @@
 2. **Auto-detect or choose a proxy:** On first launch, the app probes running proxies automatically. You can also click **Auto-Detect Proxy** on the **Proxy** tab or choose one of the 5 modes manually.
 3. **Verify status and launch:** Once the dashboard shows green **Protected**, click **Launch Claude**, **Claude Code**, or **Safe Browser** in the top-right bar.
 
-The UI supports **English, 简体中文, and Русский** (auto-detected from Windows and switchable in **Settings** without restarting), and all settings auto-save immediately. Without the service installed, the app runs in diagnostics-only mode and does not block direct traffic.
+Without the service installed, the app runs in diagnostics-only mode and does not block direct traffic.
 
 ![Dashboard preview](docs/dashboard.png)
-
-The dashboard switches illustrations and status hints according to the current protection state; all artwork loads offline.
 
 ## Features
 
@@ -89,7 +86,7 @@ Run `ppc.exe` inside the `app` directory (online checks require an active tunnel
 
 ## Usage notes and disclaimer
 
-- **Verification and uninstall:** After first install or a Claude Desktop upgrade, follow the [Verification Guide](docs/Verification.md) (real-machine results are in the [Test Report](docs/TestReport.md)). Uninstall via Windows **Settings → Apps** or run `Uninstall.ps1` as administrator (your settings and history are preserved).
+- **Verification and uninstall:** After first install or a Claude Desktop upgrade, follow the [Verification Guide](docs/Verification.md). Uninstall via Windows **Settings → Apps** or run `Uninstall.ps1` as administrator (your settings and history are preserved).
 - **Disclaimer:** This is an independent project with no affiliation with Anthropic. It is designed to reduce accidental direct connections and cannot guarantee account standing; follow applicable local rules and terms of service.
 
 ## Contributing

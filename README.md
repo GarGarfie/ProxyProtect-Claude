@@ -30,8 +30,7 @@
   <br>
   <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-Setup-1.1.0-win-x64.exe.sha256">安装程序 SHA-256</a> ·
   <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-1.1.0-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.0/ProxyProtect-Claude-1.1.0-win-x64.zip.sha256">SHA-256</a>） ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0">发行说明</a> ·
-  <a href="docs/TestReport.md">测试报告</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0">发行说明</a>
 </p>
 
 ## 快速开始
@@ -42,11 +41,9 @@
 2. **自动识别或选择代理**：首次启动会自动探测运行中的代理；也可在「代理管理」点击 **「自动识别本机代理」**，或手动选择 5 种接入模式之一。
 3. **确认状态并启动**：待仪表盘显示绿色 **「已保护」** 后，点击右上角「启动 Claude」「启动 Claude Code」或「安全登录浏览器」即可。
 
-界面内置 **简体中文 / English / Русский**（自动跟随系统语言，可在「设置」免重启切换），所有设置改动即时自动保存。未安装服务时仅提供诊断，不会阻断直连。
+未安装服务时仅提供诊断，不会阻断直连。
 
 ![仪表盘界面预览](docs/dashboard.png)
-
-仪表盘会随保护状态切换插画与状态提示，所有素材本地离线加载。
 
 ## 主要功能
 
@@ -89,7 +86,7 @@
 
 ## 使用说明与免责声明
 
-- **验证与卸载**：首次安装或 Claude Desktop 升级后请参考 [验证指南](docs/Verification.md) 完成本机核验（真机实测见 [测试报告](docs/TestReport.md)）；卸载可直接通过 Windows「设置 → 应用」或以管理员运行 `Uninstall.ps1`（会保留个人配置与记录）。
+- **验证与卸载**：首次安装或 Claude Desktop 升级后请参考 [验证指南](docs/Verification.md) 完成本机核验；卸载可直接通过 Windows「设置 → 应用」或以管理员运行 `Uninstall.ps1`（会保留个人配置与记录）。
 - **免责声明**：本项目独立开发，与 Anthropic 无隶属关系；工具旨在减少意外直连，无法保证账号状态，请遵守所在地区法规与服务条款。
 
 ## 欢迎贡献
