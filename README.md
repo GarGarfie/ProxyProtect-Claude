@@ -8,9 +8,9 @@
   <img src="docs/readme/banner.png" alt="ProxyProtect-Claude" width="100%">
 </p>
 
-<h1 align="center">Claude Desktop 与 Claude Code / CLI 网络诊断与代理保护</h1>
+<h1 align="center">Claude Desktop 与 Claude Code / CLI 的代理保护与网络诊断</h1>
 
-<p align="center">保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡，检测到代理中断、切为直连或网卡断开时暂停 Claude 联网。</p>
+<p align="center"> 检测到代理中断、直连或网卡断开时禁止 Claude 联网，保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡。</p>
 
 <p align="center">
   <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.1.0"></a>
