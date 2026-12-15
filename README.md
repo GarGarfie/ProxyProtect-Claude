@@ -13,7 +13,7 @@
 <p align="center">保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡，检测到代理中断、切为直连或网卡断开时暂停 Claude 联网。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.1"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.2"><img src="docs/readme/platform.svg" alt="Windows 11 · x64 · v1.0.2"></a>
 </p>
 
 <p align="center">
@@ -27,16 +27,19 @@
 <p align="center"><strong>v1.0.0 已完成 Windows 11 x64 真机 <code>pktmon</code> 内核抓包防漏验收（详见 <a href="docs/TestReport.md">测试报告</a>）。未安装保护服务时仅提供诊断；每台主机安装后仍需按 <a href="docs/Verification.md">验证指南</a> 针对本机 <code>Claude.exe</code> SHA-256 本地签署 <code>Verified</code>。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 正式版"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.2/ProxyProtect-Claude-Setup-1.0.2-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.1/ProxyProtect-Claude-1.0.1-win-x64.zip.sha256">SHA-256 校验文件</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.1">发行说明</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.2/ProxyProtect-Claude-Setup-1.0.2-win-x64.exe.sha256">安装程序 SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.2/ProxyProtect-Claude-1.0.2-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.0.2/ProxyProtect-Claude-1.0.2-win-x64.zip.sha256">SHA-256</a>） ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.0.2">发行说明</a> ·
   <a href="docs/TestReport.md">测试报告</a>
 </p>
 
 ## 快速开始
 
-1. **解压运行**。完整解压 ZIP，打开 `app` 文件夹中的 `ProxyProtect-Claude.exe`，无需另装 .NET。
+1. **安装或便携运行**。
+   - **推荐（一键安装程序）**：下载并运行 `ProxyProtect-Claude-Setup-1.0.2-win-x64.exe`（核对 `.sha256`；因未购买商业代码签名证书，Windows SmartScreen 首次提示时请先校验哈希再点「更多信息 → 仍要运行」）。安装向导会自动部署 `C:\Program Files\ProxyProtect-Claude`、注册 `ProxyProtectClaude` 保护服务并在覆盖升级且 `Claude.exe` SHA-256 未变时自动保留已签署的 `Verified` 状态，后续也可在 Windows「设置 → 应用」中标准卸载。
+   - **便携版（仅诊断 / 手动安装）**：完整解压 `ProxyProtect-Claude-1.0.2-win-x64.zip`，打开 `app` 文件夹中的 `ProxyProtect-Claude.exe`（无需另装 .NET）；首页会直接提供「一键安装保护服务」入口。
 2. **选择代理**。在「代理管理」中从 5 种接入模式任选一种（v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理或通用 VPN 虚拟网卡），核对配置后保存。「设置」页中的全部开关与输入项均即时自动保存生效，无需额外点击「保存设置」。
 3. **立即自检**。点击「立即自检」，查看代理冲突和当前节点的检测结果。自检会读取本机配置和回环控制接口。
 
@@ -64,7 +67,7 @@
 
 ## 网络检测
 
-「网络检测」提供 21 个可单独运行的检查项。每项附有来源、检测时间和有效期，可筛选需关注、需重测和待检测项。切换节点、修改配置或网络状态变化时，旧结果会失效。侧栏「网络检测」下方提供**「连接状态」**实时页面，可查看保护通道总览、受保护组件状态、实时活跃 TCP 连接表、**实时 WFP 内核拦截日志**（通过 `FwpmNetEventSubscribe4` 直接订阅内核丢包，无需开启 `auditpol`）、**进程树外网与防封环境监测**（派生子进程外网连接审计、Cowork VM WinNAT 提醒、官方桌面代理策略状态、48h/30d 出口稳定度与环境变量污染检查）、Boot-Time 开机防漏状态以及孤儿残留进程清理；请从「保护记录」查看节点切换、出口变化和阻断事件。
+「网络检测」提供 21 个可单独运行的检查项。每项附有来源、检测时间和有效期，可筛选需关注、需重测和待检测项。切换节点、修改配置或网络状态变化时，旧结果会失效。侧栏精简为 **5 个主页面**（仪表盘、代理管理、网络检测、保护记录、设置），其中**「仪表盘」**下方直接整合了**受保护组件状态**（含全渠道 `claude.exe` 异常项置顶明细与一键「打开目录」）、**实时活跃 TCP 连接表**、**实时 WFP 内核拦截日志**（通过 `FwpmNetEventSubscribe4` 直接订阅内核丢包，无需开启 `auditpol`）、**运行环境与防漏风险**（派生子进程外网连接审计、Cowork VM WinNAT 提醒、官方桌面代理策略状态、48h/30d 出口稳定度与环境变量污染检查）、Boot-Time 开机防漏状态以及孤儿残留进程清理，且左下角「保护范围」中的 `异常 N ›` 支持一键点击定位；请从「保护记录」查看节点切换、出口变化和阻断事件。
 
 | 操作 | 检查范围 |
 | --- | --- |
@@ -111,13 +114,13 @@ ProxyProtect-Claude 支持对 **Claude Code / CLI（`claude.exe`）** 进行全�
 1. **受管 CLI 启动器与双重 Hook 门禁（推荐）**：运行 `.\ppc.exe claude [参数...]`（通道未就绪时故障关闭拒绝启动；就绪时清空 `NO_PROXY` 并自动注入 `HTTP_PROXY` / `HTTPS_PROXY` 及 7 项官方防漏/禁遥测环境变量）。可在「设置 → Claude Code / CLI 保护」或命令行一键安装 **PowerShell `$PROFILE` 封装**（`--install-shell`）与 **`~/.claude/settings.json` 双重 Hook 门禁**（`SessionStart` + `UserPromptSubmit`，`--install-hook` / `--hook-gate`，通道异常时在启动会话或提交提示词前毫秒级拦阻）。
 2. **可选固定回环端口（`30000–46000`）、IDE 防漏环境同步与生态规则导出**：可在「设置」指定固定监听端口、一键同步 **VS Code / Cursor / JetBrains IDE 插件防漏环境变量**（`--install-ide-env` / `--uninstall-ide-env`）、复制 `~/.claude/settings.json` 代理 `env` 片段、导出 12 项 **Claude 生态全域名代理规则**（Clash / sing-box / v2rayN，`--rules`），并通过「设置」或 `--wsl-check` / `--env-audit` 检查 WSL2 与环境变量污染风险。
 
-**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内，但「连接状态」与检查项 `26` 会持续审计 Claude 派生子进程的外网 TCP 连接并提示 Cowork VM WinNAT 风险。
+**安全边界说明**：WFP 规则覆盖整个 Claude Desktop MSIX 包（或独立版目录及 `Update.exe`）内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续阻断）以及已发现的 `claude.exe` 自身进程；由 Claude Code 派生的子开发工具（如 `git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内，但「仪表盘」的「运行环境与防漏风险」与检查项 `26` 会持续审计 Claude 派生子进程的外网 TCP 连接并提示 Cowork VM WinNAT 风险。
 
 ## 运行逻辑
 
 - 服务将 Claude Desktop 主程序与包/安装目录内全部 `.exe` 辅助程序（含宿主机 `cowork-svc.exe`、`github-mcp-server.exe` 或独立版 `Update.exe`）、包 SID（MSIX）、全渠道已发现的 Claude Code（`claude.exe`）与专用引擎纳入 WFP 规则；可选开启**开机早期防漏（WFP Boot-Time）**在系统 BFE 启动阶段即施加阻断，同时订阅 `FwpmNetEventSubscribe4` 内核实时丢包流以便即时观测违规直连。另可在「设置 → 后台保护服务」按需开启**「同步官方 Claude Desktop 代理策略」**（写入 `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl`，支持直接从开始菜单/任务栏安全启动 Claude Desktop；检测管理员 HKLM/PAC 或外部修改冲突时自动避让不覆盖，并在退出或关闭时自动还原）。日常代理客户端继续独立运行。
 - 通过检测后，Claude 主程序（启动时附带 `--proxy-server`、`--disable-quic`、`--dns-prefetch-disable`、`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`）及通过离线 `Anthropic, PBC` 签名校验的 `claude.exe` 只能访问受限的专用回环端口（未签名或损坏的 `claude.exe` 始终保持阻断）。独立 `sing-box` 的外联权限按接入模式严格收敛：精细协议模式仅放行单个选定节点的精确远端公网 IP 与端口（TCP，或 Hysteria2 / TUIC 的 UDP）；通用本地代理模式仅放行目标本地代理回环端口（`127.0.0.1:<端口>`）并持续核验监听 PID，无外网直连权限；通用 VPN 虚拟网卡模式通过 WFP `NET_LUID` 将引擎锁定在指定 VPN 虚拟网卡，物理网卡直连与 UDP 绕行全部禁止。
-- 支持**出口风控、多源核验与自动熔断（ExitPolicy）**：通过 `claude.ai/cdn-cgi/trace`、`api.country.is`、`1.1.1.1/cdn-cgi/trace` 多源交叉核验出口 IP 与国家，并检测 HTTPS 证书签发者是否存在 TLS MITM 劫持及 `claude.ai` 是否返回 HTTP `403`。可在「设置」配置允许出口国家/地区白名单（ISO 代码）、锁定出口 IP 或 CIDR 及「出口进入禁区或偏离策略时自动熔断阻断」（开启时在 WFP 放行前先完成出口核验，命中不支持地区、白名单外国家、锁定 IP 变更或 HTTP `403` 时零放行直接熔断并锁定提示）；结合离线 81 项机房/云 ASN 分层、**48 小时/30 天出口 IP 稳定度分层**（48h 变动 `>= 3` 次预警，30d 分为稳定/注意/警告/严重）与 7 天跨区高频变动提醒（Geo-Velocity），在仪表盘与连接状态页提示风险。
+- 支持**出口风控、多源核验与自动熔断（ExitPolicy）**：通过 `claude.ai/cdn-cgi/trace`、`api.country.is`、`1.1.1.1/cdn-cgi/trace` 多源交叉核验出口 IP 与国家，并检测 HTTPS 证书签发者是否存在 TLS MITM 劫持及 `claude.ai` 是否返回 HTTP `403`。可在「设置」配置允许出口国家/地区白名单（ISO 代码）、锁定出口 IP 或 CIDR 及「出口进入禁区或偏离策略时自动熔断阻断」（开启时在 WFP 放行前先完成出口核验，命中不支持地区、白名单外国家、锁定 IP 变更或 HTTP `403` 时零放行直接熔断并锁定提示）；结合离线 81 项机房/云 ASN 分层、**48 小时/30 天出口 IP 稳定度分层**（48h 变动 `>= 3` 次预警，30d 分为稳定/注意/警告/严重）与 7 天跨区高频变动提醒（Geo-Velocity），在仪表盘提示风险。
 - 监听 Windows 网络地址/可用性变更、`wlanapi` Wi-Fi 漫游/重连与系统休眠唤醒（含时钟跳变检测），网络或睡眠唤醒后立即触发复检（启用自动熔断、本地代理或 VPN 网卡模式时先即时暂停放行再重新核验，消除切换盲区）。原节点、模式、上级代理或虚拟网卡状态改变时先撤销放行并关闭专用进程。两次一致的状态读取、专用 HTTPS 探测和最终复检成功后才放行。外部控制状态约每 500 毫秒读取一次，活动连接的服务租约读超时为 4 秒。实际断流时间有调度与网络延迟，不保证零间隔。
 - 代理故障恢复后会自动重试。点击「阻断 Claude 联网」会保存手动状态，必须点击「恢复联网」并通过检查才能继续。不会自动重发消息。关闭窗口仅隐藏到托盘，完全退出会中止专用通道；「退出后保持持久阻断规则」默认开启，若在「设置」中关闭该项，从托盘退出程序时将自动解除本机持久 WFP 阻断并在下次启动程序时自动恢复。
 - 放行前检查旧 TCP 连接，运行中核对受保护进程的双栈连接、启动参数审计、派生子进程外网连接与孤儿残留进程（可一键「清理残留进程」或运行 `--clean-orphans`，自动排除 `cowork-svc.exe`、CLI 与交互式 Shell）。设置页与 CLI（`--cleanup-inspect` / `--cleanup-apply`）还提供**先盘点后确认的本地登录痕迹安全清理**，仅清理目标认证缓存与 `config.json` 内 5 项登录键，退出检查与重解析点校验通过后执行，并对 `claude_desktop_config.json`（MCP）、`git-worktrees.json`、`Local State`、`Preferences` 等保留文件做前后 SHA-256 校验。
@@ -163,7 +166,7 @@ ProxyProtect-Claude 支持对 **Claude Code / CLI（`claude.exe`）** 进行全�
 .\Build.ps1
 ~~~
 
-脚本运行测试并在 artifacts 生成自包含发行包与 SHA-256 校验文件。独立运行离线测试可用 dotnet run --project tests/Tests.csproj。额外参数 --live-read 仅供本机已配置 v2rayN 和 Claude 时做只读检查。详见 [第三方组件](docs/ThirdParty.md)。
+脚本运行测试并在 `artifacts` 生成自包含便携 ZIP、Inno Setup 6 安装程序（如本机已安装 `ISCC.exe`；可用 `-SkipInstaller` 跳过或 `-RequireInstaller` 强制要求）及对应 SHA-256 校验文件。独立运行离线测试可用 dotnet run --project tests/Tests.csproj。额外参数 --live-read 仅供本机已配置 v2rayN 和 Claude 时做只读检查。详见 [第三方组件](docs/ThirdParty.md)。
 
 ## 许可证
 

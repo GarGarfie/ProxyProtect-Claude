@@ -36,15 +36,19 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush SoftSurface = CreateFrozenBrush(244, 248, 249);
     private static readonly SolidColorBrush WarnBorder = CreateFrozenBrush(240, 208, 154);
     private static readonly SolidColorBrush ErrorBorder = CreateFrozenBrush(242, 184, 178);
+    private static readonly SolidColorBrush HighlightBorderBrush = CreateFrozenBrush(212, 96, 74);
     private enum BadgeTone { Ok, Error, Warn, Info, Muted }
     private sealed record ConnRowItem(string Subject, string Family, string Endpoint, string TcpState, string Verdict, string Fill, string Ink);
     private sealed record DropRowItem(string Time, string Subject, string Protocol, string Target, string Reason);
     private sealed record ChildRowItem(string ProcessName, string PidText, string ParentRole, string Remote);
+    private sealed record ClaudeCodeRowItem(string Path, string Title, string BadgeText, string Detail, Visibility DetailVisibility, string CardFill, string CardBorder, string BadgeFill, string BadgeInk);
     private readonly DesktopController? _controller;
     private readonly RadioButton[] _tabs;
     private readonly FrameworkElement[] _pages;
     private readonly DispatcherTimer _notice = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly DispatcherTimer _autoUpdateTimer = new() { Interval = TimeSpan.FromSeconds(8) };
+    private readonly DispatcherTimer _claudeHighlightTimer = new() { Interval = TimeSpan.FromMilliseconds(1800) };
+    private Border? _highlightedCard;
     private readonly Settings _offlineSettings = new();
     private Dashboard _state = new(GuardState.Unknown, "尚未连接保护服务。请先安装服务，并选择代理运行配置。",
         "", "", "", "", null, false, false, false, false);
@@ -86,28 +90,43 @@ public partial class MainWindow : Window
     {
         _controller = controller;
         InitializeComponent();
-        _tabs = [HomeNav, ProxyNav, CheckNav, ConnectionNav, LogNav, SettingsNav];
-        _pages = [HomePage, ProxyPage, CheckPage, ConnectionPage, LogPage, SettingsPage];
+        _tabs = [HomeNav, ProxyNav, CheckNav, LogNav, SettingsNav];
+        _pages = [HomePage, ProxyPage, CheckPage, LogPage, SettingsPage];
         var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         Version.Text = SettingsVersion.Text = "v" + version?.Split('+')[0];
         _notice.Tick += Dismiss;
         _autoUpdateTimer.Tick += AutoUpdateTick;
+        _claudeHighlightTimer.Tick += (_, _) =>
+        {
+            _claudeHighlightTimer.Stop();
+            ClearHighlightCard();
+        };
         _diagnosticTimer.Tick += (_, _) =>
         {
-            if (_exiting || !IsVisible) return;
+            if (_exiting || !IsVisible || WindowState == WindowState.Minimized) return;
+            if (HomeNav.IsChecked == true) RefreshConnections();
             if (CheckNav.IsChecked == true) RefreshFindings();
-            if (ConnectionNav.IsChecked == true) RefreshConnections();
             if (LogNav.IsChecked == true) RefreshHistory();
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            SyncDiagnosticTimer();
+            if (!_exiting && _controller is not null && IsVisible && WindowState != WindowState.Minimized)
+            {
+                if (HomeNav.IsChecked == true) RefreshConnections();
+                else if (CheckNav.IsChecked == true) RefreshFindings();
+                else if (LogNav.IsChecked == true) RefreshHistory();
+            }
         };
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         ReadSettings();
+        if (controller is not null) _state = controller.Current;
         HomeNav.IsChecked = true;
         if (controller is not null)
         {
             CreateTray();
             controller.Changed += DashboardChanged;
-            _state = controller.Current;
         }
         Update(_state);
         RefreshClaudeCodeSummary();
@@ -181,12 +200,32 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SyncDiagnosticTimer()
+    {
+        bool activeTab = HomeNav.IsChecked == true || CheckNav.IsChecked == true || LogNav.IsChecked == true;
+        _diagnosticTimer.IsEnabled = !_exiting && _controller is not null && IsVisible &&
+            WindowState != WindowState.Minimized && activeTab;
+    }
+
     public void Restore()
     {
         if (_exiting) return;
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        SyncDiagnosticTimer();
         Activate();
+    }
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        SyncDiagnosticTimer();
+        if (!_exiting && _controller is not null && IsVisible && WindowState != WindowState.Minimized)
+        {
+            if (HomeNav.IsChecked == true) RefreshConnections();
+            else if (CheckNav.IsChecked == true) RefreshFindings();
+            else if (LogNav.IsChecked == true) RefreshHistory();
+        }
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -195,6 +234,7 @@ public partial class MainWindow : Window
         if (_exiting || _tray is null) return;
         e.Cancel = true;
         Hide();
+        _diagnosticTimer.Stop();
         if (!_notifiedHide && Saved.Notifications)
         {
             _tray.ShowBalloonTip(3000, "ProxyProtect-Claude 正在后台运行", "从系统托盘重新打开窗口，或右键选择退出程序。", Forms.ToolTipIcon.Info);
@@ -202,11 +242,18 @@ public partial class MainWindow : Window
         }
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _claudeHighlightTimer.Stop();
+        base.OnClosed(e);
+    }
+
     public void Cleanup()
     {
         _exiting = true;
         _notice.Stop();
         _autoUpdateTimer.Stop();
+        _claudeHighlightTimer.Stop();
         _diagnosticTimer.Stop();
         if (_controller is not null) _controller.Changed -= DashboardChanged;
         if (_tray is not null)
@@ -223,13 +270,18 @@ public partial class MainWindow : Window
     {
         var index = Array.IndexOf(_tabs, (RadioButton)sender);
         if (index < 0) return;
-        if (SettingsPage.Visibility == Visibility.Visible && index != 5)
+        if (SettingsPage.Visibility == Visibility.Visible && index != 4)
             FlushFocusedSettingsField();
         for (var i = 0; i < _pages.Length; i++)
             _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
         PageTitle.Text = _tabs[index].Content?.ToString();
         Report.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
         SelfTest.Visibility = index == 2 ? Visibility.Collapsed : Visibility.Visible;
+        if (index == 0)
+        {
+            RefreshConnections();
+            RefreshClaudeCodeSummary();
+        }
         if (index == 1 && Client == "VpnInterface") RefreshVirtualAdapters();
         if (index == 2)
         {
@@ -238,14 +290,13 @@ public partial class MainWindow : Window
                 AllFilter.IsChecked = true;
             RefreshFindings();
         }
-        if (index == 3) RefreshConnections();
-        if (index == 4) RefreshHistory();
-        if (index == 5)
+        if (index == 3) RefreshHistory();
+        if (index == 4)
         {
             RefreshClaudeCodeSummary();
             RefreshCliIntegration();
         }
-        _diagnosticTimer.IsEnabled = _controller is not null && index is 2 or 3 or 4;
+        SyncDiagnosticTimer();
         Viewport.ScrollToHome();
         Dismiss(null, EventArgs.Empty);
     }
@@ -427,19 +478,15 @@ public partial class MainWindow : Window
         Mode.Text = ModeLabel(Saved, next.Mode);
         Node.Text = Display(next.Node, "未检测到");
         ClaudeStatus.Text = next.ClaudeRunning ? "正在运行" : (next.CheckedAt is null ? "待检测" : "未运行");
-        ClaudeCodeStatus.Text = !Saved.ProtectClaudeCode ? "已关闭"
-            : next.ClaudeCodeRunning ? (next.ClaudeCodeInvalid > 0 ? $"正在运行 · 异常 {next.ClaudeCodeInvalid}" : "正在运行")
-            : next.CheckedAt is null && next.ClaudeCodeAllowed == 0 && next.ClaudeCodeInvalid == 0 ? "待检测"
-            : next.ClaudeCodeAllowed > 0 && next.ClaudeCodeInvalid > 0 ? $"已验签 {next.ClaudeCodeAllowed} · 异常 {next.ClaudeCodeInvalid}"
-            : next.ClaudeCodeAllowed > 0 ? $"已验签 {next.ClaudeCodeAllowed} 个"
-            : next.ClaudeCodeInvalid > 0 ? $"签名异常 {next.ClaudeCodeInvalid} 个"
-            : "未发现安装";
+        UpdateSidebarClaudeCode(next);
         bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
         LocalProxy.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
             : Saved.FixedPort is >= 30000 and <= 46000 ? $"固定 127.0.0.1:{Saved.FixedPort}（未就绪）"
             : "未就绪";
         LastCheck.Text = next.CheckedAt?.ToLocalTime().ToString("MM-dd  HH:mm:ss") ?? "尚未检测";
         Connection.Text = Display(next.Connection, "未观测");
+        ServiceSetupCard.Visibility = next.RulesOk ? Visibility.Collapsed : Visibility.Visible;
+        ServiceRunningBadge.Visibility = next.RulesOk ? Visibility.Visible : Visibility.Collapsed;
         bool showHygiene = !string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0;
         HygieneAlertBar.Visibility = showHygiene ? Visibility.Visible : Visibility.Collapsed;
         HygieneAlertText.Text = !string.IsNullOrWhiteSpace(next.HygieneAlert)
@@ -467,7 +514,7 @@ public partial class MainWindow : Window
         }
         if (next.ChildLeakCount > 0)
         {
-            riskMessages.Add($"发现 {next.ChildLeakCount} 个 Claude 派生子进程直连外网，请在「连接状态」查看。");
+            riskMessages.Add($"发现 {next.ChildLeakCount} 个 Claude 派生子进程直连外网，请查看下方「运行环境与防漏风险」。");
             highRisk = true;
         }
         if (!string.IsNullOrWhiteSpace(next.IpStabilityAlert))
@@ -478,7 +525,7 @@ public partial class MainWindow : Window
             RiskAlertBar.BorderBrush = highRisk ? ErrorBorder : WarnBorder;
             RiskAlertText.Foreground = highRisk ? ErrorInk : WarnInk;
             RiskAlertText.Text = string.Join("\n", riskMessages);
-            RiskAlertAction.Visibility = next.ChildLeakCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            RiskAlertAction.Visibility = Visibility.Visible;
             RiskAlertBar.Visibility = Visibility.Visible;
         }
         else
@@ -499,8 +546,10 @@ public partial class MainWindow : Window
         if (CheckSummary.ItemsSource is not Item[] last || !last.SequenceEqual(summary))
             CheckSummary.ItemsSource = CheckDetails.ItemsSource = summary;
         DiagnosticStatus.Text = heading + "  ·  " + Reason.Text;
-        if (ConnectionNav.IsChecked == true) RefreshConnections();
-        else UpdateConnectionOverview(next, null);
+        if (HomeNav.IsChecked == true && (_controller is null || (IsVisible && WindowState != WindowState.Minimized)))
+            RefreshConnections();
+        else
+            UpdateConnectionOverview(next, null);
         if (_controller is not null && !_exiting && next.TunnelOk && !_autoCheckedOk &&
             !_tunnelRetryScheduled && Saved.AutoCheckUpdates && !_updating)
         {
@@ -606,11 +655,11 @@ public partial class MainWindow : Window
         bool hasProxySnippet = _controller is not null &&
             ((_state.TunnelOk && _state.TunnelPort is >= 30000 and <= 46000) ||
              Saved.FixedPort is >= 30000 and <= 46000);
-        CopyProxyEnv.IsEnabled = SettingsCopyProxyEnv.IsEnabled = SettingsCopyJsonEnv.IsEnabled = ConnCopyProxy.IsEnabled = CopyWslSnippetButton.IsEnabled = hasProxySnippet;
+        CopyProxyEnv.IsEnabled = SettingsCopyProxyEnv.IsEnabled = SettingsCopyJsonEnv.IsEnabled = CopyWslSnippetButton.IsEnabled = hasProxySnippet;
         string copyTip = hasProxySnippet
             ? "复制 PowerShell 代理环境变量命令（HTTP_PROXY / HTTPS_PROXY / NO_PROXY）"
             : "专用通道就绪或设置固定端口后可复制代理变量。";
-        CopyProxyEnv.ToolTip = SettingsCopyProxyEnv.ToolTip = ConnCopyProxy.ToolTip = copyTip;
+        CopyProxyEnv.ToolTip = SettingsCopyProxyEnv.ToolTip = copyTip;
         SettingsCopyJsonEnv.ToolTip = hasProxySnippet
             ? "复制 ~/.claude/settings.json 代理 env 片段（供 Claude Desktop 内置 Code 与编辑器扩展使用）"
             : "专用通道就绪或设置固定端口后可复制 settings.json 片段。";
@@ -647,7 +696,10 @@ public partial class MainWindow : Window
         DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
         RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
         SaveClient.IsEnabled = SelfTest.IsEnabled = !_busy;
-        Install.IsEnabled = !_busy && !_updating;
+        Install.IsEnabled = HomeInstallService.IsEnabled = _controller is not null && !_busy && !_updating;
+        HomeInstallService.ToolTip = _controller is null
+            ? "运行已解压的程序后可一键安装后台保护服务。"
+            : "请求管理员权限安装后台保护服务与 WFP 持久防漏规则";
         CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
         RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
         RouteAction.IsEnabled = !(_busy && !Block.IsEnabled);
@@ -699,8 +751,13 @@ public partial class MainWindow : Window
     }
 
     private void ProxyClicked(object sender, RoutedEventArgs e) => ProxyNav.IsChecked = true;
-    private void ConnectionsClicked(object sender, RoutedEventArgs e) => ConnectionNav.IsChecked = true;
+    private void JumpToEnvRiskClicked(object sender, RoutedEventArgs e) => JumpToHomeCard(EnvRiskCard, highlight: true);
     private void SettingsClicked(object sender, RoutedEventArgs e) => SettingsNav.IsChecked = true;
+    private void JumpToServiceSettingsClicked(object sender, RoutedEventArgs e)
+    {
+        SettingsNav.IsChecked = true;
+        Viewport.ScrollToHome();
+    }
     private void OpenChecks(object sender, RoutedEventArgs e)
     {
         ProtectionDetails.IsExpanded = true;
@@ -810,7 +867,7 @@ public partial class MainWindow : Window
             catch (Exception) { }
             if (_exiting) return;
             Update(controller.Current);
-            if (ConnectionNav.IsChecked == true) RefreshConnections();
+            if (HomeNav.IsChecked == true) RefreshConnections();
             Notify(res.Message);
         }
         catch (Exception)
@@ -1179,6 +1236,187 @@ public partial class MainWindow : Window
         catch (Exception) { Notify("无法写入剪贴板，请重试。"); }
     }
 
+    private void UpdateSidebarClaudeCode(Dashboard next)
+    {
+        if (!Saved.ProtectClaudeCode)
+        {
+            ClaudeCodeStatus.Text = "已关闭";
+            ClaudeCodeStatus.ToolTip = "已在设置中关闭 Claude Code / CLI 保护";
+            ClaudeCodeStatus.Visibility = Visibility.Visible;
+            ClaudeCodeSep.Visibility = Visibility.Collapsed;
+            ClaudeCodeInvalidButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (next.ClaudeCodeInvalid > 0)
+        {
+            if (next.ClaudeCodeRunning)
+            {
+                ClaudeCodeStatus.Text = next.ClaudeCodeAllowed > 0 ? $"运行中 · {next.ClaudeCodeAllowed}" : "正在运行";
+                ClaudeCodeStatus.ToolTip = next.ClaudeCodeAllowed > 0
+                    ? $"正在运行 · 已验签 {next.ClaudeCodeAllowed} 个，异常 {next.ClaudeCodeInvalid} 个"
+                    : $"正在运行 · 签名异常 {next.ClaudeCodeInvalid} 个";
+                ClaudeCodeStatus.Visibility = Visibility.Visible;
+                ClaudeCodeSep.Visibility = Visibility.Visible;
+                ClaudeCodeInvalidLabel.Text = $"异常 {next.ClaudeCodeInvalid} ›";
+            }
+            else if (next.ClaudeCodeAllowed > 0)
+            {
+                ClaudeCodeStatus.Text = $"已验签 {next.ClaudeCodeAllowed}";
+                ClaudeCodeStatus.ToolTip = $"已验签 {next.ClaudeCodeAllowed} 个，异常 {next.ClaudeCodeInvalid} 个";
+                ClaudeCodeStatus.Visibility = Visibility.Visible;
+                ClaudeCodeSep.Visibility = Visibility.Visible;
+                ClaudeCodeInvalidLabel.Text = $"异常 {next.ClaudeCodeInvalid} ›";
+            }
+            else
+            {
+                ClaudeCodeStatus.Text = "";
+                ClaudeCodeStatus.ToolTip = null;
+                ClaudeCodeStatus.Visibility = Visibility.Collapsed;
+                ClaudeCodeSep.Visibility = Visibility.Collapsed;
+                ClaudeCodeInvalidLabel.Text = $"签名异常 {next.ClaudeCodeInvalid} ›";
+            }
+            ClaudeCodeInvalidButton.Visibility = Visibility.Visible;
+            return;
+        }
+        ClaudeCodeStatus.Text = next.ClaudeCodeRunning ? "正在运行"
+            : next.CheckedAt is null && next.ClaudeCodeAllowed == 0 ? "待检测"
+            : next.ClaudeCodeAllowed > 0 ? $"已验签 {next.ClaudeCodeAllowed} 个"
+            : "未发现安装";
+        ClaudeCodeStatus.ToolTip = ClaudeCodeStatus.Text;
+        ClaudeCodeStatus.Visibility = Visibility.Visible;
+        ClaudeCodeSep.Visibility = Visibility.Collapsed;
+        ClaudeCodeInvalidButton.Visibility = Visibility.Collapsed;
+    }
+
+    private void ClearHighlightCard()
+    {
+        if (_highlightedCard is null) return;
+        _highlightedCard.ClearValue(Border.BorderBrushProperty);
+        _highlightedCard.ClearValue(Border.BorderThicknessProperty);
+        _highlightedCard = null;
+    }
+
+    private void PulseHighlight(Border card)
+    {
+        _claudeHighlightTimer.Stop();
+        ClearHighlightCard();
+        _highlightedCard = card;
+        card.BorderBrush = HighlightBorderBrush;
+        card.BorderThickness = new Thickness(1.6);
+        _claudeHighlightTimer.Start();
+    }
+
+    private void ClaudeCodeInvalidClicked(object sender, RoutedEventArgs e) => JumpToHomeCard(CompStatusCard, highlight: true);
+
+    private void ClaudeCodeStatusClicked(object sender, MouseButtonEventArgs e)
+    {
+        if (_exiting) return;
+        JumpToHomeCard(CompStatusCard, highlight: _state.ClaudeCodeInvalid > 0);
+    }
+
+    private void JumpToHomeCard(Border targetCard, bool highlight)
+    {
+        if (_exiting) return;
+        bool alreadyOnHome = HomeNav.IsChecked == true;
+        HomeNav.IsChecked = true;
+        if (alreadyOnHome)
+        {
+            RefreshConnections();
+            RefreshClaudeCodeSummary();
+        }
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_exiting || HomePage.Visibility != Visibility.Visible) return;
+            targetCard.UpdateLayout();
+            double relativeTop = targetCard.TranslatePoint(new Point(0, 0), Viewport).Y;
+            double targetOffset = Math.Max(0, Viewport.VerticalOffset + relativeTop - 12);
+            Viewport.ScrollToVerticalOffset(targetOffset);
+            if (highlight) PulseHighlight(targetCard);
+        });
+    }
+
+    private void JumpToClaudeCodeSettingsClicked(object sender, RoutedEventArgs e)
+    {
+        if (_exiting) return;
+        bool alreadyOnSettings = SettingsNav.IsChecked == true;
+        SettingsNav.IsChecked = true;
+        if (alreadyOnSettings) RefreshClaudeCodeSummary();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_exiting || SettingsPage.Visibility != Visibility.Visible) return;
+            ClaudeCodeCard.UpdateLayout();
+            double relativeTop = ClaudeCodeCard.TranslatePoint(new Point(0, 0), Viewport).Y;
+            double targetOffset = Math.Max(0, Viewport.VerticalOffset + relativeTop - 12);
+            Viewport.ScrollToVerticalOffset(targetOffset);
+            PulseHighlight(ClaudeCodeCard);
+        });
+    }
+
+    private void OpenClaudeCodeFolderClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string rawPath } || string.IsNullOrWhiteSpace(rawPath)) return;
+        string path = rawPath.Trim();
+        if (path.Contains('"') || path.Any(char.IsControl) || !Path.IsPathFullyQualified(path))
+        {
+            Notify("文件路径无效，无法打开所在目录。");
+            return;
+        }
+        try
+        {
+            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            if (File.Exists(path))
+            {
+                using var _ = Process.Start(new ProcessStartInfo(explorer)
+                {
+                    UseShellExecute = false,
+                    Arguments = $"/select,\"{path}\""
+                });
+                return;
+            }
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                using var _ = Process.Start(new ProcessStartInfo(explorer)
+                {
+                    UseShellExecute = false,
+                    ArgumentList = { dir }
+                });
+                return;
+            }
+            Notify("目标文件或目录已不存在。");
+        }
+        catch (Exception)
+        {
+            Notify("无法在资源管理器中打开所在目录。");
+        }
+    }
+
+    private void RenderClaudeCodeList(IReadOnlyList<ClaudeCodeBinary> discovered)
+    {
+        ClaudeCodeSummary.Text = FormatClaudeCodeSummary(discovered);
+        var items = discovered
+            .OrderBy(b => b.SignatureValid ? 1 : 0)
+            .ThenBy(b => b.Source, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(b => b.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(b =>
+            {
+                string title = string.IsNullOrWhiteSpace(b.Version) ? b.Source : $"{b.Source}  {b.Version}";
+                if (b.SignatureValid)
+                    return new ClaudeCodeRowItem(b.Path, title, "已验签", "", Visibility.Collapsed,
+                        "#F5F9FA", "#E3ECEE", "#DCF6EE", "#066A55");
+                string detail = Display(b.Detail, "未通过 Anthropic 官方签名校验，已阻断联网。");
+                return new ClaudeCodeRowItem(b.Path, title, "签名异常 · 已阻断", detail, Visibility.Visible,
+                    "#FEF2F0", "#F4C7BF", "#FEE2DD", "#A82E22");
+            })
+            .ToArray();
+        if (ClaudeCodeList.ItemsSource is not ClaudeCodeRowItem[] prevSettings || !prevSettings.SequenceEqual(items))
+            ClaudeCodeList.ItemsSource = items;
+        if (ConnClaudeCodeList.ItemsSource is not ClaudeCodeRowItem[] prevConn || !prevConn.SequenceEqual(items))
+            ConnClaudeCodeList.ItemsSource = items;
+        var vis = items.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = vis;
+    }
+
     private void RefreshClaudeCodeClicked(object sender, RoutedEventArgs e) => RefreshClaudeCodeSummary(notify: true);
 
     private async void RefreshClaudeCodeSummary(bool notify = false)
@@ -1186,6 +1424,8 @@ public partial class MainWindow : Window
         if (_controller is null)
         {
             ClaudeCodeSummary.Text = "离线预览模式：启动保护服务后将自动扫描本机 claude.exe 并离线校验 Anthropic 官方签名。";
+            ClaudeCodeList.ItemsSource = ConnClaudeCodeList.ItemsSource = null;
+            ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = Visibility.Collapsed;
             return;
         }
         if (_discoveringCode || _exiting) return;
@@ -1198,7 +1438,7 @@ public partial class MainWindow : Window
         {
             var discovered = await Task.Run(controller.DiscoverClaudeCode);
             if (_exiting) return;
-            ClaudeCodeSummary.Text = FormatClaudeCodeSummary(discovered);
+            RenderClaudeCodeList(discovered);
             if (notify) Notify("已刷新 Claude Code 识别结果。");
         }
         catch (Exception)
@@ -1219,20 +1459,12 @@ public partial class MainWindow : Window
     private static string FormatClaudeCodeSummary(IReadOnlyList<ClaudeCodeBinary> discovered)
     {
         if (discovered.Count == 0)
-            return "未自动发现本机 claude.exe。如安装在自定义目录，可在下方添加完整路径并保存。";
+            return "未自动发现本机 claude.exe。如安装在自定义目录，可在下方添加完整路径。";
         int valid = discovered.Count(x => x.SignatureValid);
         int invalid = discovered.Count - valid;
-        string header = invalid > 0
-            ? $"已发现 {discovered.Count} 个 claude.exe：已验签 {valid} 个，签名异常已阻断 {invalid} 个。"
-            : $"已发现 {discovered.Count} 个 claude.exe：已验签 {valid} 个。";
-        var labels = discovered.Take(6).Select(b =>
-        {
-            string version = string.IsNullOrWhiteSpace(b.Version) ? "" : " " + b.Version;
-            string status = b.SignatureValid ? "已验签" : "签名异常·已阻断";
-            return $"{b.Source}{version}（{status}）";
-        });
-        string suffix = discovered.Count > 6 ? $" 等共 {discovered.Count} 个" : "";
-        return header + "\n" + string.Join("；", labels) + suffix;
+        return invalid > 0
+            ? $"共发现 {discovered.Count} 个 claude.exe：已验签放行 {valid} 个，签名异常已阻断 {invalid} 个（异常项已置顶）。"
+            : $"共发现 {discovered.Count} 个 claude.exe：已验签放行 {valid} 个，均通过 Anthropic 官方签名校验。";
     }
     private void BlockClicked(object sender, RoutedEventArgs e) => ToggleBlock();
 
@@ -1276,10 +1508,11 @@ public partial class MainWindow : Window
 
     private void InstallClicked(object sender, RoutedEventArgs e)
     {
+        if (_controller is null) return;
         if (MessageBox.Show(this,
             "安装需要管理员权限，将给本机所有用户的 Claude 软件包和专用代理添加持久联网限制。即使退出程序，这些规则仍会保留。\n\n安装后请从已安装目录启动并按说明完成抓包验证。未验证前，Claude 可能无法联网。\n\n确认安装保护服务？",
             "安装保护服务", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-            Run(_controller!.InstallAsync);
+            Run(_controller.InstallAsync);
     }
 
     private void GuideClicked(object sender, RoutedEventArgs e)
@@ -1963,65 +2196,7 @@ public partial class MainWindow : Window
 
     private void UpdateConnectionOverview(Dashboard next, LiveStatusSnapshot? liveSnapshot)
     {
-        var current = Verified(next);
-        bool live = current is GuardState.Protected or GuardState.Audit;
-        var (guardText, guardTone) = current switch
-        {
-            GuardState.Protected => ("已保护", BadgeTone.Ok),
-            GuardState.Audit => ("隔离测试", BadgeTone.Warn),
-            GuardState.Switching => ("节点验证中", BadgeTone.Info),
-            GuardState.Blocked => ("自动阻断", BadgeTone.Error),
-            GuardState.Manual => ("手动阻断", BadgeTone.Warn),
-            _ => ("待确认", BadgeTone.Muted)
-        };
-        SetBadge(ConnGuardBadge, ConnGuardState, guardText, guardTone);
-        ConnGuardReason.Text = Display(next.Reason, "正在检查保护服务和专用通道。");
-
-        SetBadge(ConnRulesBadge, ConnRulesBadgeText, next.RulesOk ? "已确认" : "待确认", next.RulesOk ? BadgeTone.Ok : BadgeTone.Muted);
-        ConnRulesText.Text = next.RulesOk ? "持久阻断规则生效" : "未确认系统阻断规则";
-
-        if (next.ProcessOk)
-        {
-            SetBadge(ConnVerifyBadge, ConnVerifyBadgeText, "已通过", BadgeTone.Ok);
-            ConnVerifyText.Text = "当前版本抓包验收有效";
-        }
-        else if (current == GuardState.Audit)
-        {
-            SetBadge(ConnVerifyBadge, ConnVerifyBadgeText, "未验收", BadgeTone.Warn);
-            ConnVerifyText.Text = "仅供隔离环境测试";
-        }
-        else
-        {
-            SetBadge(ConnVerifyBadge, ConnVerifyBadgeText, "待确认", BadgeTone.Muted);
-            ConnVerifyText.Text = "未确认当前版本验收记录";
-        }
-
         bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
-        SetBadge(ConnTunnelBadge, ConnTunnelBadgeText, next.TunnelOk ? "已就绪" : "未就绪", next.TunnelOk ? BadgeTone.Ok : BadgeTone.Muted);
-        ConnTunnelText.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
-            : next.TunnelOk ? "本地专用通道已建立"
-            : Saved.FixedPort is >= 30000 and <= 46000 ? $"固定 127.0.0.1:{Saved.FixedPort}"
-            : "未建立";
-
-        ConnProxyText.Text = ClientLabel(Saved.Client) + " · " + ModeLabel(Saved, next.Mode);
-        ConnNodeText.Text = Display(next.Node, "未检测到");
-        if (live && !string.IsNullOrWhiteSpace(next.Location))
-        {
-            ConnLocationText.Text = next.Location;
-            ConnLocationText.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            ConnLocationText.Text = "";
-            ConnLocationText.Visibility = Visibility.Collapsed;
-        }
-
-        string ipText = live && IPAddress.TryParse(next.Ip, out var ip) ? ip.ToString() : "";
-        string countryName = LocationFormatter.CountryName(next.Country);
-        ConnExitText.Text = !live ? "未连接"
-            : ipText.Length > 0 ? $"{Display(countryName, "未知")} · {ipText}"
-            : Display(countryName, "查询中…");
-        ConnCheckedText.Text = next.CheckedAt is DateTime t ? $"最近检测 {t.ToLocalTime():MM-dd HH:mm:ss}" : "尚未检测";
 
         if (next.ClaudeRunning)
         {
@@ -2270,6 +2445,30 @@ public partial class MainWindow : Window
             ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.1.0", "v1.1.0",
                 "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0", "", "",
                 "发现新版本 v1.1.0，点击「立即更新」将下载校验并自动更新。"), userInitiated: true);
+        }
+        else if (string.Equals(tab, "0-invalid", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(tab, "0-highlight", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(tab, "4-invalid", StringComparison.OrdinalIgnoreCase))
+        {
+            int idx = tab!.StartsWith('4') ? 4 : 0;
+            _tabs[idx].IsChecked = true;
+            Update(_state with { State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 41234, ClaudeCodeAllowed = 4, ClaudeCodeInvalid = 1 });
+            RenderClaudeCodeList(
+            [
+                new(@"C:\Users\Demo\AppData\Local\Microsoft\WinGet\Links\claude.exe", false, "WinGet 链接", "", "未包含有效的 Anthropic 官方数字签名（已阻断放行）。"),
+                new(@"C:\Users\Demo\AppData\Local\Claude\claude.exe", true, "官方安装包", "2.1.159", "Anthropic, PBC"),
+                new(@"C:\Users\Demo\AppData\Local\Packages\Claude\claude.exe", true, "Desktop 内置", "2.1.325.0", "Anthropic, PBC")
+            ]);
+            if (string.Equals(tab, "0-highlight", StringComparison.OrdinalIgnoreCase))
+            {
+                CompStatusCard.BorderBrush = HighlightBorderBrush;
+                CompStatusCard.BorderThickness = new Thickness(1.6);
+            }
+            else if (idx == 4)
+            {
+                ClaudeCodeCard.BorderBrush = HighlightBorderBrush;
+                ClaudeCodeCard.BorderThickness = new Thickness(1.6);
+            }
         }
         else if (int.TryParse(tab, out int index) && index >= 0 && index < _tabs.Length)
         {

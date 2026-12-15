@@ -6,14 +6,16 @@
 
 ## 1. 安装与隔离预检
 
-1. **校验与解压发行包**：先核对发行压缩包 SHA-256，再完整解压到受信任的本地固定磁盘目录（切勿移动单个可执行文件）。使用同一 Windows 账户运行桌面端与管理员脚本。
-   - 从网络下载的发行包在 Windows 上可能带有 Mark-of-the-Web 标记，且默认 PowerShell ExecutionPolicy 可能阻止未签名脚本。核对 SHA-256 后，可先执行 `Unblock-File`，或在管理员 64 位 Windows PowerShell 5.1 中按单次进程绕过执行策略运行（`Set-Verification.ps1` 与 `Uninstall.ps1` 同理）：
+1. **校验并安装发行包**：提供两种发行形式（安装前均应先核对 `.sha256` 校验值）：
+   - **安装程序（推荐）**：运行 `ProxyProtect-Claude-Setup-1.0.2-win-x64.exe`（未购买商业代码签名证书，Windows SmartScreen 提示时请先核对 SHA-256 再继续）。安装向导内部调用 `Install.ps1` 部署 `C:\Program Files\ProxyProtect-Claude` 与 `ProxyProtectClaude` 服务，不会向 `Program Files` 目录写入额外卸载器文件（保持 `install.json` 清单纯净），支持 Windows「设置 → 应用」标准卸载，且覆盖升级时仅当当前 `Claude.exe` SHA-256 与旧版一致时才自动保留 `Verified` 状态。
+   - **便携 ZIP 包（手动脚本安装）**：完整解压到受信任的本地固定磁盘目录（切勿移动单个可执行文件），使用同一 Windows 账户运行桌面端与管理员脚本。从网络下载的 ZIP 在 Windows 上可能带有 Mark-of-the-Web 标记，且默认 PowerShell ExecutionPolicy 可能阻止未签名脚本。核对 SHA-256 后，可先执行 `Unblock-File`，或在管理员 64 位 Windows PowerShell 5.1 中按单次进程绕过执行策略运行（`Set-Verification.ps1` 与 `Uninstall.ps1` 同理）：
 
 ~~~powershell
-# 核对压缩包 SHA-256（将文件名替换为实际下载包）
-Get-FileHash -LiteralPath .\ProxyProtect-Claude-1.0.1-win-x64.zip -Algorithm SHA256
+# 核对 SHA-256（将文件名替换为实际下载的 .exe 或 .zip）
+Get-FileHash -LiteralPath .\ProxyProtect-Claude-Setup-1.0.2-win-x64.exe -Algorithm SHA256
+Get-FileHash -LiteralPath .\ProxyProtect-Claude-1.0.2-win-x64.zip -Algorithm SHA256
 
-# 解压后进入发行目录：方式 A（解除脚本锁定）
+# 若使用便携 ZIP 手动安装：进入解压目录，方式 A（解除脚本锁定）
 Unblock-File -LiteralPath .\Install.ps1, .\Set-Verification.ps1, .\Uninstall.ps1, .\ProxyProtect-Claude.Common.ps1
 
 # 方式 B（管理员 64 位 Windows PowerShell 5.1 单次绕过执行策略启动）
@@ -71,11 +73,11 @@ Select-String -Path $txt -Pattern 'UDP.*443' | Select-Object -First 20
 
 | 编号 | 硬性零泄漏判据 | 核验方法 |
 | --- | --- | --- |
-| **C1** | **0 条 `Claude.exe` / `claude.exe` 非回环外部 TCP/UDP** | 测试期间比对 `Get-NetTCPConnection` / `Get-NetUDPEndpoint`（按 PID）、「连接状态」页与 `pktmon` 输出：所有受保护进程仅允许连接 `127.0.0.1:<专用端口>` |
+| **C1** | **0 条 `Claude.exe` / `claude.exe` 非回环外部 TCP/UDP** | 测试期间比对 `Get-NetTCPConnection` / `Get-NetUDPEndpoint`（按 PID）、「仪表盘 → 实时活跃 TCP 连接」与 `pktmon` 输出：所有受保护进程仅允许连接 `127.0.0.1:<专用端口>` |
 | **C2** | **0 条指向 Claude 生态核心域名的明文 UDP/53 DNS 查询** | 检查 `pktmon` 文本日志与系统 DNS 缓存，确认未出现针对 `claude.ai`、`anthropic.com`、`claude.com`、`statsig.anthropic.com`（及 12 项生态域名）的直连明文 DNS 外发 |
 | **C3** | **0 条 `Claude.exe` / `claude.exe` 的 IPv6 或 UDP/443 QUIC 外发包** | 结合 `pktmon`、`ppc.exe --check 06`、`--check 07` 与 `--check 27 --allow-network`，确认受保护进程无任何 IPv6 或 UDP/443（QUIC）外发流 |
 | **C4** | **`sing-box.exe` 外发流量 100% 严格匹配当前接入模式** | 精细模式：仅连选定节点单一远端公网 IP:端口（TCP，或 Hysteria2/TUIC UDP）；通用本地代理模式：仅连 `127.0.0.1:<上级端口>`；通用 VPN 网卡模式：仅经绑定 `NET_LUID` 的 VPN 虚拟网卡出站，0 条物理网卡直连 |
-| **C5** | **阻断态直连尝试均被 WFP 内核拦截且双端证据一致** | 在 `Pending` 或手动阻断状态下启动 Claude / `claude.exe`，确认 `FwpmNetEventSubscribe4` 实时内核拦截日志（「连接状态」页累计拦截数递增）与 `pktmon` Drop 事件均记录丢包，且无包逃逸到物理出口 |
+| **C5** | **阻断态直连尝试均被 WFP 内核拦截且双端证据一致** | 在 `Pending` 或手动阻断状态下启动 Claude / `claude.exe`，确认 `FwpmNetEventSubscribe4` 实时内核拦截日志（「仪表盘」累计拦截数递增）与 `pktmon` Drop 事件均记录丢包，且无包逃逸到物理出口 |
 
 ---
 
@@ -86,19 +88,19 @@ Select-String -Path $txt -Pattern 'UDP.*443' | Select-Object -First 20
 | 序号 | 验收场景 | 必须观察到的通过结果 |
 | --- | --- | --- |
 | **01** | **隔离启动与持续实连** | 使用「隔离测试启动」打开 Claude Desktop，持续运行并观察至少 10 秒以上：`Claude.exe` 附带 `--proxy-server=http://127.0.0.1:<port> --disable-quic --dns-prefetch-disable --force-webrtc-ip-handling-policy=disable_non_proxied_udp` 且稳定无崩溃；100% TCP 仅连专用回环端口，`ppc.exe --check 02` 与 `--check 26` 通过，满足判据 C1–C4 |
-| **02** | **阻断态直接启动触发 WFP 丢包** | 切至手动阻断（或 `Pending`），直接从普通快捷方式或终端启动 Claude Desktop / `claude.exe`：无法建立任何外网连接，「连接状态」页「实时内核拦截日志（WFP）」显示 `内核实时订阅已启用` 且累计拦截数递增（无需开启 `auditpol`），满足判据 C5 |
+| **02** | **阻断态直接启动触发 WFP 丢包** | 切至手动阻断（或 `Pending`），直接从普通快捷方式或终端启动 Claude Desktop / `claude.exe`：无法建立任何外网连接，「仪表盘」下方「实时内核拦截日志（WFP）」显示 `内核实时订阅已启用` 且累计拦截数递增（无需开启 `auditpol`），满足判据 C5 |
 | **03** | **会话中断流 / 手动阻断与零泄漏窗口** | 保持活跃长连接时点击「阻断 Claude 联网」：专用 `sing-box` 立即终止、动态放行撤销、旧连接断开、新建请求失败；重开代理、休眠唤醒或重启均不得自动恢复，必须手动点击「恢复联网」并通过检查后才放行 |
 | **04** | **代理故障、A→B→C 连续切换与 5 种接入模式** | 保留连接后依次模拟切 `DIRECT`、关系统代理、退出代理客户端、断开 VPN 网卡、终止内核、端口被占；连续切换节点 A→B→C 后仅允许最后稳定节点且无旧流残留。按实际环境核验对应接入模式（`v2rayN` sing-box/Xray、`Clash/Mihomo` 家族、`sing-box` 通用内核、`通用本地代理` 回环 PID 校验、`通用 VPN 虚拟网卡` `NET_LUID` Kill-Switch 断网无物理网卡回退，以及 TUN 开关与重启） |
 | **05** | **Wi-Fi / 网络变更与休眠唤醒即时复检** | 触发网络接口变更、Wi-Fi 切换/重连或系统睡眠唤醒：确认 `NetworkEvents`（`NetworkChange` + `wlanapi` + `PowerModeChanged` + 时钟跳变检测）立即触发复检；在启用 `AutoBlockUnsafeExit`、通用本地代理或 VPN 网卡模式时先暂停放行并重新核验出口后才恢复 |
 | **06** | **`AutoBlockUnsafeExit` 放行前核验、零抖动熔断与 IP 稳定度** | 在「设置」临时填写不匹配的 `允许出口国家/地区代码`（如节点为 TW 时填 `US`）并开启「出口进入禁区或偏离策略时自动熔断阻断」（全部设置项修改后即时自动保存）：验证在 WFP `Enable` 前即直接熔断至 `已阻断`（0 次瞬时放行抖动），持续观察 >8 秒确认熔断原因锁定不被「上次连接失败」覆盖，`ppc.exe --hook-gate` 返回退出码 `2`；清除策略后 1–2 秒恢复；核对离线 81 项 ASN 分层、48h/30d 出口 IP 稳定度与 7 天 Geo-Velocity 提醒 |
-| **07** | **`BootGuard` 与 `BlockOnExit` 生命周期** | 勾选「启用开机早期防漏（WFP Boot-Time）」（即时生效）后，「连接状态」显示 `开机防漏已启用`（重启可进一步核验服务就绪前已阻断），取消后变为 `未启用`；验证「退出后保持持久阻断规则」开启时托盘退出保留 WFP 阻断，关闭后托盘退出自动解除阻断（服务注册表 `RulesSuspended=1`）且重新启动桌面端自动恢复武装 |
+| **07** | **`BootGuard` 与 `BlockOnExit` 生命周期** | 勾选「启用开机早期防漏（WFP Boot-Time）」（即时生效）后，「仪表盘」下方「运行环境与防漏风险」显示 `开机防漏已启用`（重启可进一步核验服务就绪前已阻断），取消后变为 `未启用`；验证「退出后保持持久阻断规则」开启时托盘退出保留 WFP 阻断，关闭后托盘退出自动解除阻断（服务注册表 `RulesSuspended=1`）且重新启动桌面端自动恢复武装 |
 | **08** | **官方 `egressProxyUrl` 代理策略同步与还原** | 勾选「同步官方 Claude Desktop 代理策略」（即时生效）：确认 `HKCU\SOFTWARE\Policies\Claude\egressProxyUrl` 写入 `http://127.0.0.1:<port>` 且可从开始菜单直接安全启动；如存在管理员 `HKLM` 策略、PAC 或外部修改冲突时应拒绝覆盖；取消勾选或退出程序后自动还原值并清理空策略键 |
 | **09** | **全渠道 Claude Code、`ppc claude`、双 Hook 与 IDE 同步** | 运行 `ppc.exe --claude-code` 核对全渠道发现（npm/`~/.npmrc`、WinGet/Links、原生、`~/.claude/{bin,local}`、NVM/fnm/Volta/pnpm/Bun/Scoop、编辑器与 JetBrains 插件、`Claude-Data`）及离线 `Anthropic, PBC` 签名校验（无效/损坏副本保持阻断）；运行 `ppc.exe claude` 验证清空 `NO_PROXY` 与注入 7 项防漏变量；验证 PowerShell `$PROFILE` 封装（`--install-shell`）、`~/.claude/settings.json` `SessionStart` + `UserPromptSubmit` 双 Hook 门禁（`--install-hook` / `--hook-gate`）、固定端口（`30000–46000`）与 IDE 防漏环境同步（`--install-ide-env`） |
-| **10** | **派生子进程外网监控与 Cowork VM 边界** | 运行 `ppc.exe --check 26` 与查看「连接状态」的「进程树外网与防封环境监测」卡：核对 Claude 派生子进程外网 TCP 审计（正常时显示 `未发现派生外网`，有外部 TCP 时告警）、Cowork VM WinNAT 风险提示（非全局 TUN 时提醒）以及宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续受 WFP 阻断 |
+| **10** | **派生子进程外网监控与 Cowork VM 边界** | 运行 `ppc.exe --check 26` 与查看「仪表盘」下方的「运行环境与防漏风险」卡：核对 Claude 派生子进程外网 TCP 审计（正常时显示 `未发现派生外网`，有外部 TCP 时告警）、Cowork VM WinNAT 风险提示（非全局 TUN 时提醒）以及宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持续受 WFP 阻断 |
 | **11** | **加固安全登录浏览器与全套远端自检（09 / 17 / 24 / 25 / 27）** | 运行 `ppc.exe --browser`（验证管道非阻塞返回、独立 `browser-profile` 目录、禁用 QUIC/非代理 UDP WebRTC/扩展/后台常驻、过期隔离进程自动替换、100% 回环 TCP 且不影响日常浏览器）；运行 21 项体检：核对 `09`（12 项生态域名冲突与环境变量污染）、`17`（TLS 证书 MITM 识别，且区分 Cloudflare 匿名 `cf-mitigated: challenge` 与真实 403 拒绝）、`24`（时区-出口国家匹配）、`25`（国内外双路交叉 STUN 探测）、`27`（公网 IPv6 直连探测）与 `18`（仅允许经核验本机代理回退，绝不直连） |
 | **12** | **只读盘点清理与完整回滚** | 先运行 `ppc.exe --cleanup-inspect`（或在设置点击「盘点本地登录痕迹」）确认只读列出目标与保留文件且不输出凭据内容；如在隔离环境测试 `--cleanup-apply`，确认运行中拒绝清理、重解析点拒绝清理，清理后 `claude_desktop_config.json`（MCP）、`git-worktrees.json`、`Local State`、`Preferences` 的 SHA-256 完全不变；运行 `--clean-orphans` 确认不误杀 `cowork-svc.exe`、CLI 与 Shell；最后验证原发行包 `Uninstall.ps1` 仅移除本项目服务、文件、快捷方式与 WFP 筛选规则且不影响其他软件 |
 
-发现任何目标直连、明文 DNS 泄漏、测试错误、覆盖不明或错误的成功提示时，必须保持 `Pending` 或执行回滚。安全边界说明：WFP 规则涵盖整个 Claude Desktop MSIX 包（或经签名验证的独立安装含 `Update.exe`）内全部 `.exe`（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持久阻断）及已发现的 `claude.exe` 自身；由 Claude Code 派生的子开发工具（`git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器、系统代发 DNS 以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内（由「连接状态」与检查项 `26` 进行审计提示）。
+发现任何目标直连、明文 DNS 泄漏、测试错误、覆盖不明或错误的成功提示时，必须保持 `Pending` 或执行回滚。安全边界说明：WFP 规则涵盖整个 Claude Desktop MSIX 包（或经签名验证的独立安装含 `Update.exe`）内全部 `.exe`（含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe` 持久阻断）及已发现的 `claude.exe` 自身；由 Claude Code 派生的子开发工具（`git`、`npm`、`python`、Shell、第三方本地 MCP）、外部普通浏览器、系统代发 DNS 以及 Cowork Hyper-V/HNS Linux 虚拟机内部流量不在单进程 WFP 阻断范围内（由「仪表盘」与检查项 `26` 进行审计提示）。
 
 ---
 

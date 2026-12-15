@@ -84,3 +84,38 @@ jobs:
           if ($hasErrors) {
             exit 1
           }
+
+      - name: Validate Inno Setup installer script
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            foreach ($cand in @(
+              (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+              (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+            )) {
+              if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            throw 'ISCC.exe not found on windows-latest runner.'
+          }
+          [xml]$props = [IO.File]::ReadAllText('Directory.Build.props')
+          $ver = $props.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+          $stage = Join-Path $env:RUNNER_TEMP ('iss-check-' + [Guid]::NewGuid().ToString('N'))
+          $outDir = Join-Path $env:RUNNER_TEMP ('iss-out-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path (Join-Path $stage 'app') -Force | Out-Null
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $stage 'app\stub.txt') -Value 'ci'
+          try {
+            & $iscc '/Qp' "/DAppVersion=$ver" "/DSourceDir=$stage" "/DOutputDir=$outDir" '/DOutputBase=ProxyProtect-Claude-Setup-ci-win-x64' 'tools\ProxyProtect-Claude.iss'
+            if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit $LASTEXITCODE" }
+            $exe = Join-Path $outDir 'ProxyProtect-Claude-Setup-ci-win-x64.exe'
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Installer output missing: $exe" }
+            Write-Host "OK Inno Setup: $exe ($((Get-Item -LiteralPath $exe).Length) bytes)"
+          } finally {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue
+          }

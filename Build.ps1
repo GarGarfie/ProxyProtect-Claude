@@ -1,6 +1,10 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$TestOnly)
+param(
+    [switch]$TestOnly,
+    [switch]$SkipInstaller,
+    [switch]$RequireInstaller
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -82,6 +86,45 @@ try {
     $sha = (Get-FileHash "$folder.zip").Hash.ToLowerInvariant()
     [IO.File]::WriteAllText("$folder.zip.sha256", "$sha  $([IO.Path]::GetFileName($folder)).zip" + [Environment]::NewLine)
     Write-Host "Release package: $folder.zip"
+
+    if (-not $SkipInstaller) {
+        $iscc = $null
+        $isccCmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+        if ($null -ne $isccCmd) {
+            $iscc = $isccCmd.Source
+        } else {
+            $isccCandidates = @(
+                (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+                (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+                (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+            )
+            foreach ($cand in $isccCandidates) {
+                if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+                    $iscc = $cand
+                    break
+                }
+            }
+        }
+        if ($null -eq $iscc) {
+            if ($RequireInstaller) {
+                throw 'Inno Setup 6 (ISCC.exe) not found. Install JRSoftware.InnoSetup or omit -RequireInstaller.'
+            }
+            Write-Warning 'Inno Setup 6 (ISCC.exe) not found; skipping .exe installer build. Pass -SkipInstaller to silence this warning.'
+        } else {
+            $issPath = Join-Path $PSScriptRoot 'tools\ProxyProtect-Claude.iss'
+            $folderLeaf = [IO.Path]::GetFileName($folder)
+            $setupBase = $folderLeaf -replace '^ProxyProtect-Claude-', 'ProxyProtect-Claude-Setup-'
+            & $iscc '/Qp' "/DAppVersion=$version" "/DSourceDir=$folder" "/DOutputDir=$out" "/DOutputBase=$setupBase" $issPath
+            if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit $LASTEXITCODE" }
+            $setupExe = Join-Path $out "$setupBase.exe"
+            if (-not (Test-Path -LiteralPath $setupExe -PathType Leaf)) {
+                throw "Expected installer output not found: $setupExe"
+            }
+            $setupSha = (Get-FileHash -LiteralPath $setupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$setupExe.sha256", "$setupSha  $setupBase.exe" + [Environment]::NewLine)
+            Write-Host "Installer package: $setupExe"
+        }
+    }
 }
 finally {
     if (-not $stageMoved -and (Test-Path -LiteralPath $stage)) {
