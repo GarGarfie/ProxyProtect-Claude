@@ -393,6 +393,7 @@ internal sealed class GuardService : ServiceBase
             PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
         while (!stop.IsCancellationRequested)
         {
+            bool authorized = false;
             try
             {
                 using var pipe = NamedPipeServerStreamAcl.Create(GuardProtocol.Pipe, PipeDirection.InOut, 1,
@@ -400,10 +401,20 @@ internal sealed class GuardService : ServiceBase
                 await pipe.WaitForConnectionAsync(stop.Token);
                 if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid) &&
                     MatchesProcess(pid, Path.Combine(GuardProtocol.Home, "app", "ProxyProtect-Claude.exe")))
+                {
+                    authorized = true;
                     await Serve(pipe);
+                }
             }
-            catch (Exception) when (!stop.IsCancellationRequested) { await Task.Delay(35); }
-            catch (OperationCanceledException) { break; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+            catch (Exception) when (!stop.IsCancellationRequested)
+            {
+                if (!authorized)
+                {
+                    try { await Task.Delay(35, stop.Token); }
+                    catch (OperationCanceledException) { break; }
+                }
+            }
             finally
             {
                 try { lock (stateSync) guard!.Block(); }

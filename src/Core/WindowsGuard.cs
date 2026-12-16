@@ -228,42 +228,108 @@ internal sealed class WindowsGuard : IGuardChannel
         finally { CloseServiceHandle(manager); }
     }
 
-    private void Connect()
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPipeBusy = 231;
+
+    private static bool TryQueryRunningServicePid(out uint pid)
     {
+        pid = 0;
         var status = new uint[9];
         var manager = OpenSCManagerW(null, null, 1);
-        if (manager == 0) throw new IOException();
+        if (manager == 0) return false;
         try
         {
             var service = OpenServiceW(manager, GuardProtocol.Service, 4);
-            if (service == 0) throw new IOException();
+            if (service == 0) return false;
             try
             {
-                if (!QueryServiceStatusEx(service, 0, status, 36, out _) || status[1] != 4) throw new IOException();
+                if (!QueryServiceStatusEx(service, 0, status, 36, out _) || status[1] != 4 || status[7] == 0)
+                    return false;
+                pid = status[7];
+                return true;
             }
             finally { CloseServiceHandle(service); }
         }
         finally { CloseServiceHandle(manager); }
-        pipe = OpenVerifiedPipe(GuardProtocol.Pipe, status[7]);
     }
 
-    internal static NamedPipeClientStream OpenVerifiedPipe(string name, uint expectedPid)
+    internal static bool IsTransientPipeError(int win32Error) =>
+        win32Error is ErrorFileNotFound or ErrorPipeBusy;
+
+    internal static bool TryOpenVerifiedPipe(string name, uint expectedPid, out NamedPipeClientStream? stream, out int win32Error)
     {
+        stream = null;
+        win32Error = 0;
         // Do not request FILE_CREATE_PIPE_INSTANCE or allow server impersonation.
         var h = CreateFileW(@"\\.\pipe\" + name, 0x100003, 0, IntPtr.Zero, 3, 0x40110000, IntPtr.Zero);
-        if (h.IsInvalid || !GetNamedPipeServerProcessId(h, out uint pid) || pid != expectedPid)
-        { h.Dispose(); throw new IOException(); }
-        return new NamedPipeClientStream(PipeDirection.InOut, true, true, h);
+        if (h.IsInvalid)
+        {
+            win32Error = Marshal.GetLastWin32Error();
+            h.Dispose();
+            return false;
+        }
+        if (!GetNamedPipeServerProcessId(h, out uint pid) || pid != expectedPid)
+        {
+            h.Dispose();
+            return false;
+        }
+        stream = new NamedPipeClientStream(PipeDirection.InOut, true, true, h);
+        return true;
+    }
+
+    internal static NamedPipeClientStream OpenVerifiedPipe(string name, uint expectedPid) =>
+        TryOpenVerifiedPipe(name, expectedPid, out var stream, out _) && stream is not null
+            ? stream
+            : throw new IOException();
+
+    internal static async Task<T> ConnectWithRetryAsync<T>(
+        Func<(bool Running, uint Pid)> queryService,
+        Func<uint, (T? Stream, int Win32Error)> openPipe,
+        CancellationToken token,
+        int maxWaitMs = 1500,
+        int retryDelayMs = 40) where T : class
+    {
+        long deadline = Environment.TickCount64 + Math.Max(0, maxWaitMs);
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var (running, expectedPid) = queryService();
+            if (!running || expectedPid == 0)
+                throw new IOException("Guard service is not running.");
+            var (stream, err) = openPipe(expectedPid);
+            if (stream is not null)
+                return stream;
+            if (!IsTransientPipeError(err))
+                throw new IOException($"Pipe open failed (Win32 {err}).");
+            long remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0)
+                throw new IOException($"Pipe open timed out (Win32 {err}).");
+            await Task.Delay((int)Math.Min(retryDelayMs, remaining), token);
+        }
+    }
+
+    private async Task ConnectAsync(CancellationToken token)
+    {
+        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        connectCts.CancelAfter(1500);
+        pipe = await ConnectWithRetryAsync(
+            () => TryQueryRunningServicePid(out uint pid) ? (true, pid) : (false, 0u),
+            expectedPid => TryOpenVerifiedPipe(GuardProtocol.Pipe, expectedPid, out var stream, out int err)
+                ? (stream, 0)
+                : (null, err),
+            connectCts.Token,
+            maxWaitMs: 1500,
+            retryDelayMs: 40);
     }
 
     public async Task<Reply> Send(Request q, CancellationToken token)
     {
         try
         {
-            if (pipe is null && q.Op is "Block" or "Release") Connect();
+            if (pipe is null && q.Op is "Block" or "Release") await ConnectAsync(token);
             if (pipe is null) throw new IOException();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(q.Op is "Block" or "Prepare" or "Release" ? 2500 : 1500);
+            timeout.CancelAfter(q.Op == "Release" ? 4000 : q.Op is "Block" or "Prepare" ? 2500 : 1500);
             await GuardProtocol.Write(pipe, q, timeout.Token);
             var result = await GuardProtocol.Read<Reply>(pipe, timeout.Token);
             if (!result.Ok) throw new IOException();

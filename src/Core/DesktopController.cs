@@ -5,7 +5,7 @@ namespace RouteProtect.Core;
 public sealed partial class DesktopController : IDisposable
 {
     private readonly Storage store;
-    private readonly Session session = new();
+    private readonly Session session;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly CancellationTokenSource stop = new();
@@ -17,6 +17,7 @@ public sealed partial class DesktopController : IDisposable
     private long liveCodeExpires, hygieneExpires, nextEventsFetch;
     private long childAlertsExpires, coworkExpires, envPollutionExpires, desktopPolicyExpires, exitHistoryExpires;
     private int liveCodeRefreshing, hygieneRefreshing, childAlertsRefreshing, coworkRefreshing, envPollutionRefreshing, desktopPolicyRefreshing, exitHistoryRefreshing;
+    private int releasing;
     private bool coworkCachedTun;
     private int hygienePort = -1;
     private HygieneReport hygieneCache = new(false, true, 0, 0, "");
@@ -39,9 +40,10 @@ public sealed partial class DesktopController : IDisposable
     public IReadOnlyList<LogEntry> Logs => store.Read();
     public event Action<Dashboard>? Changed;
     public DesktopController() : this(new Storage(), autoDetectOnFirstRun: true, syncLanguageOnInit: true) { }
-    internal DesktopController(Storage storage, bool autoDetectOnFirstRun = false, bool syncLanguageOnInit = false)
+    internal DesktopController(Storage storage, bool autoDetectOnFirstRun = false, bool syncLanguageOnInit = false, Session? session = null)
     {
         store = storage;
+        this.session = session ?? new Session();
         var saved = store.Load();
         Settings = saved.Settings;
         manual = saved.Manual;
@@ -108,6 +110,11 @@ public sealed partial class DesktopController : IDisposable
             desktopPolicyExpires = 0;
         }
         ResetLocalizedCacheDefaults();
+        Wake();
+    }
+
+    private void Wake()
+    {
         try { wake.Release(); } catch (SemaphoreFullException) { }
     }
 
@@ -124,9 +131,10 @@ public sealed partial class DesktopController : IDisposable
     {
         InvalidateResults();
         session.NotifyNetworkChanged(reason);
-        if (!session.Live || Settings.AutoBlockUnsafeExit || Settings.Client is "LocalProxy" or "VpnInterface")
+        if (Volatile.Read(ref releasing) == 0 &&
+            (!session.Live || Settings.AutoBlockUnsafeExit || Settings.Client is "LocalProxy" or "VpnInterface"))
             Interrupt();
-        try { wake.Release(); } catch (SemaphoreFullException) { }
+        Wake();
     }
 
     private void StopNetworkEvents()
@@ -163,10 +171,27 @@ public sealed partial class DesktopController : IDisposable
         {
             while (!stop.IsCancellationRequested)
             {
+                if (Volatile.Read(ref releasing) != 0)
+                {
+                    await wake.WaitAsync(100, stop.Token);
+                    continue;
+                }
                 long start = Environment.TickCount64;
                 await gate.WaitAsync(stop.Token);
-                try { await Check(false); }
+                bool skipped = false;
+                try
+                {
+                    if (Volatile.Read(ref releasing) != 0)
+                        skipped = true;
+                    else
+                        await Check(false);
+                }
                 finally { gate.Release(); }
+                if (skipped)
+                {
+                    await wake.WaitAsync(100, stop.Token);
+                    continue;
+                }
                 int interval = session.Live || configured || Current.RulesOk ? 500 : 3000;
                 await wake.WaitAsync((int)Math.Clamp(start + interval - Environment.TickCount64, 40, interval), stop.Token);
             }
@@ -908,14 +933,32 @@ public sealed partial class DesktopController : IDisposable
 
     public async Task<ExitReleaseResult> ReleaseOnExitAsync(CancellationToken token = default)
     {
-        Interrupt();
+        if (Interlocked.CompareExchange(ref releasing, 1, 0) != 0)
+            return new(false, false, L10n.T("正在解除系统阻断规则，请稍候。", "Releasing system block rules, please wait.", "Снятие системных правил блокировки уже выполняется."));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(4));
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
         bool acquired = false;
         try
         {
-            await gate.WaitAsync(timeout.Token);
-            acquired = true;
+            using (var drain = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token))
+            {
+                drain.CancelAfter(800);
+                try
+                {
+                    await gate.WaitAsync(drain.Token);
+                    acquired = true;
+                }
+                catch (OperationCanceledException) when (!timeout.Token.IsCancellationRequested)
+                {
+                    // Slow in-flight check exceeded graceful drain window; fall back to Interrupt().
+                }
+            }
+            if (!acquired)
+            {
+                Interrupt();
+                await gate.WaitAsync(timeout.Token);
+                acquired = true;
+            }
             var result = await session.ReleaseAsync(timeout.Token);
             if (result.Ok)
             {
@@ -932,6 +975,11 @@ public sealed partial class DesktopController : IDisposable
         finally
         {
             if (acquired) gate.Release();
+            if (!stop.IsCancellationRequested)
+            {
+                Volatile.Write(ref releasing, 0);
+                Wake();
+            }
         }
     }
 

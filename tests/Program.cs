@@ -509,6 +509,226 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
             failedProbe.Reason.Contains("连通性检测失败"),
             "2 consecutive periodic probe failures must fail closed");
     }
+
+    // a) Session.ReleaseAsync retries once on stale-pipe drop, does not retry when disconnected or service stopped
+    {
+        var staleGuard = new SimulatedGuard { FailReleaseCount = 1 };
+        var staleEnv = new SimulatedEnvironment { ServiceOnline = true };
+        using var staleSession = new Session(staleGuard, staleEnv);
+        Check((await staleSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "stale release startup");
+        Check((await staleSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected && staleGuard.Connected,
+            "stale release expected connected guard");
+        var rel = await staleSession.ReleaseAsync(default);
+        Check(rel.Ok && !rel.ServiceUnavailable && staleGuard.ReleaseAttempts == 2,
+            "Session.ReleaseAsync should retry once when pre-existing connected pipe drops mid-Release");
+
+        // When pipe was NOT previously connected, ReleaseAsync must not do a redundant outer retry
+        var freshGuard = new SimulatedGuard { FailReleaseCount = 1 };
+        var freshEnv = new SimulatedEnvironment { ServiceOnline = true };
+        using var freshSession = new Session(freshGuard, freshEnv);
+        Check(!freshGuard.Connected, "fresh guard should start disconnected");
+        var freshRel = await freshSession.ReleaseAsync(default);
+        Check(!freshRel.Ok && freshGuard.ReleaseAttempts == 1,
+            "Session.ReleaseAsync should not outer-retry when pipe was not previously connected");
+
+        // When service is stopped after stale drop, must not retry
+        var stoppedGuard = new SimulatedGuard { FailReleaseCount = 1 };
+        var stoppedEnv = new SimulatedEnvironment { ServiceOnline = true };
+        using var stoppedSession = new Session(stoppedGuard, stoppedEnv);
+        Check((await stoppedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "stopped release startup");
+        stoppedEnv.ServiceOnline = false;
+        var stoppedRel = await stoppedSession.ReleaseAsync(default);
+        Check(!stoppedRel.Ok && stoppedGuard.ReleaseAttempts == 1,
+            "Session.ReleaseAsync should not retry when service is no longer running");
+    }
+
+    // b) WindowsGuard.ConnectWithRetryAsync retries transient Win32 2/231 and fails fast on 5 / PID mismatch / stopped service
+    {
+        int attempts = 0;
+        var errors = new Queue<int>([2, 231, 2]);
+        var opened = await WindowsGuard.ConnectWithRetryAsync(
+            () => (true, 4242u),
+            pid =>
+            {
+                attempts++;
+                Check(pid == 4242u, "expected verified SCM PID");
+                return errors.Count > 0 ? ((string?)null, errors.Dequeue()) : ("pipe-ok", 0);
+            },
+            default,
+            maxWaitMs: 1500,
+            retryDelayMs: 10);
+        Check(opened == "pipe-ok" && attempts == 4, "ConnectWithRetryAsync did not recover from transient Win32 2/231");
+
+        // ERROR_ACCESS_DENIED (5) must fail fast on attempt 1
+        int deniedAttempts = 0;
+        bool deniedThrew = false;
+        try
+        {
+            await WindowsGuard.ConnectWithRetryAsync<string>(
+                () => (true, 4242u),
+                _ => { deniedAttempts++; return (null, 5); },
+                default,
+                maxWaitMs: 1500,
+                retryDelayMs: 10);
+        }
+        catch (IOException) { deniedThrew = true; }
+        Check(deniedThrew && deniedAttempts == 1, "ConnectWithRetryAsync must fail fast on ERROR_ACCESS_DENIED (5)");
+
+        // PID verification failure (Win32Error == 0, stream == null) must fail fast on attempt 1
+        int pidMismatchAttempts = 0;
+        bool pidMismatchThrew = false;
+        try
+        {
+            await WindowsGuard.ConnectWithRetryAsync<string>(
+                () => (true, 4242u),
+                _ => { pidMismatchAttempts++; return (null, 0); },
+                default,
+                maxWaitMs: 1500,
+                retryDelayMs: 10);
+        }
+        catch (IOException) { pidMismatchThrew = true; }
+        Check(pidMismatchThrew && pidMismatchAttempts == 1, "ConnectWithRetryAsync must fail fast on PID verification mismatch");
+
+        // Stopped service must fail fast on attempt 1 without touching pipe
+        int stoppedQueryCount = 0, stoppedOpenCount = 0;
+        bool stoppedThrew = false;
+        try
+        {
+            await WindowsGuard.ConnectWithRetryAsync<string>(
+                () => { stoppedQueryCount++; return (false, 0u); },
+                _ => { stoppedOpenCount++; return ("never", 0); },
+                default,
+                maxWaitMs: 1500,
+                retryDelayMs: 10);
+        }
+        catch (IOException) { stoppedThrew = true; }
+        Check(stoppedThrew && stoppedQueryCount == 1 && stoppedOpenCount == 0,
+            "ConnectWithRetryAsync must fail fast when service is stopped");
+    }
+
+    // c) DesktopController ReleaseOnExitAsync graceful drain, slow-check Interrupt fallback, and failure recovery
+    {
+        var drainDir = Directory.CreateTempSubdirectory("rp-exit-drain-");
+        try
+        {
+            // Case 1: Fast in-flight Check(false) drains cleanly without cancelling or disposing live pipe
+            {
+                var sub = Directory.CreateDirectory(Path.Combine(drainDir.FullName, "fast"));
+                var s = new Storage(sub.FullName);
+                s.Save(new Settings(), false);
+                var g = new SimulatedGuard();
+                int reads = 0;
+                bool fastCancelled = false;
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var e = new SimulatedEnvironment
+                {
+                    AsyncRead = async (node, ct) =>
+                    {
+                        int n = Interlocked.Increment(ref reads);
+                        if (n == 4)
+                        {
+                            entered.TrySetResult();
+                            try { await Task.Delay(120, ct); }
+                            catch (OperationCanceledException) { fastCancelled = true; throw; }
+                        }
+                        return new ProxySnapshot
+                        {
+                            Node = node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = node,
+                            Outbound = new JsonObject { ["type"] = "shadowsocks", ["server"] = "1.1.1.1", ["server_port"] = 443 }
+                        };
+                    }
+                };
+                using var sess = new Session(g, e);
+                using var ctrl = new DesktopController(s, session: sess);
+                ctrl.Start();
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var res = await ctrl.ReleaseOnExitAsync();
+                Check(res.Ok && !fastCancelled && g.ReleaseSawConnected && g.DisposeCountBeforeRelease == 0 && g.ReleaseAttempts == 1,
+                    $"fast drain failed: ok={res.Ok} cancelled={fastCancelled} sawConn={g.ReleaseSawConnected} dispBefore={g.DisposeCountBeforeRelease} attempts={g.ReleaseAttempts}");
+            }
+
+            // Case 2: Slow/hung in-flight Check(false) falls back to Interrupt() after 800ms drain and releases cleanly
+            {
+                var sub = Directory.CreateDirectory(Path.Combine(drainDir.FullName, "slow"));
+                var s = new Storage(sub.FullName);
+                s.Save(new Settings(), false);
+                var g = new SimulatedGuard();
+                int reads = 0;
+                bool slowCancelled = false;
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var e = new SimulatedEnvironment
+                {
+                    AsyncRead = async (node, ct) =>
+                    {
+                        int n = Interlocked.Increment(ref reads);
+                        if (n == 4)
+                        {
+                            entered.TrySetResult();
+                            try { await Task.Delay(TimeSpan.FromSeconds(5), ct); }
+                            catch (OperationCanceledException) { slowCancelled = true; throw; }
+                        }
+                        return new ProxySnapshot
+                        {
+                            Node = node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = node,
+                            Outbound = new JsonObject { ["type"] = "shadowsocks", ["server"] = "1.1.1.1", ["server_port"] = 443 }
+                        };
+                    }
+                };
+                using var sess = new Session(g, e);
+                using var ctrl = new DesktopController(s, session: sess);
+                ctrl.Start();
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var sw = Stopwatch.StartNew();
+                var res = await ctrl.ReleaseOnExitAsync();
+                sw.Stop();
+                Check(res.Ok && slowCancelled && sw.ElapsedMilliseconds >= 650 && sw.ElapsedMilliseconds < 4000 && g.ReleaseAttempts == 1,
+                    $"slow drain fallback failed: ok={res.Ok} cancelled={slowCancelled} elapsed={sw.ElapsedMilliseconds}ms attempts={g.ReleaseAttempts}");
+            }
+
+            // Case 3: Failed ReleaseAsync resets releasing=0 and resumes Watch() monitoring cleanly
+            {
+                var sub = Directory.CreateDirectory(Path.Combine(drainDir.FullName, "recover"));
+                var s = new Storage(sub.FullName);
+                s.Save(new Settings(), false);
+                var g = new SimulatedGuard { FailReleaseCount = 10 };
+                int reads = 0;
+                var firstProtected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var resumedRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                int failMarker = 0;
+                var e = new SimulatedEnvironment
+                {
+                    AsyncRead = (node, _) =>
+                    {
+                        int n = Interlocked.Increment(ref reads);
+                        int marker = Volatile.Read(ref failMarker);
+                        if (marker > 0 && n > marker) resumedRead.TrySetResult();
+                        return Task.FromResult(new ProxySnapshot
+                        {
+                            Node = node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = node,
+                            Outbound = new JsonObject { ["type"] = "shadowsocks", ["server"] = "1.1.1.1", ["server_port"] = 443 }
+                        });
+                    }
+                };
+                using var sess = new Session(g, e);
+                using var ctrl = new DesktopController(s, session: sess);
+                ctrl.Changed += d => { if (d.State == GuardState.Protected) firstProtected.TrySetResult(); };
+                ctrl.Start();
+                await firstProtected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var failedRes = await ctrl.ReleaseOnExitAsync();
+                Check(!failedRes.Ok, "expected failed release when guard rejects Release");
+                Volatile.Write(ref failMarker, Volatile.Read(ref reads));
+                await resumedRead.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                g.FailReleaseCount = 0;
+                var retryRes = await ctrl.ReleaseOnExitAsync();
+                Check(retryRes.Ok, "expected subsequent ReleaseOnExitAsync to succeed after recovery");
+            }
+        }
+        finally
+        {
+            try { drainDir.Delete(recursive: true); } catch { }
+        }
+    }
+    Console.WriteLine("PASS exit release retry, WindowsGuard pipe-open retry, and DesktopController drain/recovery");
 }
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
@@ -640,9 +860,26 @@ sealed class SimulatedGuard : IGuardChannel
     public bool BootGuardActive;
     public string LastOp = "";
     public Request? LastPrepare;
+    public int ReleaseAttempts, FailReleaseCount, DisposeCalls, DisposeCountBeforeRelease;
+    public bool ReleaseSawConnected;
     public Task<Reply> Send(Request req, CancellationToken token)
     {
         if (!Available) { Dispose(); throw new IOException(); }
+        if (req.Op == "Release")
+        {
+            if (ReleaseAttempts == 0)
+            {
+                ReleaseSawConnected = Connected;
+                DisposeCountBeforeRelease = DisposeCalls;
+            }
+            ReleaseAttempts++;
+            if (FailReleaseCount > 0)
+            {
+                FailReleaseCount--;
+                Dispose();
+                throw new IOException("simulated stale pipe drop on Release");
+            }
+        }
         Connected = true;
         LastOp = req.Op;
         if (req.Op == "Events")
@@ -655,7 +892,7 @@ sealed class SimulatedGuard : IGuardChannel
         return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, "current", Mode == "Ready",
             ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed));
     }
-    public void Dispose() { Enabled = false; Connected = false; }
+    public void Dispose() { DisposeCalls++; Enabled = false; Connected = false; }
 }
 sealed class SimulatedEnvironment : SessionEnvironment
 {
@@ -675,6 +912,7 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public bool Direct, Flapping, Running, CodeRunning, FailStartOnce, ServiceOnline = true;
     public int LastPort, RouteCalls;
     public Func<string, ProxySnapshot>? SnapshotFactory;
+    public Func<string, CancellationToken, Task<ProxySnapshot>>? AsyncRead;
     public IReadOnlyList<ClaudeCodeBinary> DiscoveredCode = [];
     public Func<(string Ip, string Country)>? NextLookup;
     public Func<bool>? NextProbe;
@@ -692,6 +930,7 @@ sealed class SimulatedEnvironment : SessionEnvironment
     {
         if (Direct) throw new AdapterError("direct");
         if (Flapping && Worker?.Healthy == true) Node = "D";
+        if (AsyncRead is not null) return AsyncRead(Node, token);
         if (SnapshotFactory is not null) return Task.FromResult(SnapshotFactory(Node));
         return Task.FromResult(new ProxySnapshot { Node = Node, Mode = "Rule", ApiPort = 1, Port = 2, Revision = Node,
             Outbound = new JsonObject { ["type"] = "shadowsocks", ["server"] = "1.1.1.1", ["server_port"] = 443 } });

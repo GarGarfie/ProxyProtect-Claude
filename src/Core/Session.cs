@@ -431,7 +431,18 @@ internal sealed class Session : IDisposable
         }
         try
         {
-            var reply = await guard.Send(new("Release"), token);
+            bool wasConnected = guard.Connected;
+            Reply reply;
+            try
+            {
+                reply = await guard.Send(new("Release"), token);
+            }
+            catch (Exception) when (wasConnected && !token.IsCancellationRequested && environment.ServiceRunning())
+            {
+                // If an existing pipe closed right before Release was sent, retry once on a fresh connection.
+                guard.Dispose();
+                reply = await guard.Send(new("Release"), token);
+            }
             guard.Dispose();
             baseline = null;
             return reply.Ok
