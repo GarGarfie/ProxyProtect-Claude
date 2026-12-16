@@ -119,193 +119,57 @@ internal static class TrafficMonitor
     }
 
     private const int ErrorAccessDenied = 5;
-    private const uint Th32csSnapProcess = 0x00000002;
-    private static readonly object PackageExeCacheSync = new();
-    private static string? cachedPackageExeKey;
-    private static long cachedPackageExeExpires;
-    private static string[] cachedPackageExeNames = [];
+    private const int ErrorInvalidParameter = 87;
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct ProcessEntry32W
+    // Image paths of PIDs that currently own active TCP sockets. A PID that has no active
+    // socket in the latest pass is evicted at commit, so a recycled PID is always re-resolved.
+    internal sealed class ActiveSocketPathCache
     {
-        public uint DwSize;
-        public uint CntUsage;
-        public uint Th32ProcessID;
-        public IntPtr Th32DefaultHeapID;
-        public uint Th32ModuleID;
-        public uint CntThreads;
-        public uint Th32ParentProcessID;
-        public int PcPriClassBase;
-        public uint DwFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string SzExeFile;
-    }
+        private readonly object sync = new();
+        private Dictionary<int, string> current = new();
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
+        internal int Count { get { lock (sync) return current.Count; } }
 
-    internal static Dictionary<int, string>? SnapshotProcessNames()
-    {
-        IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
-        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
-            return null;
-        var map = new Dictionary<int, string>();
-        try
+        internal Pass BeginPass()
         {
-            var entry = new ProcessEntry32W { DwSize = (uint)Marshal.SizeOf<ProcessEntry32W>() };
-            if (!Process32FirstW(snap, ref entry)) return null;
-            do
+            Dictionary<int, string> previous;
+            lock (sync) previous = current;
+            return new Pass(this, previous);
+        }
+
+        internal sealed class Pass
+        {
+            private readonly ActiveSocketPathCache owner;
+            private readonly Dictionary<int, string> previous;
+            private readonly Dictionary<int, string> next = new();
+
+            internal Pass(ActiveSocketPathCache owner, Dictionary<int, string> previous)
             {
-                int pid = unchecked((int)entry.Th32ProcessID);
-                if (pid <= 4) continue;
-                map[pid] = entry.SzExeFile ?? "";
+                this.owner = owner;
+                this.previous = previous;
             }
-            while (Process32NextW(snap, ref entry));
-            return map;
-        }
-        catch { return null; }
-        finally { CloseHandle(snap); }
-    }
 
-    internal static HashSet<string> BuildCandidateExeNames(
-        string claudePath,
-        IEnumerable<string>? allowedClaudeCode = null,
-        IEnumerable<string>? blockedClaudeCode = null,
-        IEnumerable<string>? packageHelperNames = null)
-    {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "Claude.exe",
-            "sing-box.exe",
-            "chrome-native-host.exe",
-            "github-mcp-server.exe",
-            "crashpad-handler.exe",
-            "crashpad_handler.exe",
-            "claude-make-data-folder.exe",
-            "cowork-svc.exe",
-            "Update.exe"
-        };
-        static void AddPathName(HashSet<string> set, string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            try
+            // alwaysLive PIDs (the dedicated worker) are re-resolved on every pass and never cached.
+            internal string? Resolve(int pid, bool alwaysLive, Func<int, string?> resolver)
             {
-                string file = Path.GetFileName(path.Trim());
-                if (file.Length > 0) set.Add(file);
-            }
-            catch { }
-        }
-        AddPathName(names, claudePath);
-        AddPathName(names, GuardProtocol.Worker);
-        if (allowedClaudeCode is not null) foreach (var p in allowedClaudeCode) AddPathName(names, p);
-        if (blockedClaudeCode is not null) foreach (var p in blockedClaudeCode) AddPathName(names, p);
-        if (packageHelperNames is not null)
-        {
-            foreach (var h in packageHelperNames)
-                if (!string.IsNullOrWhiteSpace(h)) names.Add(h.Trim());
-        }
-        return names;
-    }
-
-    internal static bool ShouldInspectPid(int pid, int workerPid,
-        IReadOnlyDictionary<int, string>? pidNames, IReadOnlySet<string> candidateNames)
-    {
-        if (workerPid > 4 && pid == workerPid) return true;
-        if (pidNames is null) return true;
-        if (!pidNames.TryGetValue(pid, out var exeName)) return true;
-        if (candidateNames.Contains(exeName)) return true;
-        return exeName.StartsWith("claude-ssh-", StringComparison.OrdinalIgnoreCase) &&
-               exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string[] CachedPackageExeNames(string claudePath)
-    {
-        string key = claudePath ?? "";
-        long now = Environment.TickCount64;
-        lock (PackageExeCacheSync)
-        {
-            if (string.Equals(cachedPackageExeKey, key, StringComparison.OrdinalIgnoreCase) &&
-                now < cachedPackageExeExpires)
-                return cachedPackageExeNames;
-        }
-
-        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var opts = new EnumerationOptions
-        {
-            RecurseSubdirectories = true,
-            IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.ReparsePoint
-        };
-        void ScanDir(string? dir)
-        {
-            if (string.IsNullOrWhiteSpace(dir)) return;
-            try
-            {
-                if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-                    return;
-                foreach (var file in Directory.EnumerateFiles(dir, "*.exe", opts))
+                if (!alwaysLive && previous.TryGetValue(pid, out var cached))
                 {
-                    string name = Path.GetFileName(file);
-                    if (name.Length > 0) found.Add(name);
+                    next[pid] = cached;
+                    return cached;
                 }
+                string? path = resolver(pid);
+                if (path is not null && !alwaysLive) next[pid] = path;
+                return path;
             }
-            catch { }
-        }
 
-        if (!string.IsNullOrEmpty(key) && Path.IsPathFullyQualified(key))
-        {
-            try
+            internal void Commit()
             {
-                string? appDir = Path.GetDirectoryName(key);
-                if (!string.IsNullOrEmpty(appDir))
-                {
-                    var parent = Directory.GetParent(appDir);
-                    string appDirName = Path.GetFileName(appDir);
-                    bool isMsixRoot = appDirName.Equals("app", StringComparison.OrdinalIgnoreCase) &&
-                        parent is not null &&
-                        (parent.Name.EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase) ||
-                         File.Exists(Path.Combine(parent.FullName, "AppxManifest.xml")));
-                    bool isSquirrelRoot = appDirName.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
-                        parent is not null &&
-                        (parent.Name.Equals("AnthropicClaude", StringComparison.OrdinalIgnoreCase) ||
-                         File.Exists(Path.Combine(parent.FullName, "Update.exe")));
-                    ScanDir(isMsixRoot || isSquirrelRoot ? parent!.FullName : appDir);
-                }
-            }
-            catch { }
-        }
-
-        // Works non-elevated: individual WindowsApps\<PackageFullName> folders are readable even when WindowsApps itself is not listable.
-        foreach (var msixDir in ClaudePackage.InstalledMsixDirectories())
-            ScanDir(msixDir);
-
-        // Elevated fallback for any side-by-side or residual Claude MSIX directories.
-        try
-        {
-            string winApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-            if (Directory.Exists(winApps))
-            {
-                foreach (var folder in Directory.EnumerateDirectories(winApps, "Claude_*__pzs8sxrjxfjjc"))
-                    ScanDir(folder);
+                lock (owner.sync) owner.current = next;
             }
         }
-        catch { }
-
-        string[] result = [.. found];
-        lock (PackageExeCacheSync)
-        {
-            cachedPackageExeKey = key;
-            cachedPackageExeNames = result;
-            cachedPackageExeExpires = Environment.TickCount64 + 15000;
-        }
-        return result;
     }
+
+    private static readonly ActiveSocketPathCache SocketPaths = new();
 
     internal static Role IdentifyOwner(Scope scope, int pid, int workerPid, bool active, string? image, bool accessDenied = false)
     {
@@ -333,33 +197,54 @@ internal static class TrafficMonitor
             if (string.IsNullOrEmpty(claudePath) ? !allowEmptyClaudePath : !Path.IsPathFullyQualified(claudePath))
                 return null;
             var scope = new Scope(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
-            var pidNames = SnapshotProcessNames();
-            var candidateNames = BuildCandidateExeNames(claudePath, allowedClaudeCode, blockedClaudeCode,
-                CachedPackageExeNames(claudePath));
+            var pass = SocketPaths.BeginPass();
             var connections = new List<Connection>();
             var owners = new Dictionary<int, Role>();
+            // Live (non-absent) socket owners whose image path could not be resolved.
+            var unresolved = new HashSet<int>();
+
             Role Identify(int pid)
             {
                 if (owners.TryGetValue(pid, out var role)) return role;
-                if (!ShouldInspectPid(pid, workerPid, pidNames, candidateNames))
-                    return owners[pid] = Role.Other;
-                var image = ImageWithError(pid, out int win32Error);
+                bool isWorker = workerPid > 4 && pid == workerPid;
+                int win32Error = 0;
+                string? image = pass.Resolve(pid, isWorker, p =>
+                {
+                    if (isWorker)
+                    {
+                        // Always live: a recycled worker PID resolves to its real (possibly PPL) image and is rejected.
+                        return ImageWithError(p, out win32Error);
+                    }
+                    if (NativeProcessInfo.TryGetImagePathHandleless(p, out var path, out int status))
+                        return path;
+                    // Zero OpenProcess for unrelated processes: failures stay unresolved (fail-closed below).
+                    if (!NativeProcessInfo.IsProcessAbsentStatus(status)) unresolved.Add(p);
+                    return null;
+                });
                 return owners[pid] = IdentifyOwner(scope, pid, workerPid, active, image, win32Error == ErrorAccessDenied);
             }
             ReadTable(false, Identify, connections);
             ReadTable(true, Identify, connections);
+
             // A restricted process can have a socket but no readable image path.
             // Refuse to declare a clean snapshot if one of these PIDs belongs to Claude.
-            if (owners.Count > 0)
+            if (unresolved.Count > 0)
             {
-                var processes = Process.GetProcessesByName("Claude");
-                try
+                var snap = ProcessTableCache.GetSnapshot(forceIfOlderThanMinGap: true);
+                if (!snap.Available) return null;
+                foreach (int pid in unresolved)
                 {
-                    if (processes.Any(p => owners.TryGetValue(p.Id, out var role) &&
-                        role == Role.Other && Image(p.Id) == null)) return null;
+                    if (!snap.NameByPid.ContainsKey(pid))
+                    {
+                        snap = ProcessTableCache.GetFreshSnapshot();
+                        if (!snap.Available) return null;
+                    }
+                    if (snap.NameByPid.TryGetValue(pid, out var exe) &&
+                        exe.Equals("Claude.exe", StringComparison.OrdinalIgnoreCase))
+                        return null;
                 }
-                finally { foreach (var process in processes) process.Dispose(); }
             }
+            pass.Commit();
             return connections;
         }
         catch { return null; }
@@ -637,6 +522,17 @@ internal static class TrafficMonitor
     {
         win32Error = 0;
         if (pid <= 4) return null;
+        if (eventTime is null)
+        {
+            // Handleless first: NtQuerySystemInformation(SystemProcessIdInformation) opens no process handle.
+            if (NativeProcessInfo.TryGetImagePathHandleless(pid, out var handleless, out int status))
+                return handleless;
+            if (NativeProcessInfo.IsProcessAbsentStatus(status))
+            {
+                win32Error = ErrorInvalidParameter;
+                return null;
+            }
+        }
         using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
         if (handle.IsInvalid)
         {

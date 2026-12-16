@@ -13,7 +13,6 @@ internal static unsafe class WfpNative
     internal const uint Deny = 0x1001, Permit = 0x1002;
     internal const uint Uint8Type = 1, Uint16Type = 2, Uint32Type = 3, Uint64Type = 4;
     internal const uint Array16 = 11, BlobType = 12, SidType = 13;
-    internal const uint EngineOptionCollectNetEvents = 0;
     internal const uint NetEventTypeClassifyDrop = 3;
     internal const uint IpVersionV4 = 0, IpVersionV6 = 1;
     internal const uint NetEventFlagIpProtocolSet = 0x00000001;
@@ -102,6 +101,16 @@ internal static unsafe class WfpNative
         [FieldOffset(1156)] public int OperStatus;
     }
 
+    // Windows SDK fwpmtypes.h FWPM_NET_EVENT_ENUM_TEMPLATE0, x64 (32 bytes).
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NetEventEnumTemplate
+    {
+        public ulong StartTime;
+        public ulong EndTime;
+        public uint NumFilterConditions;
+        public Condition* FilterCondition;
+    }
+
     // Windows SDK fwpmtypes.h FWPM_NET_EVENT_SUBSCRIPTION0, x64 (32 bytes).
     [StructLayout(LayoutKind.Sequential)]
     internal struct NetEventSubscription
@@ -162,6 +171,7 @@ internal static unsafe class WfpNative
     {
         if (IntPtr.Size != 8 || sizeof(Filter) != 200 || sizeof(Condition) != 40 ||
             sizeof(Session) != 72 || sizeof(Sublayer) != 72 || sizeof(IfRow2) != 1352 ||
+            sizeof(NetEventEnumTemplate) != 32 ||
             sizeof(NetEventSubscription) != 32 || sizeof(NetEventHeader3) != 136 ||
             sizeof(NetEvent5) != 152 || sizeof(NetEventClassifyDrop2) != 56 ||
             Marshal.OffsetOf<Filter>(nameof(Filter.Id)) != 176 ||
@@ -171,6 +181,7 @@ internal static unsafe class WfpNative
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.AccessType)) != 1144 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.Flags)) != 1152 ||
             Marshal.OffsetOf<IfRow2>(nameof(IfRow2.OperStatus)) != 1156 ||
+            Marshal.OffsetOf<NetEventEnumTemplate>(nameof(NetEventEnumTemplate.FilterCondition)) != 24 ||
             Marshal.OffsetOf<NetEventSubscription>(nameof(NetEventSubscription.SessionKey)) != 12 ||
             Marshal.OffsetOf<NetEventHeader3>(nameof(NetEventHeader3.RemoteAddrV4)) != 36 ||
             Marshal.OffsetOf<NetEventHeader3>(nameof(NetEventHeader3.RemotePort)) != 54 ||
@@ -279,8 +290,6 @@ internal static unsafe class WfpNative
     internal static extern uint FwpmFilterDestroyEnumHandle0(Engine engine, nint enumeration);
     [DllImport(Wfp, ExactSpelling = true)]
     internal static extern void FwpmFreeMemory0(ref nint memory);
-    [DllImport(Wfp, ExactSpelling = true)]
-    internal static extern uint FwpmEngineSetOption0(Engine engine, uint option, in Value newValue);
     [DllImport(Wfp, ExactSpelling = true)]
     internal static extern uint FwpmNetEventSubscribe4(Engine engine, in NetEventSubscription subscription,
         delegate* unmanaged[Stdcall]<nint, NetEvent5*, void> callback, nint context, out nint eventsHandle);

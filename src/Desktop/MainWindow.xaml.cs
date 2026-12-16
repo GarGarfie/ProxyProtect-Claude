@@ -209,8 +209,9 @@ public partial class MainWindow : Window
         UpdateTrayLabels();
         _tray = new Forms.NotifyIcon
         {
-            // Ask Windows for the small frame so the tray uses the simplified portrait.
-            Icon = TrayIcon.ExtractIcon(Environment.ProcessPath!, 0, smallIcon: true) ?? (TrayIcon)System.Drawing.SystemIcons.Application.Clone(),
+            // Select the tray-sized frame directly to keep the star sharp at small sizes.
+            Icon = TrayIcon.ExtractIcon(Environment.ProcessPath!, 0, Forms.SystemInformation.SmallIconSize.Width)
+                ?? (TrayIcon)System.Drawing.SystemIcons.Application.Clone(),
             ContextMenuStrip = menu,
             Visible = true
         };

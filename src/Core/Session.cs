@@ -109,7 +109,7 @@ internal sealed class Session : IDisposable
     private bool lastBootGuard, bootGuardActive, eventsSubscribed;
     private long totalDrops, lastFetchedDrops = -1;
     private WfpDropEvent[] recentDrops = [];
-    private static readonly long[] FailureBackoffMs = [5000L, 15000L, 30000L, 60000L];
+    private const int MaxAutoRetryFailures = 3;
     private string? policyLatchedRev, policyLatchedKey, policyLatchedReason;
     private string? lastFailedRev, lastFailureReason;
     private int consecutiveFailures;
@@ -574,10 +574,8 @@ internal sealed class Session : IDisposable
             var policyKey = PolicyKey(settings);
             currentRev = rev;
             currentPolicyKey = policyKey;
-            if (lastFailedRev is not null && lastFailedRev != rev)
+            if (selfTest || netChanged || (lastFailedRev is not null && lastFailedRev != rev))
                 ClearFailureBackoff();
-            if (selfTest || netChanged)
-                nextAttempt = 0;
             if (policyLatchedReason is not null)
             {
                 if (selfTest || netChanged || policyLatchedRev != rev || policyLatchedKey != policyKey)
@@ -806,16 +804,32 @@ internal sealed class Session : IDisposable
         }
         catch (Exception ex)
         {
-            int backoffIdx = Math.Min(consecutiveFailures, FailureBackoffMs.Length - 1);
-            consecutiveFailures = Math.Min(consecutiveFailures + 1, FailureBackoffMs.Length);
-            nextAttempt = clock() + FailureBackoffMs[backoffIdx];
-            var message = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
+            var baseMessage = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
             var confirmed = await Deny(extraPaths, settings.BootGuard);
+            string message = baseMessage;
             if (confirmed && currentRev is not null)
             {
+                consecutiveFailures = Math.Min(consecutiveFailures + 1, MaxAutoRetryFailures);
+                nextAttempt = consecutiveFailures switch
+                {
+                    1 => clock() + 5000L,
+                    2 => clock() + 15000L,
+                    _ => long.MaxValue
+                };
+                if (consecutiveFailures >= MaxAutoRetryFailures)
+                {
+                    message += L10n.T(
+                        "（已暂停自动重试以避免影响其他应用；网络变化后将自动重连，也可点击「本机快检」重试）",
+                        " (Auto-retry paused to avoid network churn; reconnects on network change or via Quick Check)",
+                        " (Автоповтор приостановлен во избежание сетевых помех; переподключится при смене сети или через «Проверку»)");
+                }
                 selection.Observe(currentRev);
                 lastFailedRev = currentRev;
                 lastFailureReason = message;
+            }
+            else
+            {
+                nextAttempt = clock() + 5000L;
             }
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, message +
                 (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap);

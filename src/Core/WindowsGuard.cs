@@ -36,32 +36,6 @@ internal static class ClaudePackage
         finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(buffer); }
     }
 
-    internal static string[] InstalledMsixDirectories()
-    {
-        uint count = 0, chars = 0;
-        if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, 0, ref chars, 0) != 122 ||
-            count is < 1 or > 64 || chars is < 1 or > 32768)
-            return [];
-        var names = Marshal.AllocHGlobal(checked((int)count * IntPtr.Size));
-        var buffer = Marshal.AllocHGlobal(checked((int)chars * 2));
-        try
-        {
-            if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, names, ref chars, buffer) != 0 || count == 0)
-                return [];
-            string winApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-            var dirs = new List<string>((int)count);
-            for (int i = 0; i < (int)count; i++)
-            {
-                string? full = Marshal.PtrToStringUni(Marshal.ReadIntPtr(names, i * IntPtr.Size));
-                if (!string.IsNullOrEmpty(full) && !full.Contains('\\') && !full.Contains('/') && !full.Contains("..", StringComparison.Ordinal))
-                    dirs.Add(Path.Combine(winApps, full));
-            }
-            return [.. dirs];
-        }
-        catch { return []; }
-        finally { Marshal.FreeHGlobal(names); Marshal.FreeHGlobal(buffer); }
-    }
-
     private static string? CurrentNonMsix()
     {
         try
@@ -130,42 +104,96 @@ internal static class ClaudePackage
 
     public static bool Running()
     {
-        var all = Process.GetProcessesByName("Claude");
-        try
+        var snap = ProcessTableCache.GetSnapshot(forceIfOlderThanMinGap: true);
+        if (!snap.Available)
         {
-            foreach (var p in all)
+            var all = Process.GetProcessesByName("Claude");
+            try
             {
-                string? image = TrafficMonitor.Image(p.Id);
-                if (image is null)
+                foreach (var p in all)
                 {
-                    try { if (p.HasExited) continue; }
-                    catch { }
-                    return true; // Fail closed when a Claude-named process image cannot be inspected.
+                    string? image = TrafficMonitor.Image(p.Id);
+                    if (image is null)
+                    {
+                        try { if (p.HasExited) continue; }
+                        catch { }
+                        return true; // Fail closed when a Claude-named process image cannot be inspected.
+                    }
+                    if (IsDesktopImage(image)) return true;
                 }
-                if (IsDesktopImage(image)) return true;
+                return false;
             }
-            return false;
+            finally { foreach (var p in all) p.Dispose(); }
         }
-        finally { foreach (var p in all) p.Dispose(); }
+
+        foreach (var row in snap.Rows)
+        {
+            if (!row.ExeName.Equals("Claude.exe", StringComparison.OrdinalIgnoreCase)) continue;
+            string? image = TrafficMonitor.ImageWithError(row.Pid, out int err);
+            if (image is null)
+            {
+                if (err == 87) continue; // The process already exited.
+                if (err == 5) return true; // ERROR_ACCESS_DENIED: alive restricted Claude-named process -> fail closed.
+                try
+                {
+                    using var p = Process.GetProcessById(row.Pid);
+                    if (!p.HasExited) return true;
+                }
+                catch { }
+                continue;
+            }
+            if (IsDesktopImage(image)) return true;
+        }
+        return false;
     }
 
     public static bool CodeRunning(IEnumerable<string>? extraPaths = null)
     {
-        var all = Process.GetProcessesByName("claude");
-        try
+        HashSet<string>? extra = null;
+        HashSet<string>? extraNames = null;
+        if (extraPaths is not null)
         {
-            if (all.Length == 0) return false;
-            HashSet<string>? extra = extraPaths is null ? null : new(extraPaths, StringComparer.OrdinalIgnoreCase);
-            foreach (var p in all)
+            foreach (var ep in extraPaths)
             {
-                string? image = TrafficMonitor.Image(p.Id);
-                if (image is null || IsDesktopImage(image)) continue;
-                if (extra is not null && extra.Contains(image)) return true;
-                if (Path.GetFileName(image).Equals("claude.exe", StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.IsNullOrWhiteSpace(ep)) continue;
+                extra ??= new(StringComparer.OrdinalIgnoreCase);
+                extraNames ??= new(StringComparer.OrdinalIgnoreCase);
+                extra.Add(ep);
+                string fn = Path.GetFileName(ep.Trim());
+                if (fn.Length > 0) extraNames.Add(fn);
             }
-            return false;
         }
-        finally { foreach (var p in all) p.Dispose(); }
+
+        var snap = ProcessTableCache.GetSnapshot(forceIfOlderThanMinGap: true);
+        if (!snap.Available)
+        {
+            var all = Process.GetProcessesByName("claude");
+            try
+            {
+                if (all.Length == 0) return false;
+                foreach (var p in all)
+                {
+                    string? image = TrafficMonitor.Image(p.Id);
+                    if (image is null || IsDesktopImage(image)) continue;
+                    if (extra is not null && extra.Contains(image)) return true;
+                    if (Path.GetFileName(image).Equals("claude.exe", StringComparison.OrdinalIgnoreCase)) return true;
+                }
+                return false;
+            }
+            finally { foreach (var p in all) p.Dispose(); }
+        }
+
+        foreach (var row in snap.Rows)
+        {
+            bool nameMatches = row.ExeName.Equals("claude.exe", StringComparison.OrdinalIgnoreCase) ||
+                (extraNames is not null && extraNames.Contains(row.ExeName));
+            if (!nameMatches) continue;
+            string? image = TrafficMonitor.Image(row.Pid);
+            if (image is null || IsDesktopImage(image)) continue;
+            if (extra is not null && extra.Contains(image)) return true;
+            if (Path.GetFileName(image).Equals("claude.exe", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     [ComImport, Guid("2E941141-7F97-4756-BA1D-9DECDE894A3D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

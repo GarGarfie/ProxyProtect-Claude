@@ -319,5 +319,22 @@ public static class WfpTests
             ipcSnap.Recent[0].RemotePort == 1139 && fullSnap.Recent.Length == WfpEvents.Capacity &&
             fullSnap.Recent[^1].RemotePort == 1012,
             "WfpEvents ring buffer overflow and IPC cap");
+
+        // v1.1.6: Scoped BFE net-event template invariants (no global FwpmEngineSetOption0, no wildcard EnumTemplate=0)
+        assert(typeof(WfpNative).GetMethod("FwpmEngineSetOption0",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public) is null,
+            "FwpmEngineSetOption0 must never be imported or called");
+        events.SyncSubscription(null);
+        assert(!events.Subscribed && events.SubscribedAppIdCount == 0, "null AppId list must never subscribe wildcard");
+        events.SyncSubscription([[], []]);
+        assert(!events.Subscribed && events.SubscribedAppIdCount == 0, "empty AppId blobs must never subscribe wildcard");
+        var norm = WfpEvents.NormalizeAppIds([[9, 1], [], [2, 3], [9, 1], [1, 0]]);
+        assert(norm.Count == 3 &&
+            norm[0].SequenceEqual(new byte[] { 1, 0 }) &&
+            norm[1].SequenceEqual(new byte[] { 2, 3 }) &&
+            norm[2].SequenceEqual(new byte[] { 9, 1 }),
+            "WfpEvents.NormalizeAppIds deduplication or canonical sort failed");
+        var capped = WfpEvents.NormalizeAppIds(Enumerable.Range(1, 40).Select(i => new byte[] { (byte)i }).ToArray());
+        assert(capped.Count == WfpEvents.MaxSubscriptionAppIds, "WfpEvents.NormalizeAppIds cap at 32 failed");
     }
 }

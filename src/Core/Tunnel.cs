@@ -79,6 +79,23 @@ internal sealed class Tunnel(int port) : ITunnel
             string iface = proxy["bind_interface"]?.ToString() ?? "";
             if (type != "direct" || string.IsNullOrWhiteSpace(iface))
                 throw new AdapterError(L10n.T("VPN 虚拟网卡出站配置无效。", "Invalid VPN virtual adapter outbound configuration.", "Неверная исходящая конфигурация VPN-адаптера."));
+            IPAddress? bindV4 = null, bindV6 = null;
+            foreach (var rawIp in snapshot.WorkerLocalIps)
+            {
+                if (!IPAddress.TryParse(rawIp, out var parsed) || IPAddress.IsLoopback(parsed) || parsed.IsIPv4MappedToIPv6)
+                    continue;
+                if (parsed.AddressFamily == AddressFamily.InterNetwork && !parsed.Equals(IPAddress.Any))
+                {
+                    bindV4 ??= parsed;
+                }
+                else if (parsed.AddressFamily == AddressFamily.InterNetworkV6 &&
+                         !parsed.IsIPv6LinkLocal && !parsed.Equals(IPAddress.IPv6Any))
+                {
+                    bindV6 ??= parsed.ScopeId != 0 ? new IPAddress(parsed.GetAddressBytes()) : parsed;
+                }
+            }
+            if (bindV4 is not null) proxy["inet4_bind_address"] = bindV4.ToString();
+            if (bindV6 is not null) proxy["inet6_bind_address"] = bindV6.ToString();
             return new JsonObject
             {
                 ["log"] = new JsonObject { ["disabled"] = true },

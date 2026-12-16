@@ -967,7 +967,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         Check(emitted.Count == 0 && routeEnv.RouteCalls == 1,
             "backoff ticks must emit ZERO Switching updates and make ZERO retry calls");
 
-        // Advance to 5000ms: silent retry #1 -> fails -> 15s backoff, ZERO Switching emitted via update callback
+        // Advance to 5000ms: silent retry #1 (Attempt 2) -> fails -> 15s backoff, ZERO Switching emitted via update callback
         now += 1000;
         var retry1 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
         Check(retry1.State == GuardState.Blocked && retry1.Reason == "路由表校验失败（模拟）" &&
@@ -981,43 +981,56 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         Check(midBackoff15.State == GuardState.Blocked && routeEnv.RouteCalls == 2 && emitted.Count == 0,
             "15s progressive backoff was not honored");
 
-        // At +15000ms: silent retry #2 -> fails -> 30s backoff, ZERO Switching
+        // At +15000ms: silent retry #2 (Attempt 3) -> fails -> PAUSES auto-retry (long.MaxValue) with localized hint
         now += 500;
         var retry2 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(retry2.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && !emitted.Contains(GuardState.Switching),
-            "silent retry #2 on same failing rev must emit ZERO Switching flaps");
+        Check(retry2.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && !emitted.Contains(GuardState.Switching) &&
+            retry2.Reason.StartsWith("路由表校验失败（模拟）", StringComparison.Ordinal) &&
+            retry2.Reason.Contains("已暂停自动重试", StringComparison.Ordinal),
+            $"3rd consecutive failure must pause auto-retry with hint: {retry2.Reason}");
         emitted.Clear();
 
-        // At +29500ms (still inside 30s backoff): zero retry, zero Switching
-        now += 29500;
-        var midBackoff30 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(midBackoff30.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && emitted.Count == 0,
-            "30s progressive backoff was not honored");
+        // Advance +60s, +300s (5 min), and +3600s (1 hour): auto-retry stays PAUSED (ZERO retry calls, ZERO Switching, stable Reason)
+        foreach (long jumpMs in new[] { 60_000L, 300_000L, 3_600_000L })
+        {
+            now += jumpMs;
+            var pausedTick = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+            Check(pausedTick.State == GuardState.Blocked && routeEnv.RouteCalls == 3 &&
+                emitted.Count == 0 && pausedTick.Reason == retry2.Reason,
+                $"paused auto-retry must make ZERO calls after +{jumpMs}ms");
+        }
 
-        // At +30000ms: silent retry #3 -> fails -> 60s cap, ZERO Switching
-        now += 500;
-        var retry3 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(retry3.State == GuardState.Blocked && routeEnv.RouteCalls == 4 && !emitted.Contains(GuardState.Switching),
-            "silent retry #3 on same failing rev must emit ZERO Switching flaps");
+        // Network change (netChanged) immediately clears pause and grants a fresh 3-attempt cycle (no clock advance!)
+        routeSession.NotifyNetworkChanged("模拟网卡切换");
+        var netRetry1 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(netRetry1.State == GuardState.Blocked && routeEnv.RouteCalls == 4 &&
+            netRetry1.Reason == "路由表校验失败（模拟）" && emitted.Contains(GuardState.Switching),
+            "netChanged must immediately clear pause and retry with fresh 3-attempt budget");
+        emitted.Clear();
+        now += 5000;
+        Check((await routeSession.Step(new(), false, true, false, CaptureUpdate, default)).State == GuardState.Blocked &&
+            routeEnv.RouteCalls == 5, "fresh cycle attempt 2 at +5s");
+        now += 15000;
+        var rePaused = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(rePaused.State == GuardState.Blocked && routeEnv.RouteCalls == 6 &&
+            rePaused.Reason.Contains("已暂停自动重试", StringComparison.Ordinal),
+            "fresh cycle attempt 3 at +15s must re-enter paused state");
         emitted.Clear();
 
-        // At +59500ms (inside 60s cap): still Blocked, zero retry
-        now += 59500;
-        var nearCap = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(nearCap.State == GuardState.Blocked && routeEnv.RouteCalls == 4 && emitted.Count == 0,
-            "60s progressive backoff cap was not honored");
+        // Explicit Quick Check (selfTest=true) immediately clears pause even with no clock advance
+        var selfRetry = await routeSession.Step(new(), false, true, true, CaptureUpdate, default);
+        Check(selfRetry.State == GuardState.Blocked && routeEnv.RouteCalls == 7 &&
+            selfRetry.Reason == "路由表校验失败（模拟）" && emitted.Contains(GuardState.Switching),
+            "selfTest must immediately clear paused auto-retry");
+        now += 5000;
+        _ = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        now += 15000;
+        var pausedAgain = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(routeEnv.RouteCalls == 9 && pausedAgain.Reason.Contains("已暂停自动重试", StringComparison.Ordinal),
+            "re-pause after selfTest cycle");
+        emitted.Clear();
 
-        // At +60000ms: silent retry #4 -> fails -> remains capped at 60s
-        now += 500;
-        var retry4 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(retry4.State == GuardState.Blocked && routeEnv.RouteCalls == 5 && !emitted.Contains(GuardState.Switching),
-            "silent retry #4 failed or flapped");
-        now += 60000;
-        var retry5 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(retry5.State == GuardState.Blocked && routeEnv.RouteCalls == 6 && !emitted.Contains(GuardState.Switching),
-            "backoff exceeded 60s cap");
-
-        // Switching to a different working node during active 60s backoff clears backoff immediately (no clock advance!)
+        // Switching to a different working node while paused clears pause immediately (no clock advance!)
         routeEnv.RouteFailure = null;
         routeEnv.Node = "B";
         var switched = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
@@ -1449,62 +1462,6 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
               !relDeepQueries.Contains(4010) && !relDeepQueries.Contains(4011),
             "BuildRelevantSnapshots must NOT query start/cmdline/ppid on non-Claude crashpad_handler or its parent");
 
-        // (2) TrafficMonitor Toolhelp32 candidate pre-filter (including pre-protection empty claudePath & MSIX helpers)
-        var preProtectCandidates = TrafficMonitor.BuildCandidateExeNames("");
-        var preProtectPids = new Dictionary<int, string>
-        {
-            [100] = "NBA2K25.exe",
-            [101] = "EasyAntiCheat_EOS.exe",
-            [102] = "steam.exe",
-            [103] = "chrome.exe",
-            [210] = "chrome-native-host.exe",
-            [211] = "github-mcp-server.exe",
-            [212] = "crashpad-handler.exe",
-            [213] = "crashpad_handler.exe",
-            [214] = "claude-make-data-folder.exe",
-            [215] = "cowork-svc.exe",
-            [216] = "Update.exe",
-            [217] = "claude-ssh-agent.exe"
-        };
-        foreach (int gamePid in new[] { 100, 101, 102, 103 })
-            Check(!TrafficMonitor.ShouldInspectPid(gamePid, 0, preProtectPids, preProtectCandidates),
-                $"Pre-protection ShouldInspectPid must skip unrelated PID {gamePid}");
-        foreach (int helperPid in new[] { 210, 211, 212, 213, 214, 215, 216, 217 })
-            Check(TrafficMonitor.ShouldInspectPid(helperPid, 0, preProtectPids, preProtectCandidates),
-                $"Pre-protection ShouldInspectPid must fail-closed inspect known Claude helper PID {helperPid}");
-        _ = ClaudePackage.InstalledMsixDirectories(); // must never throw non-elevated
-
-        var candidates = TrafficMonitor.BuildCandidateExeNames(
-            desktopExe,
-            allowedClaudeCode: [codeExe],
-            blockedClaudeCode: [@"C:\Bad\claude-bad.exe"],
-            packageHelperNames: ["custom-helper.exe"]);
-        var pidNames = new Dictionary<int, string>
-        {
-            [100] = "NBA2K25.exe",
-            [101] = "EasyAntiCheat_EOS.exe",
-            [102] = "steam.exe",
-            [200] = "Claude.exe",
-            [201] = "sing-box.exe",
-            [202] = "claude-cli.exe",
-            [203] = "claude-bad.exe",
-            [204] = "custom-helper.exe",
-            [300] = "reused-game.exe"
-        };
-        Check(!TrafficMonitor.ShouldInspectPid(100, 201, pidNames, candidates) &&
-              !TrafficMonitor.ShouldInspectPid(101, 201, pidNames, candidates) &&
-              !TrafficMonitor.ShouldInspectPid(102, 201, pidNames, candidates),
-            "TrafficMonitor.ShouldInspectPid must skip unrelated game/anti-cheat processes");
-        foreach (int candPid in new[] { 200, 201, 202, 203, 204 })
-            Check(TrafficMonitor.ShouldInspectPid(candPid, 201, pidNames, candidates),
-                $"TrafficMonitor.ShouldInspectPid must inspect candidate PID {candPid}");
-        Check(TrafficMonitor.ShouldInspectPid(300, workerPid: 300, pidNames, candidates),
-            "TrafficMonitor.ShouldInspectPid must ALWAYS inspect active workerPid for PID-reuse detection");
-        Check(TrafficMonitor.ShouldInspectPid(999, 201, pidNames, candidates),
-            "TrafficMonitor.ShouldInspectPid must fail-closed (inspect) for raced PID absent from snapshot");
-        Check(TrafficMonitor.ShouldInspectPid(100, 201, null, candidates),
-            "TrafficMonitor.ShouldInspectPid must fail-closed (inspect) when Toolhelp32 snapshot is unavailable");
-
         // (3) VpnInterface sing-box DNS prefers IPv4
         var vpnSnap = new ProxySnapshot
         {
@@ -1783,6 +1740,146 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
         }
     }
     Console.WriteLine("PASS v1.1.5 game/anti-cheat process scoping, prefer_ipv4 VPN DNS, localized exit events and update progress");
+
+    // v1.1.6: handleless process information (NtQuerySystemInformation), full-frequency active-socket path cache, VpnInterface bind addresses
+    {
+        // NativeProcessInfo: handleless image path of this very process (zero OpenProcess)
+        Check(NativeProcessInfo.TryGetImagePathHandleless(Environment.ProcessId, out var selfPath) && selfPath is not null &&
+              string.Equals(Path.GetFullPath(selfPath), Path.GetFullPath(Environment.ProcessPath!), StringComparison.OrdinalIgnoreCase),
+            $"NativeProcessInfo handleless self image mismatch: {selfPath}");
+        Check(string.Equals(TrafficMonitor.Image(Environment.ProcessId), selfPath, StringComparison.OrdinalIgnoreCase),
+            "TrafficMonitor.Image must resolve through the handleless path first");
+        foreach (int badPid in new[] { 0, -1, 4, int.MaxValue })
+            Check(!NativeProcessInfo.TryGetImagePathHandleless(badPid, out var badPath) && badPath is null,
+                $"NativeProcessInfo must cleanly reject invalid PID {badPid}");
+        NativeProcessInfo.TryGetImagePathHandleless(int.MaxValue, out _, out int absentStatus);
+        Check(NativeProcessInfo.IsProcessAbsentStatus(absentStatus),
+            $"Non-existent PID must yield an 'absent' NT status, got 0x{absentStatus:X8}");
+        Check(TrafficMonitor.ImageWithError(int.MaxValue, out int absentErr) is null && absentErr == 87,
+            "TrafficMonitor.ImageWithError must report ERROR_INVALID_PARAMETER for an exited/non-existent PID without OpenProcess");
+
+        // NT device path -> DOS path conversion must match whole device prefixes only
+        var driveMap = new (string Device, string Drive)[]
+        {
+            (@"\Device\HarddiskVolume3", "C:"),
+            (@"\Device\HarddiskVolume30", "D:")
+        };
+        Check(NativeProcessInfo.ConvertNtDevicePath(@"\Device\HarddiskVolume3\foo\a.exe", driveMap) == @"C:\foo\a.exe" &&
+              NativeProcessInfo.ConvertNtDevicePath(@"\Device\HarddiskVolume30\foo\a.exe", driveMap) == @"D:\foo\a.exe" &&
+              NativeProcessInfo.ConvertNtDevicePath(@"\device\harddiskvolume3\Foo\a.exe", driveMap) == @"C:\Foo\a.exe",
+            "NT device path conversion mismatch");
+        Check(NativeProcessInfo.ConvertNtDevicePath(@"\Device\HarddiskVolume30\foo\a.exe",
+                  [(@"\Device\HarddiskVolume3", "C:")]) is null &&
+              NativeProcessInfo.ConvertNtDevicePath(@"\Device\HarddiskVolume3", driveMap) is null &&
+              NativeProcessInfo.ConvertNtDevicePath(@"\Device\Mup\server\share\a.exe", driveMap) is null &&
+              NativeProcessInfo.ConvertNtDevicePath(@"\??\C:\x\a.exe", driveMap) == @"C:\x\a.exe",
+            "NT device path prefix boundary (Volume3 vs Volume30) mismatch");
+
+        // ProcessTableCache (NtQuerySystemInformation class 5): TTL rules and live table
+        var ttlSnap = new ProcessTableSnapshot([], new Dictionary<int, string>(), CapturedTickMs: 10_000, Available: true);
+        Check(!ProcessTableCache.ShouldRefresh(ttlSnap, 10_900, forceIfOlderThanMinGap: true) &&
+              !ProcessTableCache.ShouldRefresh(ttlSnap, 11_500, forceIfOlderThanMinGap: false) &&
+              ProcessTableCache.ShouldRefresh(ttlSnap, 11_500, forceIfOlderThanMinGap: true) &&
+              !ProcessTableCache.ShouldRefresh(ttlSnap, 12_900, forceIfOlderThanMinGap: false) &&
+              ProcessTableCache.ShouldRefresh(ttlSnap, 13_000, forceIfOlderThanMinGap: false),
+            "ProcessTableCache TTL (3000 ms) / min force gap (1000 ms) mismatch");
+        ProcessTableCache.Invalidate();
+        var liveSnap1 = ProcessTableCache.GetSnapshot();
+        var liveSnap2 = ProcessTableCache.GetSnapshot();
+        string selfExe = Path.GetFileName(Environment.ProcessPath!);
+        var selfRow = liveSnap1.Rows.FirstOrDefault(r => r.Pid == Environment.ProcessId);
+        Check(liveSnap1.Available && ReferenceEquals(liveSnap1, liveSnap2) &&
+              selfRow.Pid == Environment.ProcessId && selfRow.ParentPid > 0 &&
+              string.Equals(selfRow.ExeName, selfExe, StringComparison.OrdinalIgnoreCase) &&
+              liveSnap1.NameByPid.TryGetValue(Environment.ProcessId, out var selfName) &&
+              string.Equals(selfName, selfExe, StringComparison.OrdinalIgnoreCase) &&
+              liveSnap1.Rows.All(r => r.Pid > 4),
+            $"ProcessTableCache live snapshot mismatch: {selfRow}");
+        Check(!ReferenceEquals(ProcessTableCache.GetFreshSnapshot(), liveSnap1),
+            "ProcessTableCache.GetFreshSnapshot must always re-read the table");
+
+        // TrafficMonitor active-socket PID path cache: eviction on socket close, worker always live, failures never cached
+        var sockCache = new TrafficMonitor.ActiveSocketPathCache();
+        int resolverCalls = 0;
+        string? ResolveFake(int pid) { resolverCalls++; return $@"C:\apps\p{pid}-v{resolverCalls}.exe"; }
+        var sockPass1 = sockCache.BeginPass();
+        string? p100v1 = sockPass1.Resolve(100, false, ResolveFake);
+        sockPass1.Resolve(200, false, ResolveFake);
+        sockPass1.Commit();
+        Check(resolverCalls == 2 && sockCache.Count == 2, "first pass must resolve each new socket PID exactly once");
+        var sockPass2 = sockCache.BeginPass();
+        string? p100v2 = sockPass2.Resolve(100, false, ResolveFake);
+        sockPass2.Commit(); // PID 200 has no active socket anymore -> evicted
+        Check(resolverCalls == 2 && p100v2 == p100v1 && sockCache.Count == 1,
+            "cached socket PID must not be re-resolved and closed-socket PID must be evicted at commit");
+        var sockPass3 = sockCache.BeginPass();
+        string? p200v3 = sockPass3.Resolve(200, false, ResolveFake);
+        sockPass3.Commit();
+        Check(resolverCalls == 3 && p200v3 is not null && p200v3.EndsWith("-v3.exe", StringComparison.Ordinal),
+            "recycled PID after socket close must be re-resolved (PID-reuse immunity)");
+        for (int i = 0; i < 3; i++)
+        {
+            var workerPass = sockCache.BeginPass();
+            workerPass.Resolve(300, alwaysLive: true, ResolveFake);
+            workerPass.Commit();
+        }
+        Check(resolverCalls == 6 && sockCache.Count == 0, "worker PID must be resolved live on every pass and never cached");
+        int failCalls = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            var failPass = sockCache.BeginPass();
+            failPass.Resolve(400, false, _ => { failCalls++; return null; });
+            failPass.Commit();
+        }
+        Check(failCalls == 3 && sockCache.Count == 0, "unresolved socket PID must never be cached");
+        // The restricted-Claude fail-closed check never depends on the snapshot cache for absent exited PIDs
+        Check(NativeProcessInfo.IsProcessAbsentStatus(NativeProcessInfo.StatusInvalidCid) &&
+              NativeProcessInfo.IsProcessAbsentStatus(NativeProcessInfo.StatusInvalidParameter) &&
+              NativeProcessInfo.IsProcessAbsentStatus(NativeProcessInfo.StatusNotFound) &&
+              !NativeProcessInfo.IsProcessAbsentStatus(NativeProcessInfo.StatusInfoLengthMismatch) &&
+              !NativeProcessInfo.IsProcessAbsentStatus(0),
+            "NativeProcessInfo.IsProcessAbsentStatus mismatch");
+
+        // Tunnel.Configuration VpnInterface explicit inet4_bind_address & inet6_bind_address
+        var vpnBindSnap = new ProxySnapshot
+        {
+            Mode = "VPN",
+            Node = "Tailscale",
+            Port = 0,
+            ApiPort = 0,
+            Revision = "ts-rev",
+            Outbound = new JsonObject { ["type"] = "direct", ["bind_interface"] = "Tailscale" },
+            UpstreamMode = "interface",
+            AdapterName = "Tailscale",
+            WorkerLocalIps = ["127.0.0.1", "0.0.0.0", "100.64.0.2", "100.64.0.9", "fe80::1", "fd7a:115c:a1e0::2%14"]
+        };
+        var vpnBindCfg = Tunnel.Configuration(vpnBindSnap, null, 34567, "");
+        var vpnProxy = vpnBindCfg["outbounds"]?[0]?.AsObject();
+        Check(vpnProxy is not null &&
+              vpnProxy["bind_interface"]?.ToString() == "Tailscale" &&
+              vpnProxy["inet4_bind_address"]?.ToString() == "100.64.0.2" &&
+              vpnProxy["inet6_bind_address"]?.ToString() == "fd7a:115c:a1e0::2",
+            $"VpnInterface explicit bind addresses mismatch: {vpnProxy?.ToJsonString()}");
+
+        var vpnV4OnlySnap = new ProxySnapshot
+        {
+            Mode = "VPN",
+            Node = "Tailscale",
+            Port = 0,
+            ApiPort = 0,
+            Revision = "ts-v4",
+            Outbound = new JsonObject { ["type"] = "direct", ["bind_interface"] = "Tailscale" },
+            UpstreamMode = "interface",
+            AdapterName = "Tailscale",
+            WorkerLocalIps = ["100.64.0.2", "fe80::abcd"]
+        };
+        var vpnV4OnlyProxy = Tunnel.Configuration(vpnV4OnlySnap, null, 34567, "")["outbounds"]?[0]?.AsObject();
+        Check(vpnV4OnlyProxy is not null &&
+              vpnV4OnlyProxy["inet4_bind_address"]?.ToString() == "100.64.0.2" &&
+              !vpnV4OnlyProxy.ContainsKey("inet6_bind_address"),
+            "VpnInterface IPv4-only + link-local IPv6 must omit inet6_bind_address");
+    }
+    Console.WriteLine("PASS v1.1.6 handleless NtQuerySystemInformation process info, active-socket path cache, paused 3-retry cap, scoped WFP event template and VPN bind addresses");
 }
 NotificationIconCases.Run();
 Console.WriteLine("PASS notification icon ICO frames, desktop wiring and embedded PE manifest resources");
@@ -1808,6 +1905,38 @@ if (engine >= 0)
     }
     finally { if (!child.HasExited) child.Kill(); }
     Console.WriteLine("PASS worker termination on parent job handle closure");
+
+    var vpnCheckSnap = new ProxySnapshot
+    {
+        Mode = "VPN",
+        Node = "Tailscale",
+        Port = 0,
+        ApiPort = 0,
+        Revision = "ts-check",
+        Outbound = new JsonObject { ["type"] = "direct", ["bind_interface"] = "Tailscale" },
+        UpstreamMode = "interface",
+        AdapterName = "Tailscale",
+        WorkerLocalIps = ["100.64.0.2", "fd7a:115c:a1e0::2"]
+    };
+    string tempCfg = Path.Combine(Path.GetTempPath(), $"rp-singbox-check-{Guid.NewGuid():N}.json");
+    try
+    {
+        File.WriteAllText(tempCfg, Tunnel.Configuration(vpnCheckSnap, null, 34567, "").ToJsonString(),
+            new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        using var checkProc = Process.Start(new ProcessStartInfo(path)
+        {
+            ArgumentList = { "check", "-c", tempCfg },
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true
+        })!;
+        string errText = await checkProc.StandardError.ReadToEndAsync();
+        Check(checkProc.WaitForExit(5000) && checkProc.ExitCode == 0,
+            $"sing-box check rejected VpnInterface config (exit={checkProc.ExitCode}): {errText}");
+    }
+    finally { try { if (File.Exists(tempCfg)) File.Delete(tempCfg); } catch { } }
+    Console.WriteLine("PASS sing-box 1.14.9 check validation of VpnInterface config with prefer_ipv4 and explicit bind addresses");
 }
 
 sealed class SimulatedGuard : IGuardChannel

@@ -34,6 +34,19 @@ internal sealed unsafe class WfpGuard : IDisposable
         get { lock (sync) return !disposed && installed && lease != null && exceptions.Length > 0; }
     }
 
+    internal IReadOnlyList<byte[]> ProtectedAppIds()
+    {
+        lock (sync)
+        {
+            if (disposed || !installed) return [];
+            var ids = new List<byte[]>(2 + helperIds.Length + seenCodeIds.Count) { workerId };
+            if (appId.Length > 0) ids.Add(appId);
+            ids.AddRange(helperIds);
+            ids.AddRange(seenCodeIds.Values);
+            return ids;
+        }
+    }
+
     internal WfpGuard(string claudeExe, string packageFamily, string workerExe,
         IEnumerable<string>? claudeCodeDenyPaths = null, IEnumerable<string>? claudeCodeAllowPaths = null,
         WfpEvents? events = null)
@@ -404,6 +417,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                 throw new InvalidOperationException("WFP blocking sublayer could not be removed.");
             installed = false;
             bootGuardEnabled = false;
+            events?.Unsubscribe();
             events?.ClearFilters();
         }
     }

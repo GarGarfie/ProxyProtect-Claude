@@ -145,39 +145,10 @@ public static class ProcessHygiene
     private static extern int NtQueryInformationProcess(SafeProcessHandle processHandle,
         int processInformationClass, IntPtr processInformation, uint processInformationLength, out uint returnLength);
 
-    private const uint Th32csSnapProcess = 0x00000002;
     private const uint ScManagerConnect = 1;
     private const uint ServiceQueryStatus = 4;
     private const uint ServiceRunningState = 4;
     private const uint ServiceStartPendingState = 2;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct ProcessEntry32W
-    {
-        public uint DwSize;
-        public uint CntUsage;
-        public uint Th32ProcessID;
-        public IntPtr Th32DefaultHeapID;
-        public uint Th32ModuleID;
-        public uint CntThreads;
-        public uint Th32ParentProcessID;
-        public int PcPriClassBase;
-        public uint DwFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
-        public string SzExeFile;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
-
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
-
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedTcpTable([Out] byte[] table, ref int size, bool sorted,
@@ -642,30 +613,23 @@ public static class ProcessHygiene
 
     private static IReadOnlyList<ProcessSnapshot> CaptureRelevantSnapshots(string? claudeExePath)
     {
+        var snap = ProcessTableCache.GetSnapshot();
         var candidates = new List<(int Pid, string ProcessName)>();
-        Process[] all = Process.GetProcesses();
-        try
+        foreach (var row in snap.Rows)
         {
-            foreach (var proc in all)
-            {
-                try
-                {
-                    if (IsCandidateProcessName(proc.ProcessName))
-                        candidates.Add((proc.Id, proc.ProcessName));
-                }
-                catch { }
-            }
-        }
-        finally
-        {
-            foreach (var proc in all) proc.Dispose();
+            string name = Path.GetFileNameWithoutExtension(row.ExeName);
+            if (IsCandidateProcessName(name))
+                candidates.Add((row.Pid, name));
         }
         if (candidates.Count == 0) return [];
 
         return BuildRelevantSnapshots(candidates, claudeExePath,
-            LocalPorts.ProcessImagePath, ProxyAdapter.ProcessStartTimeUtc,
+            ResolveImagePath, ProxyAdapter.ProcessStartTimeUtc,
             QueryCommandLine, QueryParentPid);
     }
+
+    // Handleless first (NtQuerySystemInformation class 88); OpenProcess only if the native query is unavailable.
+    internal static string? ResolveImagePath(int pid) => TrafficMonitor.Image(pid);
 
     internal static IReadOnlyList<ProcessSnapshot> BuildRelevantSnapshots(
         IReadOnlyList<(int Pid, string ProcessName)> processes,
@@ -766,7 +730,7 @@ public static class ProcessHygiene
         if (raw.Count == 0) return [];
 
         var tree = BuildScopedProcessTree(raw, claudeDesktopPath, claudeCodePaths,
-            LocalPorts.ProcessImagePath, ProxyAdapter.ProcessStartTimeUtc);
+            ResolveImagePath, ProxyAdapter.ProcessStartTimeUtc);
         if (tree.Count == 0) return [];
 
         var connections = new List<TcpEndpointRow>();
@@ -1092,25 +1056,10 @@ public static class ProcessHygiene
 
     private static List<RawProcessEntry> SnapshotRawProcesses()
     {
-        var nodes = new List<RawProcessEntry>();
-        IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
-        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
-            return nodes;
-        try
-        {
-            var entry = new ProcessEntry32W { DwSize = (uint)Marshal.SizeOf<ProcessEntry32W>() };
-            if (!Process32FirstW(snap, ref entry)) return nodes;
-            do
-            {
-                int pid = unchecked((int)entry.Th32ProcessID);
-                int ppid = unchecked((int)entry.Th32ParentProcessID);
-                if (pid <= 4) continue;
-                nodes.Add(new RawProcessEntry(pid, ppid, entry.SzExeFile ?? ""));
-            }
-            while (Process32NextW(snap, ref entry));
-        }
-        catch { }
-        finally { CloseHandle(snap); }
+        var snap = ProcessTableCache.GetSnapshot();
+        var nodes = new List<RawProcessEntry>(snap.Rows.Count);
+        foreach (var row in snap.Rows)
+            nodes.Add(new RawProcessEntry(row.Pid, row.ParentPid, row.ExeName));
         return nodes;
     }
 

@@ -125,14 +125,58 @@ internal sealed class GuardService : ServiceBase
         return (false, false, false);
     }
 
+    private static readonly object DesktopSigCacheSync = new();
+    private static readonly Dictionary<string, (long Ticks, long Length, bool Valid)> DesktopSigCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static bool VerifyDesktopSignatureCached(string path, bool msixColdChainFallback)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        FileInfo fi;
+        try
+        {
+            fi = new FileInfo(path);
+            if (!fi.Exists) return false;
+        }
+        catch { return false; }
+
+        long ticks = fi.LastWriteTimeUtc.Ticks;
+        long len = fi.Length;
+        string key = (msixColdChainFallback ? "msix:" : "std:") + path;
+        lock (DesktopSigCacheSync)
+        {
+            if (DesktopSigCache.TryGetValue(key, out var cached) &&
+                cached.Ticks == ticks && cached.Length == len)
+                return cached.Valid;
+        }
+
+        bool valid = msixColdChainFallback
+            ? ClaudeCode.IsSafeLocalFile(path) && ClaudeCode.VerifyAnthropicSignature(path, allowMsixColdChainFallback: true).Valid
+            : ClaudeCode.IsValidAnthropicDesktopExe(path);
+
+        try
+        {
+            var after = new FileInfo(path);
+            if (!after.Exists || after.LastWriteTimeUtc.Ticks != ticks || after.Length != len)
+                return false;
+            lock (DesktopSigCacheSync)
+            {
+                if (DesktopSigCache.Count >= 16) DesktopSigCache.Clear();
+                DesktopSigCache[key] = (ticks, len, valid);
+            }
+        }
+        catch { return false; }
+
+        return valid;
+    }
+
     private static bool IsValidSignedDesktop(string path)
     {
         if (string.IsNullOrEmpty(path)) return false;
-        if (IsMsixClaudePath(path))
-            return ClaudeCode.IsSafeLocalFile(path) &&
-                ClaudeCode.VerifyAnthropicSignature(path, allowMsixColdChainFallback: true).Valid;
-        return ClaudeCode.IsValidAnthropicDesktopExe(path);
+        return VerifyDesktopSignatureCached(path, IsMsixClaudePath(path));
     }
+
+    private static bool IsValidNonMsixDesktop(string path) =>
+        VerifyDesktopSignatureCached(path, msixColdChainFallback: false);
 
     private static Version ParseMsixVersion(string exePath)
     {
@@ -191,12 +235,12 @@ internal sealed class GuardService : ServiceBase
                     foreach (var dir in appDirs)
                     {
                         string exe = Path.Combine(dir, "Claude.exe");
-                        if (ClaudeCode.IsValidAnthropicDesktopExe(exe))
+                        if (IsValidNonMsixDesktop(exe))
                             return (Path.GetFullPath(exe), false);
                     }
                 }
                 string programsExe = Path.Combine(local, "Programs", "Claude", "Claude.exe");
-                if (ClaudeCode.IsValidAnthropicDesktopExe(programsExe))
+                if (IsValidNonMsixDesktop(programsExe))
                     return (Path.GetFullPath(programsExe), false);
             }
 
@@ -204,7 +248,7 @@ internal sealed class GuardService : ServiceBase
             if (!string.IsNullOrWhiteSpace(pf))
             {
                 string pfExe = Path.Combine(pf, "Anthropic", "Claude", "Claude.exe");
-                if (ClaudeCode.IsValidAnthropicDesktopExe(pfExe))
+                if (IsValidNonMsixDesktop(pfExe))
                     return (Path.GetFullPath(pfExe), false);
             }
         }
@@ -489,7 +533,10 @@ internal sealed class GuardService : ServiceBase
                 catch { bootGuard = guard.BootGuardActive; }
             }
         }
-        events.TryStart();
+        if (!suspended)
+            events.SyncSubscription(guard.ProtectedAppIds());
+        else
+            events.Unsubscribe();
         (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
         if (!suspended && string.IsNullOrEmpty(app))
             TryAdoptDesktopOnDemand(allowWhenEmpty: true);
@@ -525,6 +572,7 @@ internal sealed class GuardService : ServiceBase
                 if (sigOk && File.Exists(foundPath))
                 {
                     guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                    events?.SyncSubscription(guard.ProtectedAppIds());
                     desktopGeneration++;
                     app = foundPath;
                     isMsixApp = foundIsMsix;
@@ -556,6 +604,7 @@ internal sealed class GuardService : ServiceBase
                 {
                     guard!.Block();
                     guard.AdoptDesktop("", GuardProtocol.Family);
+                    events?.SyncSubscription(guard.ProtectedAppIds());
                     desktopGeneration++;
                     app = "";
                     isMsixApp = false;
@@ -676,6 +725,7 @@ internal sealed class GuardService : ServiceBase
         if (changed)
         {
             guard!.UpdateClaudeCode(deny, allow);
+            events?.SyncSubscription(guard.ProtectedAppIds());
             appliedCodeDeny.Clear();
             appliedCodeDeny.UnionWith(deny);
             appliedCodeAllow.Clear();
@@ -696,12 +746,12 @@ internal sealed class GuardService : ServiceBase
     private async Task MonitorPackages()
     {
         bool firstPass = true;
-        long nextCodeScan = Environment.TickCount64 + 3000;
+        long nextCodeScan = Environment.TickCount64 + 15000;
         while (!stop.IsCancellationRequested)
         {
             if (!firstPass)
             {
-                try { await packageWake.WaitAsync(1000, stop.Token); }
+                try { await packageWake.WaitAsync(10000, stop.Token); }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             }
             firstPass = false;
@@ -739,6 +789,7 @@ internal sealed class GuardService : ServiceBase
                             {
                                 guard!.Block();
                                 guard.AdoptDesktop("", GuardProtocol.Family);
+                                events?.SyncSubscription(guard.ProtectedAppIds());
                                 desktopGeneration++;
                                 app = "";
                                 isMsixApp = false;
@@ -763,6 +814,7 @@ internal sealed class GuardService : ServiceBase
                             if (sigOk && File.Exists(foundPath))
                             {
                                 guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                                events?.SyncSubscription(guard.ProtectedAppIds());
                                 desktopGeneration++;
                                 app = foundPath;
                                 isMsixApp = foundIsMsix;
@@ -831,7 +883,7 @@ internal sealed class GuardService : ServiceBase
                     }
                     else
                     {
-                        bool missing = !File.Exists(currentApp) || !ClaudeCode.IsValidAnthropicDesktopExe(currentApp);
+                        bool missing = !File.Exists(currentApp) || !IsValidNonMsixDesktop(currentApp);
                         if (missing)
                         {
                             lock (stateSync)
@@ -857,7 +909,7 @@ internal sealed class GuardService : ServiceBase
             }
             if (Environment.TickCount64 >= nextCodeScan)
             {
-                nextCodeScan = Environment.TickCount64 + 3000;
+                nextCodeScan = Environment.TickCount64 + 15000;
                 if (suspended) continue;
                 try { RefreshClaudeCode(); }
                 catch
@@ -988,7 +1040,7 @@ internal sealed class GuardService : ServiceBase
         while (!stop.IsCancellationRequested)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            deadline.CancelAfter(worker == 0 ? 10000 : 4000);
+            deadline.CancelAfter(worker == 0 ? 12000 : 5000);
             var q = await GuardProtocol.Read<Request>(pipe, deadline.Token);
             (List<string> Deny, List<string> Allow)? refreshedCode = null;
             if (q.Op == "Block")
@@ -1027,6 +1079,7 @@ internal sealed class GuardService : ServiceBase
                         break;
                     case "Release":
                         guard!.Release();
+                        events?.Unsubscribe();
                         covered.Clear();
                         appliedCodeDeny.Clear();
                         appliedCodeAllow.Clear();
@@ -1073,7 +1126,7 @@ internal sealed class GuardService : ServiceBase
                                 }
                                 else if (!string.IsNullOrEmpty(app))
                                 {
-                                    if (!File.Exists(app) || !ClaudeCode.IsValidAnthropicDesktopExe(app))
+                                    if (!File.Exists(app) || !IsValidNonMsixDesktop(app))
                                     {
                                         if (!signedMode)
                                         {
@@ -1097,6 +1150,8 @@ internal sealed class GuardService : ServiceBase
                             }
                             catch { ok = false; }
                         }
+                        if (ok) events?.SyncSubscription(guard.ProtectedAppIds());
+                        else events?.Unsubscribe();
                         if (rearm && ok && (string.IsNullOrEmpty(app) || (signedMode && !File.Exists(app))))
                             adoptAfterRearm = true;
                         if (ok && refreshedCode is { } blockCode)
