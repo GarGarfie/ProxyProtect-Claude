@@ -911,11 +911,12 @@
                                 <TextBlock Text="{DynamicResource S_ServiceTitle}" Style="{StaticResource Title}"/>
                                 <TextBlock Style="{StaticResource Note}" Text="{DynamicResource S_ServiceCardNote}" Margin="0,8,0,15"/>
                                 <WrapPanel>
-                                    <Button x:Name="Compatibility" Content="{DynamicResource S_CheckCompat}" Tag="08" Click="RunChecks" Margin="0,0,10,0"/>
-                                    <Button x:Name="Install" Content="{DynamicResource S_InstallService}" Click="InstallClicked" Margin="0,0,10,0"/>
-                                    <Button Content="{DynamicResource S_ViewGuide}" Click="GuideClicked"/>
+                                    <Button x:Name="Compatibility" Content="{DynamicResource S_CheckCompat}" Tag="08" Click="RunChecks" Margin="0,0,10,6"/>
+                                    <Button x:Name="Install" Content="{DynamicResource S_InstallService}" Click="InstallClicked" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="UninstallService" Content="{DynamicResource S_UninstallService}" Click="UninstallClicked" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button Content="{DynamicResource S_ViewGuide}" Click="GuideClicked" Margin="0,0,0,6"/>
                                 </WrapPanel>
-                                <Border Height="1" Background="{StaticResource Edge}" Margin="0,16,0,14"/>
+                                <Border Height="1" Background="{StaticResource Edge}" Margin="0,10,0,14"/>
                                 <CheckBox x:Name="BootGuardCheck" Content="{DynamicResource S_BootGuardCheck}" Click="SettingsOptionToggled"/>
                                 <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="{DynamicResource S_BootGuardNote}"/>
                                 <CheckBox x:Name="SyncDesktopProxyPolicyCheck" Content="{DynamicResource S_SyncPolicyCheck}" Click="SettingsOptionToggled" Margin="0,12,0,0"/>

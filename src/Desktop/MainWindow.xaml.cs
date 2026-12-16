@@ -92,7 +92,10 @@ public partial class MainWindow : Window
     private bool _togglingCli;
     private bool _refreshingMcp;
     private bool _togglingMcp;
+    private readonly bool _hasLocalInstaller = File.Exists(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Install.ps1")));
     private bool _updating;
+    private bool _serviceInstalled;
+    private bool _refreshingServiceState;
     private bool _autoCheckedOk;
     private bool _tunnelRetryScheduled;
     private string? _notifiedUpdateVersion;
@@ -164,8 +167,12 @@ public partial class MainWindow : Window
             ApplyOfflineCliIntegration();
             ApplyOfflineMcpServers();
         }
-        if (controller is not null && Saved.AutoCheckUpdates)
-            _autoUpdateTimer.Start();
+        if (controller is not null)
+        {
+            RefreshServiceInstalledState();
+            if (Saved.AutoCheckUpdates)
+                _autoUpdateTimer.Start();
+        }
     }
 
     private void CreateTray()
@@ -352,6 +359,7 @@ public partial class MainWindow : Window
         if (index == 3) RefreshHistory();
         if (index == 4)
         {
+            RefreshServiceInstalledState();
             RefreshClaudeCodeSummary();
             RefreshCliIntegration();
             RefreshMcpServers();
@@ -785,7 +793,7 @@ public partial class MainWindow : Window
         string rawConn = string.Equals(next.Connection, "未观测", StringComparison.Ordinal) ? "" : next.Connection;
         Connection.Text = Display(rawConn, L10n.T("未观测", "Not observed", "Нет данных"));
         UpdateHeroGuide(current, next);
-        ServiceSetupCard.Visibility = next.RulesOk ? Visibility.Collapsed : Visibility.Visible;
+        ServiceSetupCard.Visibility = (next.RulesOk || _serviceInstalled) ? Visibility.Collapsed : Visibility.Visible;
         ServiceRunningBadge.Visibility = next.RulesOk ? Visibility.Visible : Visibility.Collapsed;
         bool showHygiene = !string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0;
         HygieneAlertBar.Visibility = showHygiene ? Visibility.Visible : Visibility.Collapsed;
@@ -895,6 +903,8 @@ public partial class MainWindow : Window
         }
         if (LogNav.IsChecked == true && (before != current || previous.Reason != next.Reason))
             RefreshHistory();
+        if (_controller is not null && !_exiting && next.RulesOk != previous.RulesOk)
+            RefreshServiceInstalledState();
         UpdateActions();
         if (_tray is not null)
         {
@@ -1062,10 +1072,27 @@ public partial class MainWindow : Window
         DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
         RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
         SaveClient.IsEnabled = SelfTest.IsEnabled = !_busy;
-        Install.IsEnabled = HomeInstallService.IsEnabled = _controller is not null && !_busy && !_updating;
-        HomeInstallService.ToolTip = _controller is null
+        bool alreadyInstalled = _serviceInstalled || _state.RulesOk;
+        bool canInstall = _controller is not null && !_busy && !_blocking && !_updating && !_confirming && _hasLocalInstaller && !alreadyInstalled;
+        Install.IsEnabled = HomeInstallService.IsEnabled = canInstall;
+        Install.ToolTip = HomeInstallService.ToolTip = _controller is null
             ? L10n.T("运行已解压的程序后可一键安装后台保护服务。", "Extract and run the app to install the background protection service.", "Распакуйте и запустите приложение для установки фоновой службы.")
-            : L10n.T("请求管理员权限安装后台保护服务与 WFP 持久防漏规则", "Request administrator permission to install the protection service and persistent WFP rules", "Запросить права администратора для установки службы и правил WFP");
+            : alreadyInstalled
+                ? L10n.T("后台保护服务已安装；如需重装或修复请先卸载或运行完整安装包。", "Guard service is already installed. Uninstall first or run the full installer to repair.", "Служба защиты уже установлена. Сначала удалите её или запустите установщик для восстановления.")
+                : !_hasLocalInstaller
+                    ? L10n.T("当前目录缺少 Install.ps1，请从完整安装程序或完整便携包安装服务。", "Install.ps1 is not present in this directory. Install the service using the full installer or portable package.", "В текущем каталоге отсутствует Install.ps1. Установите службу через полный установщик или портативный пакет.")
+                    : L10n.T("请求管理员权限安装后台保护服务与 WFP 持久防漏规则", "Request administrator permission to install the protection service and persistent WFP rules", "Запросить права администратора для установки службы и правил WFP");
+        bool canUninstall = _controller is not null && !_busy && !_blocking && !_updating && !_confirming && (_state.RulesOk || _serviceInstalled);
+        UninstallService.IsEnabled = canUninstall;
+        UninstallService.ToolTip = canUninstall
+            ? L10n.T(
+                "卸载后台保护服务、WFP 防漏规则与程序安装目录（保留 %LOCALAPPDATA%\\ProxyProtect-Claude 中的个人配置与记录）",
+                "Uninstall the background guard service, WFP anti-leak rules, and install directory (keeps personal settings and history in %LOCALAPPDATA%\\ProxyProtect-Claude)",
+                "Удалить фоновую службу защиты, правила WFP и каталог программы (настройки и журнал в %LOCALAPPDATA%\\ProxyProtect-Claude сохраняются)")
+            : L10n.T(
+                "当前未检测到已安装的后台保护服务。",
+                "No installed background protection service detected.",
+                "Установленная фоновая служба защиты не обнаружена.");
         CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
         RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
         RouteAction.IsEnabled = !(_busy && !Block.IsEnabled);
@@ -2504,16 +2531,83 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void RefreshServiceInstalledState()
+    {
+        if (_controller is null || _exiting || _refreshingServiceState) return;
+        var controller = _controller;
+        _refreshingServiceState = true;
+        try
+        {
+            bool installed = await Task.Run(controller.HasInstalledGuardService);
+            if (_exiting) return;
+            if (_serviceInstalled != installed)
+            {
+                _serviceInstalled = installed;
+                ServiceSetupCard.Visibility = (_state.RulesOk || _serviceInstalled) ? Visibility.Collapsed : Visibility.Visible;
+                UpdateActions();
+            }
+        }
+        catch (Exception) { }
+        finally { _refreshingServiceState = false; }
+    }
+
     private void InstallClicked(object sender, RoutedEventArgs e)
     {
         if (_controller is null) return;
+        var controller = _controller;
         if (MessageBox.Show(this,
             L10n.T(
                 "安装需要管理员权限，将给本机所有用户的 Claude 软件包和专用代理添加持久联网限制。即使退出程序，这些规则仍会保留。\n\n安装后请从已安装目录启动并按说明完成抓包验证。未验证前，Claude 可能无法联网。\n\n确认安装保护服务？",
                 "Installing requires administrator privileges and adds persistent firewall rules for Claude packages and the dedicated proxy across all users. These rules persist even after exiting.\n\nLaunch from the installed directory and complete verification afterward. Before verification, Claude may remain blocked.\n\nInstall the guard service?",
                 "Установка требует прав администратора и добавляет постоянные правила брандмауэра для Claude и выделенного прокси для всех пользователей. Правила сохраняются даже после выхода.\n\nПосле установки запустите программу из каталога установки и завершите проверку.\n\nУстановить службу защиты?"),
             L10n.T("安装保护服务", "Install Guard Service", "Установка службы защиты"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-            Run(_controller.InstallAsync);
+            Run(async () =>
+            {
+                string result = await controller.InstallAsync();
+                RefreshServiceInstalledState();
+                return result;
+            });
+    }
+
+    private void UninstallClicked(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _exiting || _busy || _blocking || _updating || _confirming) return;
+        var controller = _controller;
+        _confirming = true;
+        UpdateActions();
+        try
+        {
+            bool hasSetup = controller.HasSetupUninstaller();
+            string prompt = hasSetup
+                ? L10n.T(
+                    "将启动 ProxyProtect-Claude 卸载程序以移除后台保护服务、Windows WFP 阻断规则与安装目录（您的个人配置和保护记录仍会保留在 %LOCALAPPDATA%\\ProxyProtect-Claude）。\n\n卸载前请先完全退出 Claude Desktop；确认后当前窗口将自动关闭。确认卸载保护服务？",
+                    "This will launch the ProxyProtect-Claude uninstaller to remove the background guard service, Windows WFP block rules, and install folder (your personal settings and logs remain in %LOCALAPPDATA%\\ProxyProtect-Claude).\n\nQuit Claude Desktop completely first. This window will close automatically once the uninstaller starts. Continue?",
+                    "Будет запущена программа удаления ProxyProtect-Claude для удаления фоновой службы, правил WFP и каталога установки (личные настройки и журнал останутся в %LOCALAPPDATA%\\ProxyProtect-Claude).\n\nСначала полностью закройте Claude Desktop; после подтверждения окно закроется автоматически. Продолжить?")
+                : L10n.T(
+                    "将请求管理员权限停止并移除 ProxyProtectClaude 后台服务、Windows WFP 持久阻断规则与安装目录（保留 %LOCALAPPDATA%\\ProxyProtect-Claude 中的个人配置与保护记录）。\n\n卸载前请先完全退出 Claude Desktop；确认后当前窗口将自动关闭。确认卸载保护服务？",
+                    "Administrator privileges will be requested to stop and remove the ProxyProtectClaude service, persistent Windows WFP block rules, and install folder (keeping your personal settings and history in %LOCALAPPDATA%\\ProxyProtect-Claude).\n\nQuit Claude Desktop completely first. This window will close automatically once uninstallation begins. Continue?",
+                    "Потребуются права администратора для остановки и удаления службы ProxyProtectClaude, постоянных правил WFP и каталога установки (настройки и журнал в %LOCALAPPDATA%\\ProxyProtect-Claude сохранятся).\n\nСначала полностью закройте Claude Desktop; после подтверждения окно закроется автоматически. Продолжить?");
+            string title = L10n.T("卸载保护服务", "Uninstall Guard Service", "Удаление службы защиты");
+            if (MessageBox.Show(this, prompt, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+            var (started, message) = controller.StartUninstallService();
+            if (started)
+            {
+                _exiting = true;
+                Application.Current.Shutdown();
+                return;
+            }
+            RefreshServiceInstalledState();
+            Notify(message);
+        }
+        finally
+        {
+            if (!_exiting)
+            {
+                _confirming = false;
+                UpdateActions();
+            }
+        }
     }
 
     private void GuideClicked(object sender, RoutedEventArgs e)

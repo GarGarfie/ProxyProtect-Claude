@@ -149,6 +149,7 @@
     <sys:String x:Key="S_ServiceCardNote">安装需管理员权限，对本机所有用户的 Claude 软件包和专用代理添加持久网络限制。安装后请从托盘退出便携版，再从已安装目录启动。版本未经抓包验证时仅供隔离测试。</sys:String>
     <sys:String x:Key="S_CheckCompat">检查兼容性</sys:String>
     <sys:String x:Key="S_InstallService">安装保护服务</sys:String>
+    <sys:String x:Key="S_UninstallService">卸载保护服务</sys:String>
     <sys:String x:Key="S_BootGuardCheck">启用开机早期防漏（WFP Boot-Time）</sys:String>
     <sys:String x:Key="S_BootGuardNote">在系统启动 BFE 初始化阶段即阻断 Claude 联网，直到保护服务与代理就绪。修改后立即生效。</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">同步官方 Claude Desktop 代理策略（允许从开始菜单 / 任务栏直接安全启动）</sys:String>

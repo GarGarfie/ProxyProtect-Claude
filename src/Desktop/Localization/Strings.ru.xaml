@@ -149,6 +149,7 @@
     <sys:String x:Key="S_ServiceCardNote">Для установки постоянных сетевых правил WFP требуются права администратора. После установки закройте портативную версию из трея и запустите приложение из установленного каталога.</sys:String>
     <sys:String x:Key="S_CheckCompat">Совместимость</sys:String>
     <sys:String x:Key="S_InstallService">Установить службу</sys:String>
+    <sys:String x:Key="S_UninstallService">Удалить службу</sys:String>
     <sys:String x:Key="S_BootGuardCheck">Защита на этапе загрузки Windows (WFP Boot-Time)</sys:String>
     <sys:String x:Key="S_BootGuardNote">Блокирует выход Claude в сеть ещё на этапе инициализации BFE до готовности службы защиты и туннеля. Применяется сразу.</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">Синхронизировать политику прокси Claude Desktop (безопасный запуск из Пуска / панели задач)</sys:String>

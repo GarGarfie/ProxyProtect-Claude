@@ -864,6 +864,173 @@ public sealed partial class DesktopController : IDisposable
         catch { return L10n.T("安装未执行或已取消。", "Installation was not run or was cancelled.", "Установка не выполнена или отменена."); }
     }
 
+    internal static string? FindSetupUninstaller(string? programDataDir = null)
+    {
+        try
+        {
+            string root = string.IsNullOrWhiteSpace(programDataDir)
+                ? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)
+                : programDataDir;
+            if (string.IsNullOrWhiteSpace(root)) return null;
+            string candidate = Path.GetFullPath(Path.Combine(root, "ProxyProtect-Claude", "Setup", "unins000.exe"));
+            return ClaudeCode.IsSafeLocalFile(candidate) ? candidate : null;
+        }
+        catch { return null; }
+    }
+
+    public bool HasSetupUninstaller() => FindSetupUninstaller() is not null;
+
+    public bool HasInstalledGuardService() =>
+        WindowsGuard.IsServiceInstalled() ||
+        HasSetupUninstaller() ||
+        ClaudeCode.IsSafeLocalFile(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
+
+    internal static string BuildUninstallEncodedCommand(int callerPid, string uninstallScriptPath, string enginePath,
+        string okTitle, string okBody, string errTitle, bool validateFixedHome = true)
+    {
+        if (callerPid <= 0)
+            throw new ArgumentOutOfRangeException(nameof(callerPid), "Caller PID must be positive.");
+        if (string.IsNullOrWhiteSpace(uninstallScriptPath) || !Path.IsPathFullyQualified(uninstallScriptPath))
+            throw new ArgumentException("Uninstall script path must be fully qualified.", nameof(uninstallScriptPath));
+        string fullScript = Path.GetFullPath(uninstallScriptPath);
+        if (validateFixedHome)
+        {
+            string expectedScript = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
+            if (!string.Equals(fullScript, expectedScript, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Untrusted uninstall script path.", nameof(uninstallScriptPath));
+        }
+        else if (!fullScript.EndsWith(@"\Uninstall.ps1", StringComparison.OrdinalIgnoreCase) || !ClaudeCode.IsSafeLocalFile(fullScript))
+        {
+            throw new ArgumentException("Untrusted uninstall script path.", nameof(uninstallScriptPath));
+        }
+
+        if (string.IsNullOrWhiteSpace(enginePath) || !Path.IsPathFullyQualified(enginePath))
+            throw new ArgumentException("Engine path must be fully qualified.", nameof(enginePath));
+        string fullEngine = Path.GetFullPath(enginePath);
+        if (validateFixedHome)
+        {
+            string expectedEngine = Path.GetFullPath(GuardProtocol.Worker);
+            if (!string.Equals(fullEngine, expectedEngine, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Untrusted engine path.", nameof(enginePath));
+        }
+
+        static string PsSingleQuoted(string value)
+        {
+            string cleaned = (value ?? "")
+                .Replace("\0", "")
+                .Replace('\u2018', '\'')
+                .Replace('\u2019', '\'')
+                .Replace('\u201A', '\'')
+                .Replace('\u201B', '\'');
+            return "'" + cleaned.Replace("'", "''") + "'";
+        }
+
+        string script = string.Join("\n",
+        [
+            "$ErrorActionPreference = 'Stop'",
+            "Set-Location -LiteralPath $env:SystemRoot",
+            "try {",
+            $"    Wait-Process -Id {callerPid} -Timeout 10 -ErrorAction SilentlyContinue",
+            $"    $enginePath = {PsSingleQuoted(fullEngine)}",
+            "    $deadline = [DateTime]::UtcNow.AddSeconds(5)",
+            "    while ([DateTime]::UtcNow -lt $deadline) {",
+            "        $workers = @(Get-CimInstance Win32_Process -Filter \"Name = 'sing-box.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $enginePath })",
+            "        if ($workers.Count -eq 0) { break }",
+            "        Start-Sleep -Milliseconds 150",
+            "    }",
+            $"    & {PsSingleQuoted(fullScript)}",
+            "    Add-Type -AssemblyName System.Windows.Forms",
+            $"    [System.Windows.Forms.MessageBox]::Show({PsSingleQuoted(okBody)}, {PsSingleQuoted(okTitle)}, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null",
+            "} catch {",
+            "    $msg = $_.Exception.Message",
+            "    if ([string]::IsNullOrWhiteSpace($msg)) { $msg = [string]$_ }",
+            "    try {",
+            "        Add-Type -AssemblyName System.Windows.Forms",
+            $"        [System.Windows.Forms.MessageBox]::Show($msg, {PsSingleQuoted(errTitle)}, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null",
+            "    } catch {}",
+            "    exit 1",
+            "}"
+        ]);
+        return Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+    }
+
+    public (bool Started, string Message) StartUninstallService()
+    {
+        if (ClaudePackage.Running())
+            return (false, L10n.T(
+                "请先完全退出 Claude Desktop，再卸载保护服务。",
+                "Quit Claude Desktop completely before uninstalling the guard service.",
+                "Полностью закройте Claude Desktop перед удалением службы защиты."));
+
+        string? setupUninstaller = FindSetupUninstaller();
+        if (setupUninstaller is not null)
+        {
+            var info = new ProcessStartInfo(setupUninstaller)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WorkingDirectory = Environment.SystemDirectory
+            };
+            try
+            {
+                using var proc = Process.Start(info);
+                if (proc is null)
+                    return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
+                return (true, L10n.T(
+                    "已启动卸载程序，当前窗口将自动关闭。",
+                    "Uninstaller launched; this window will close automatically.",
+                    "Установщик удаления запущен; окно закроется автоматически."));
+            }
+            catch
+            {
+                return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
+            }
+        }
+
+        string uninstallScript = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
+        if (ClaudeCode.IsSafeLocalFile(uninstallScript))
+        {
+            try
+            {
+                string encoded = BuildUninstallEncodedCommand(
+                    Environment.ProcessId,
+                    uninstallScript,
+                    GuardProtocol.Worker,
+                    L10n.T("卸载完成", "Uninstall Complete", "Удаление завершено"),
+                    L10n.T(
+                        "保护服务与系统阻断规则已卸载。您的个人设置与历史记录仍保留在本地数据目录中。",
+                        "The guard service and system WFP blocking rules have been uninstalled. Your local settings and history remain preserved.",
+                        "Служба защиты и системные правила WFP удалены. Локальные настройки и история сохранены."),
+                    L10n.T("卸载失败", "Uninstall Failed", "Ошибка удаления"));
+                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+                {
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    WorkingDirectory = Environment.SystemDirectory
+                };
+                foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded })
+                    info.ArgumentList.Add(arg);
+                using var proc = Process.Start(info);
+                if (proc is null)
+                    return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
+                return (true, L10n.T(
+                    "已启动卸载程序，当前窗口将自动关闭。",
+                    "Uninstaller launched; this window will close automatically.",
+                    "Установщик удаления запущен; окно закроется автоматически."));
+            }
+            catch
+            {
+                return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
+            }
+        }
+
+        return (false, L10n.T(
+            "当前未检测到可卸载的保护服务安装目录。",
+            "No installed guard service directory found to uninstall.",
+            "Каталог установленной службы защиты для удаления не найден."));
+    }
+
     public string DetectConfig(string client) => ProxyAdapter.FindConfig(client);
     public IReadOnlyList<VirtualAdapterInfo> ListVirtualAdapters() => NetworkChecks.ListVirtualAdapters();
     public (string Protocol, string Endpoint, int Port, string ProcessName)? DetectLocalProxy() =>

@@ -149,6 +149,7 @@
     <sys:String x:Key="S_ServiceCardNote">Requires administrator privileges to install persistent WFP network rules for all users' Claude packages and the dedicated worker. After installing, exit the portable build from the tray and launch from the installed folder.</sys:String>
     <sys:String x:Key="S_CheckCompat">Check Compatibility</sys:String>
     <sys:String x:Key="S_InstallService">Install Service</sys:String>
+    <sys:String x:Key="S_UninstallService">Uninstall Service</sys:String>
     <sys:String x:Key="S_BootGuardCheck">Enable Boot-Time Anti-Leak (WFP Boot-Time)</sys:String>
     <sys:String x:Key="S_BootGuardNote">Blocks Claude outbound traffic during early Windows BFE boot until the protection service and tunnel are ready. Applies immediately.</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">Sync official Claude Desktop proxy policy (safe launch from Start Menu / Taskbar)</sys:String>

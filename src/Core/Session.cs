@@ -97,7 +97,7 @@ internal sealed class Session : IDisposable
     private string? codeScanKey, codeScanTaskKey;
     private IReadOnlyList<ClaudeCodeBinary> discoveredCode = [];
     private string[] lastExtraPaths = [];
-    private long nextProbe, nextAttempt, nextCodeScan;
+    private long nextProbe, nextAttempt, nextCodeScan, nextIdentityCheck;
     private IPAddress? upstream;
     private int upstreamPort, previousPid;
     private string upstreamMode = "direct", upstreamProtocol = "tcp", adapterName = "";
@@ -509,13 +509,26 @@ internal sealed class Session : IDisposable
             if (!enabled && !guard.Connected) await Deny(extraPaths, settings.BootGuard);
             if (guard.Connected && !IdentityOk)
             {
-                ClearPolicyLatch();
-                await Deny(extraPaths, settings.BootGuard);
+                long nowTick = clock();
+                if (enabled || selfTest || netChanged || nowTick >= nextIdentityCheck)
+                {
+                    ClearPolicyLatch();
+                    await Deny(extraPaths, settings.BootGuard);
+                }
                 if (!IdentityOk)
+                {
+                    if (nowTick >= nextIdentityCheck)
+                        nextIdentityCheck = nowTick + 5000;
                     return Unknown(L10n.T(
                         "Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。",
                         "Claude version or install path changed. Quit Claude and re-verify the installation.",
                         "Версия или путь установки Claude изменились. Закройте Claude и повторите проверку."));
+                }
+                nextIdentityCheck = 0;
+            }
+            else if (IdentityOk)
+            {
+                nextIdentityCheck = 0;
             }
             if (!configured && !selfTest)
                 return guard.Connected ? await Halt(L10n.T(

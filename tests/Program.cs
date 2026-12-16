@@ -1203,6 +1203,135 @@ finally
     temp.Delete();
 }
 Console.WriteLine("PASS local preferences, corrupt preferences and history export without credentials");
+{
+    // GUI Uninstall Service backend tests: BuildUninstallEncodedCommand & FindSetupUninstaller
+    string expectedScript = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
+    string encoded = DesktopController.BuildUninstallEncodedCommand(
+        4321,
+        expectedScript,
+        GuardProtocol.Worker,
+        "Uninstall 'Done' $(whoami)",
+        "User's settings & \u2019quotes\u2019 kept",
+        "Err'Title");
+    string decoded = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
+    Check(decoded.Contains("Set-Location -LiteralPath $env:SystemRoot", StringComparison.Ordinal) &&
+        decoded.Contains("Wait-Process -Id 4321 -Timeout 10 -ErrorAction SilentlyContinue", StringComparison.Ordinal) &&
+        decoded.Contains("sing-box.exe", StringComparison.Ordinal) &&
+        decoded.Contains("Uninstall.ps1", StringComparison.Ordinal) &&
+        decoded.Contains("System.Windows.Forms", StringComparison.Ordinal) &&
+        decoded.Contains("Uninstall ''Done'' $(whoami)", StringComparison.Ordinal) &&
+        decoded.Contains("User''s settings & ''quotes'' kept", StringComparison.Ordinal) &&
+        decoded.Contains("Err''Title", StringComparison.Ordinal) &&
+        !decoded.Contains('\u2019'),
+        "BuildUninstallEncodedCommand payload or single-quote escaping mismatch");
+
+    foreach (int badPid in new[] { 0, -1 })
+    {
+        bool threw = false;
+        try { DesktopController.BuildUninstallEncodedCommand(badPid, expectedScript, GuardProtocol.Worker, "ok", "body", "err"); }
+        catch (ArgumentOutOfRangeException) { threw = true; }
+        Check(threw, $"BuildUninstallEncodedCommand accepted invalid PID {badPid}");
+    }
+    foreach (string badScript in new[] { "", @"Uninstall.ps1", @"C:\Temp\Uninstall.ps1", Path.Combine(GuardProtocol.Home, "evil.ps1") })
+    {
+        bool threw = false;
+        try { DesktopController.BuildUninstallEncodedCommand(4321, badScript, GuardProtocol.Worker, "ok", "body", "err"); }
+        catch (ArgumentException) { threw = true; }
+        Check(threw, $"BuildUninstallEncodedCommand accepted untrusted script path '{badScript}'");
+    }
+    {
+        bool threw = false;
+        try { DesktopController.BuildUninstallEncodedCommand(4321, expectedScript, @"C:\Temp\sing-box.exe", "ok", "body", "err"); }
+        catch (ArgumentException) { threw = true; }
+        Check(threw, "BuildUninstallEncodedCommand accepted untrusted engine path");
+    }
+
+    var uninstTemp = Directory.CreateTempSubdirectory("rp-uninst-test-");
+    try
+    {
+        Check(DesktopController.FindSetupUninstaller(uninstTemp.FullName) is null,
+            "FindSetupUninstaller must return null when unins000.exe is absent");
+        string setupDir = Path.Combine(uninstTemp.FullName, "ProxyProtect-Claude", "Setup");
+        Directory.CreateDirectory(setupDir);
+        string fakeUnins = Path.Combine(setupDir, "unins000.exe");
+        File.WriteAllBytes(fakeUnins, [0x4D, 0x5A]);
+        Check(string.Equals(DesktopController.FindSetupUninstaller(uninstTemp.FullName), Path.GetFullPath(fakeUnins), StringComparison.OrdinalIgnoreCase),
+            "FindSetupUninstaller did not return exact safe unins000.exe path");
+    }
+    finally { try { uninstTemp.Delete(recursive: true); } catch { } }
+    Console.WriteLine("PASS uninstall service backend: FindSetupUninstaller and safe Base64 PowerShell command builder");
+
+    // v1.1.4 MSIX Win10 LocalSystem cold-chain signature fallback predicate & Session IdentityOk backoff
+    {
+        const int untrustedRoot = ClaudeCode.CertEUntrustedRoot; // 0x800B0109
+        const int chainingErr = ClaudeCode.CertEChaining;        // 0x800B010A
+        const int badDigest = unchecked((int)0x80096010);
+        const int noSig = unchecked((int)0x800B0100);
+        const int revoked = unchecked((int)0x800B010C);
+        const int distrusted = unchecked((int)0x800B0111);
+
+        // Normal trustStatus == 0 passes with Anthropic, PBC + Claude (or empty ProductName for CLI)
+        Check(ClaudeCode.EvaluateTrustDecision(0, "Anthropic, PBC", "Claude", false).Valid,
+            "normal trustStatus=0 with Anthropic, PBC + Claude must pass");
+        Check(ClaudeCode.EvaluateTrustDecision(0, "Anthropic, PBC", "", false).Valid,
+            "normal trustStatus=0 with empty ProductName (CLI) must pass");
+        Check(!ClaudeCode.EvaluateTrustDecision(0, "Other Corp", "Claude", false).Valid,
+            "wrong signer must fail even when trustStatus=0");
+
+        // Cold-chain fallback ONLY accepts 0x800B0109 / 0x800B010A with Anthropic, PBC + ProductName containing Claude when enabled
+        Check(ClaudeCode.EvaluateTrustDecision(untrustedRoot, "Anthropic, PBC", "Claude", true).Valid,
+            "MSIX cold-chain fallback must accept 0x800B0109 for Anthropic, PBC + Claude");
+        Check(ClaudeCode.EvaluateTrustDecision(chainingErr, "Anthropic, PBC", "Claude Desktop", true).Valid,
+            "MSIX cold-chain fallback must accept 0x800B010A for Anthropic, PBC + Claude");
+        Check(!ClaudeCode.EvaluateTrustDecision(untrustedRoot, "Anthropic, PBC", "Claude", false).Valid,
+            "0x800B0109 MUST fail when allowMsixColdChainFallback is false");
+        Check(!ClaudeCode.EvaluateTrustDecision(chainingErr, "Anthropic, PBC", "Claude", false).Valid,
+            "0x800B010A MUST fail when allowMsixColdChainFallback is false");
+        Check(!ClaudeCode.EvaluateTrustDecision(untrustedRoot, "Evil Signer", "Claude", true).Valid,
+            "MSIX cold-chain fallback must reject wrong signer");
+        Check(!ClaudeCode.EvaluateTrustDecision(untrustedRoot, "Anthropic, PBC", "", true).Valid,
+            "MSIX cold-chain fallback must require non-empty Claude ProductName");
+        Check(!ClaudeCode.EvaluateTrustDecision(untrustedRoot, "Anthropic, PBC", "OtherApp", true).Valid,
+            "MSIX cold-chain fallback must reject non-Claude ProductName");
+        foreach (int fatal in new[] { badDigest, noSig, revoked, distrusted })
+            Check(!ClaudeCode.EvaluateTrustDecision(fatal, "Anthropic, PBC", "Claude", true).Valid,
+                $"MSIX cold-chain fallback must strictly reject fatal WinVerifyTrust status 0x{fatal:X8}");
+
+        // Session IdentityOk mismatch backoff avoids hammering Deny() twice per second
+        long idNow = 500_000;
+        var idGuard = new SimulatedGuard { ClaudePath = "" };
+        var idEnv = new SimulatedEnvironment { Package = "" };
+        using var idSession = new Session(idGuard, idEnv, clock: () => idNow);
+        Check((await idSession.Step(new(), false, true, false, _ => { }, default)).State == GuardState.Switching, "id backoff startup");
+        Check((await idSession.Step(new(), false, true, false, _ => { }, default)).State == GuardState.Protected && idGuard.Enabled, "id backoff protected");
+
+        int blocksBefore = idGuard.BlockCalls;
+        idEnv.Package = @"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
+        // First mismatch while enabled MUST immediately revoke via Deny()
+        var m1 = await idSession.Step(new(), false, true, false, _ => { }, default);
+        Check(m1.State == GuardState.Unknown && !idGuard.Enabled && idGuard.BlockCalls == blocksBefore + 1,
+            "IdentityOk mismatch while enabled must immediately call Deny()");
+        // Next 8 background 500ms ticks (total 4s < 5s) must NOT hammer Deny()
+        for (int i = 0; i < 8; i++)
+        {
+            idNow += 500;
+            var mk = await idSession.Step(new(), false, true, false, _ => { }, default);
+            Check(mk.State == GuardState.Unknown && !idGuard.Enabled, "IdentityOk backoff tick must stay Unknown");
+        }
+        Check(idGuard.BlockCalls == blocksBefore + 1,
+            $"IdentityOk mismatch hammered Deny() during backoff: expected {blocksBefore + 1}, got {idGuard.BlockCalls}");
+        // At +5s, re-polls Deny() once; if service now adopted, recovers cleanly through Switching -> Protected!
+        idNow += 1000;
+        idGuard.ClaudePath = idEnv.Package;
+        var mRecover = await idSession.Step(new(), false, true, false, _ => { }, default);
+        Check(mRecover.State == GuardState.Switching && mRecover.ClaudeInstalled && idGuard.BlockCalls >= blocksBefore + 2,
+            "IdentityOk backoff expiry must re-poll Deny() and seamlessly adopt");
+        var mProtected = await idSession.Step(new(), false, true, false, _ => { }, default);
+        Check(mProtected.State == GuardState.Protected && mProtected.ClaudeInstalled && idGuard.Enabled,
+            "IdentityOk recovery must reach Protected after adoption");
+    }
+    Console.WriteLine("PASS MSIX cold-chain signature fallback predicate and Session IdentityOk mismatch backoff");
+}
 NotificationIconCases.Run();
 Console.WriteLine("PASS notification icon ICO frames, desktop wiring and embedded PE manifest resources");
 if (args.Contains("--live-read"))
@@ -1235,7 +1364,7 @@ sealed class SimulatedGuard : IGuardChannel
     public string ClaudePath = "current";
     public bool Connected { get; private set; }
     public bool Enabled, Available = true, FailPrepare;
-    public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls;
+    public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls, BlockCalls;
     public long SimulatedDrops;
     public WfpDropEvent[] SimulatedEvents = [];
     public bool SimulatedEventsSubscribed;
@@ -1268,6 +1397,7 @@ sealed class SimulatedGuard : IGuardChannel
             return Task.FromResult(new Reply(true, "Events", TotalDrops: SimulatedDrops,
                 RecentDrops: SimulatedEvents, BootGuardActive: BootGuardActive, EventsSubscribed: SimulatedEventsSubscribed));
         if (req.Op is "Block" or "Release") Enabled = false;
+        if (req.Op == "Block") BlockCalls++;
         if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
         if (req.Op == "Prepare")
         {

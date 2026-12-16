@@ -34,7 +34,9 @@ public static class ClaudeCode
     }
 
     private const int MaxSignatureCacheEntries = 256;
-    private readonly record struct SignatureCacheEntry(long Ticks, long Length, bool Valid, string Version, VerifyOutcome Outcome, int TrustStatus);
+    internal const int CertEUntrustedRoot = unchecked((int)0x800B0109);
+    internal const int CertEChaining = unchecked((int)0x800B010A);
+    private readonly record struct SignatureCacheEntry(long Ticks, long Length, string Version, int TrustStatus, string Signer, string ProductName);
     private static readonly object SignatureCacheSync = new();
     private static readonly Dictionary<string, SignatureCacheEntry> SignatureCache = new(StringComparer.OrdinalIgnoreCase);
     private static long signatureCacheHits;
@@ -204,7 +206,40 @@ public static class ClaudeCode
         _ => L10n.T("签名校验失败", "Signature verification failed", "Ошибка проверки цифровой подписи")
     };
 
-    public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(string exePath)
+    internal static (bool Valid, string Detail) EvaluateTrustDecision(
+        int trustStatus, string signer, string productName, bool allowMsixColdChainFallback)
+    {
+        var (valid, outcome) = EvaluateTrustOutcome(trustStatus, signer, productName, allowMsixColdChainFallback);
+        return (valid, FormatOutcome(outcome, trustStatus));
+    }
+
+    private static (bool Valid, VerifyOutcome Outcome) EvaluateTrustOutcome(
+        int trustStatus, string signer, string productName, bool allowMsixColdChainFallback)
+    {
+        bool coldChainAllowed = allowMsixColdChainFallback &&
+            trustStatus is CertEUntrustedRoot or CertEChaining;
+        if (trustStatus != 0 && !coldChainAllowed)
+            return (false, VerifyOutcome.WinTrustError);
+        if (!string.Equals(signer, AnthropicSigner, StringComparison.OrdinalIgnoreCase))
+            return (false, VerifyOutcome.NotAnthropic);
+        if (coldChainAllowed)
+        {
+            if (string.IsNullOrWhiteSpace(productName) ||
+                !productName.Contains("Claude", StringComparison.OrdinalIgnoreCase))
+                return (false, VerifyOutcome.NotClaude);
+        }
+        else if (productName.Length > 0 && !productName.Contains("Claude", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, VerifyOutcome.NotClaude);
+        }
+        return (true, VerifyOutcome.Valid);
+    }
+
+    public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(string exePath) =>
+        VerifyAnthropicSignature(exePath, allowMsixColdChainFallback: false);
+
+    public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(
+        string exePath, bool allowMsixColdChainFallback)
     {
         string version = "";
         try
@@ -228,7 +263,8 @@ public static class ClaudeCode
                     hit.Ticks == ticksBefore && hit.Length == lengthBefore)
                 {
                     Interlocked.Increment(ref signatureCacheHits);
-                    return (hit.Valid, hit.Version, FormatOutcome(hit.Outcome, hit.TrustStatus));
+                    var (hitValid, hitOutcome) = EvaluateTrustOutcome(hit.TrustStatus, hit.Signer, hit.ProductName, allowMsixColdChainFallback);
+                    return (hitValid, hit.Version, FormatOutcome(hitOutcome, hit.TrustStatus));
                 }
             }
 
@@ -255,8 +291,7 @@ public static class ClaudeCode
                 ProvFlags = WtdRevocationCheckNone | WtdCacheOnlyUrlRetrieval
             };
 
-            bool valid;
-            VerifyOutcome outcome;
+            string signer = "";
             int trustStatus = 0;
             try
             {
@@ -271,30 +306,8 @@ public static class ClaudeCode
                 data.File = pFile;
 
                 trustStatus = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
-                if (trustStatus != 0)
-                {
-                    valid = false;
-                    outcome = VerifyOutcome.WinTrustError;
-                }
-                else
-                {
-                    string signer = ReadSignerSimpleName(data.StateData);
-                    if (!signer.Equals(AnthropicSigner, StringComparison.OrdinalIgnoreCase))
-                    {
-                        valid = false;
-                        outcome = VerifyOutcome.NotAnthropic;
-                    }
-                    else if (productName.Length > 0 && !productName.Contains("Claude", StringComparison.OrdinalIgnoreCase))
-                    {
-                        valid = false;
-                        outcome = VerifyOutcome.NotClaude;
-                    }
-                    else
-                    {
-                        valid = true;
-                        outcome = VerifyOutcome.Valid;
-                    }
-                }
+                if (trustStatus is 0 or CertEUntrustedRoot or CertEChaining)
+                    signer = ReadSignerSimpleName(data.StateData);
             }
             finally
             {
@@ -307,6 +320,8 @@ public static class ClaudeCode
                 if (pPath != IntPtr.Zero) Marshal.FreeHGlobal(pPath);
             }
 
+            var (valid, outcome) = EvaluateTrustOutcome(trustStatus, signer, productName, allowMsixColdChainFallback);
+
             try
             {
                 var after = new FileInfo(full);
@@ -317,7 +332,7 @@ public static class ClaudeCode
                 {
                     if (SignatureCache.Count >= MaxSignatureCacheEntries && !SignatureCache.ContainsKey(full))
                         SignatureCache.Clear();
-                    SignatureCache[full] = new SignatureCacheEntry(ticksBefore, lengthBefore, valid, version, outcome, trustStatus);
+                    SignatureCache[full] = new SignatureCacheEntry(ticksBefore, lengthBefore, version, trustStatus, signer, productName);
                 }
             }
             catch

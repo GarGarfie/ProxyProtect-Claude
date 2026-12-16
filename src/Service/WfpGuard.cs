@@ -206,8 +206,26 @@ internal sealed unsafe class WfpGuard : IDisposable
             events?.RegisterFilter(filterId, rule.SubjectLabel, rule.ReasonLabel);
     }
 
+    private bool TryRegisterExistingRules(Guid sublayerKey, Rule[] rules)
+    {
+        if (!HasSublayer(persistent, sublayerKey)) return false;
+        var existingIds = new ulong[rules.Length];
+        for (int i = 0; i < rules.Length; i++)
+        {
+            if (!Exists(persistent, rules[i], out existingIds[i]))
+                return false;
+        }
+        for (int i = 0; i < rules.Length; i++)
+            RegisterRuleId(rules[i], existingIds[i]);
+        return true;
+    }
+
     private void ApplyBaseline()
     {
+        // Read-only fast path: skip opening a BFE write transaction (avoiding ALE_REAUTH churn)
+        // when the sublayer and every expected persistent deny filter are already installed.
+        if (TryRegisterExistingRules(SublayerKey, baseline))
+            return;
         persistent.Transaction(() =>
         {
             if (!HasSublayer(persistent, SublayerKey)) AddSublayer(persistent, SublayerKey, 0xF100);
@@ -221,6 +239,8 @@ internal sealed unsafe class WfpGuard : IDisposable
 
     private void ApplyBootBaseline()
     {
+        if (TryRegisterExistingRules(BootSublayerKey, bootBaseline))
+            return;
         persistent.Transaction(() =>
         {
             if (!HasSublayer(persistent, BootSublayerKey)) AddSublayer(persistent, BootSublayerKey, 0xF110);

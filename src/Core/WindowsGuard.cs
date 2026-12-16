@@ -213,6 +213,20 @@ internal sealed class WindowsGuard : IGuardChannel
     [DllImport("advapi32.dll")]
     static extern bool CloseServiceHandle(IntPtr handle);
 
+    internal static bool IsServiceInstalled()
+    {
+        var manager = OpenSCManagerW(null, null, 1);
+        if (manager == 0) return false;
+        try
+        {
+            var service = OpenServiceW(manager, GuardProtocol.Service, 4);
+            if (service == 0) return false;
+            try { return true; }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
+
     internal static bool IsServiceRunning()
     {
         var status = new uint[9];
