@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using RouteProtect.Core;
 using static RouteProtect.Service.WfpNative;
 using static RouteProtect.Service.WfpPolicy;
 
@@ -9,11 +10,12 @@ namespace RouteProtect.Service;
 internal sealed unsafe class WfpGuard : IDisposable
 {
     private readonly object sync = new();
-    private readonly byte[] appId;
-    private readonly byte[] packageSid;
+    private byte[] appId;
+    private byte[] packageSid;
     private readonly byte[] workerId;
-    private readonly byte[][] helperIds;
+    private byte[][] helperIds;
     private readonly Dictionary<string, byte[]> seenCodeIds = new(StringComparer.OrdinalIgnoreCase);
+    private byte[][] allowCodeIds;
     private readonly WfpEvents? events;
     private WfpPolicy policy;
     private Rule[] baseline;
@@ -27,6 +29,10 @@ internal sealed unsafe class WfpGuard : IDisposable
     private bool installed, bootGuardEnabled, disposed;
 
     internal bool BootGuardActive => bootGuardEnabled;
+    internal bool HasActiveLease
+    {
+        get { lock (sync) return !disposed && installed && lease != null && exceptions.Length > 0; }
+    }
 
     internal WfpGuard(string claudeExe, string packageFamily, string workerExe,
         IEnumerable<string>? claudeCodeDenyPaths = null, IEnumerable<string>? claudeCodeAllowPaths = null,
@@ -34,30 +40,39 @@ internal sealed unsafe class WfpGuard : IDisposable
     {
         CheckLayout();
         this.events = events;
-        appId = ApplicationId(claudeExe);
         workerId = ApplicationId(workerExe);
-        var helperList = new List<byte[]>();
-        foreach (var helperPath in DiscoverPackageHelpers(claudeExe))
-        {
-            var id = ApplicationId(helperPath);
-            if (id.AsSpan().SequenceEqual(appId) || helperList.Any(existing => existing.AsSpan().SequenceEqual(id)))
-                continue;
-            helperList.Add(id);
-        }
-        helperIds = [.. helperList];
-        if (appId.AsSpan().SequenceEqual(workerId) || helperIds.Any(id => id.AsSpan().SequenceEqual(workerId)))
-            throw new InvalidOperationException("The dedicated worker must have its own program path.");
+        (appId, helperIds) = ResolveDesktopIds(claudeExe);
         packageSid = string.IsNullOrEmpty(packageFamily) ? [] : PackageSid(packageFamily);
-        var allowIds = ResolveCodeIds(claudeCodeAllowPaths);
+        allowCodeIds = ResolveCodeIds(claudeCodeAllowPaths);
         _ = ResolveCodeIds(claudeCodeDenyPaths);
-        policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowIds);
+        policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
         baseline = policy.Baseline();
         bootBaseline = policy.BootBaseline();
         persistent = new Engine(false);
     }
 
+    private (byte[] AppId, byte[][] HelperIds) ResolveDesktopIds(string claudeExe)
+    {
+        if (string.IsNullOrEmpty(claudeExe))
+            return ([], []);
+        var newAppId = ApplicationId(claudeExe);
+        var helperList = new List<byte[]>();
+        foreach (var helperPath in DiscoverPackageHelpers(claudeExe))
+        {
+            var id = ApplicationId(helperPath);
+            if (id.AsSpan().SequenceEqual(newAppId) || helperList.Any(existing => existing.AsSpan().SequenceEqual(id)))
+                continue;
+            helperList.Add(id);
+        }
+        byte[][] newHelpers = [.. helperList];
+        if (newAppId.AsSpan().SequenceEqual(workerId) || newHelpers.Any(id => id.AsSpan().SequenceEqual(workerId)))
+            throw new InvalidOperationException("The dedicated worker must have its own program path.");
+        return (newAppId, newHelpers);
+    }
+
     internal static string[] DiscoverPackageHelpers(string claudeExe)
     {
+        if (string.IsNullOrWhiteSpace(claudeExe)) return [];
         var appDir = Path.GetDirectoryName(claudeExe)!;
         var parent = Directory.GetParent(appDir);
         string appDirName = Path.GetFileName(appDir);
@@ -110,20 +125,78 @@ internal sealed unsafe class WfpGuard : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             Block();
             installed = false;
-            try
-            {
-                ApplyBaseline();
-            }
-            catch (InvalidOperationException)
-            {
-                // Reopen the persistent engine handle once in case BFE restarted.
-                var fresh = new Engine(false);
-                persistent.Dispose();
-                persistent = fresh;
-                ApplyBaseline();
-            }
+            ApplyBaselineWithReconnect();
             installed = true;
             if (!Check()) throw new InvalidOperationException("Cannot verify WFP blocking policy.");
+        }
+    }
+
+    private void ApplyBaselineWithReconnect()
+    {
+        try
+        {
+            ApplyBaseline();
+        }
+        catch (InvalidOperationException)
+        {
+            // Reopen the persistent engine handle once in case BFE restarted.
+            var fresh = new Engine(false);
+            persistent.Dispose();
+            persistent = fresh;
+            ApplyBaseline();
+        }
+    }
+
+    private void ApplyBootBaselineWithReconnect()
+    {
+        try
+        {
+            ApplyBootBaseline();
+        }
+        catch (InvalidOperationException)
+        {
+            var fresh = new Engine(false);
+            persistent.Dispose();
+            persistent = fresh;
+            ApplyBootBaseline();
+        }
+    }
+
+    internal void AdoptDesktop(string claudeExe, string packageFamily)
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            // Fail closed: revoke any active dynamic lease immediately before changing desktop identity.
+            Block();
+            var (newAppId, newHelperIds) = ResolveDesktopIds(claudeExe);
+            byte[] newPackageSid = !string.IsNullOrEmpty(packageFamily)
+                ? PackageSid(packageFamily)
+                : string.IsNullOrEmpty(claudeExe)
+                    ? PackageSid(GuardProtocol.Family)
+                    : [];
+            var nextPolicy = new WfpPolicy(newAppId, newPackageSid, workerId, newHelperIds,
+                [.. seenCodeIds.Values], allowCodeIds);
+            var nextBaseline = nextPolicy.Baseline();
+            var nextBootBaseline = nextPolicy.BootBaseline();
+            appId = newAppId;
+            helperIds = newHelperIds;
+            packageSid = newPackageSid;
+            policy = nextPolicy;
+            baseline = nextBaseline;
+            bootBaseline = nextBootBaseline;
+            if (!installed) return;
+            try
+            {
+                ApplyBaselineWithReconnect();
+                if (bootGuardEnabled) ApplyBootBaselineWithReconnect();
+                if (!Check()) throw new InvalidOperationException("WFP desktop adoption policy verification failed.");
+            }
+            catch
+            {
+                Block();
+                throw;
+            }
         }
     }
 
@@ -198,9 +271,9 @@ internal sealed unsafe class WfpGuard : IDisposable
         lock (sync)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            var allowIds = ResolveCodeIds(allowPaths);
+            allowCodeIds = ResolveCodeIds(allowPaths);
             _ = ResolveCodeIds(denyPaths);
-            policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowIds);
+            policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
             baseline = policy.Baseline();
             bootBaseline = policy.BootBaseline();
             if (!installed) return;

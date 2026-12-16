@@ -43,9 +43,17 @@ function Get-RouteProtectTree([string]$Directory) {
 }
 
 function Get-RouteProtectClaude {
+    param(
+        [switch]$Optional
+    )
     $packages = @(Get-AppxPackage -Name 'Claude' | Where-Object {
         $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' -and $_.Architecture -eq 'X64'
     })
+    if ($packages.Count -eq 0) {
+        $packages = @(Get-AppxPackage -AllUsers -Name 'Claude' | Where-Object {
+            $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' -and $_.Architecture -eq 'X64'
+        })
+    }
     if ($packages.Count -gt 1) { throw 'Expected a single supported x64 Claude package for this user.' }
     if ($packages.Count -eq 1) {
         $package = $packages[0]
@@ -98,6 +106,7 @@ function Get-RouteProtectClaude {
         }
     }
 
+    if ($Optional) { return '' }
     throw 'No supported x64 Claude Desktop installation (MSIX or Anthropic-signed executable) was found for this user.'
 }
 

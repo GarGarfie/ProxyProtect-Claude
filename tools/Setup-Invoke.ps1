@@ -55,7 +55,7 @@ try {
     }
 
     if (Get-Process -Name 'Claude' -ErrorAction SilentlyContinue) {
-        throw '检测到 Claude Desktop 正在运行，请先完全退出 Claude Desktop 后再重试。（Please quit Claude Desktop before installing or upgrading.）'
+        throw '检测到 Claude 正在运行，请先完全退出 Claude Desktop / Claude Code 后再重试。（Please quit Claude before installing or upgrading.）'
     }
 
     $programFiles = [Environment]::GetFolderPath('ProgramFiles')
@@ -67,26 +67,41 @@ try {
     Wait-EngineStopped (Join-Path $currentHome 'engine\sing-box.exe')
     Wait-EngineStopped (Join-Path $legacyHome 'engine\sing-box.exe')
 
-    # Preserve Verified status across upgrades ONLY when the exact same Claude.exe SHA-256 is still installed.
-    $prevVerifiedHash = $null
+    # Preserve explicit prior verification mode across upgrades:
+    # - verified:<sha256> or test:<sha256> when the same Claude.exe SHA-256 is still installed
+    # - explicit pending (never silently loosen an explicit manual Pending lock)
+    # - fresh install or prior signed stays in signed mode from Install.ps1
+    $prevModeKind = ''
+    $prevPinnedHash = $null
     $modeFile = Join-Path $currentHome 'release.mode'
     $claudePathFile = Join-Path $currentHome 'claude.path'
-    if ((Test-Path -LiteralPath $modeFile -PathType Leaf) -and (Test-Path -LiteralPath $claudePathFile -PathType Leaf)) {
+    if (Test-Path -LiteralPath $modeFile -PathType Leaf) {
         try {
             $modeText = ([IO.File]::ReadAllText($modeFile)).Trim()
-            $prevClaude = ([IO.File]::ReadAllText($claudePathFile)).Trim()
-            if ($modeText -match '^verified:([0-9A-Fa-f]{64})$' -and
-                -not [string]::IsNullOrWhiteSpace($prevClaude) -and
-                (Test-Path -LiteralPath $prevClaude -PathType Leaf)) {
-                $candidateHash = $Matches[1].ToUpperInvariant()
-                $liveHash = (Get-FileHash -LiteralPath $prevClaude -Algorithm SHA256).Hash.ToUpperInvariant()
-                if ($liveHash -eq $candidateHash) {
-                    $prevVerifiedHash = $candidateHash
-                    Write-SetupLog 'Existing verified Claude.exe SHA-256 matched; will preserve Verified mode after upgrade.'
+            $prevClaude = if (Test-Path -LiteralPath $claudePathFile -PathType Leaf) {
+                ([IO.File]::ReadAllText($claudePathFile)).Trim()
+            } else { '' }
+            if ($modeText -match '^(verified|test):([0-9A-Fa-f]{64})$') {
+                $kind = $Matches[1].ToLowerInvariant()
+                $candidateHash = $Matches[2].ToUpperInvariant()
+                if (-not [string]::IsNullOrWhiteSpace($prevClaude) -and (Test-Path -LiteralPath $prevClaude -PathType Leaf)) {
+                    $liveHash = (Get-FileHash -LiteralPath $prevClaude -Algorithm SHA256).Hash.ToUpperInvariant()
+                    if ($liveHash -eq $candidateHash) {
+                        $prevModeKind = $kind
+                        $prevPinnedHash = $candidateHash
+                        Write-SetupLog "Existing $kind Claude.exe SHA-256 matched; will preserve $kind mode after upgrade."
+                    }
                 }
             }
+            elseif ($modeText -ieq 'pending') {
+                $prevModeKind = 'pending'
+                Write-SetupLog 'Existing explicit Pending mode detected; will preserve Pending mode after upgrade.'
+            }
+            elseif ($modeText -ieq 'signed') {
+                $prevModeKind = 'signed'
+            }
         } catch {
-            Write-SetupLog "Could not read prior verification state (continuing in Pending mode): $($_.Exception.Message)"
+            Write-SetupLog "Could not read prior verification state: $($_.Exception.Message)"
         }
     }
 
@@ -107,23 +122,38 @@ try {
     Write-SetupLog 'Installing ProxyProtect-Claude...'
     & (Join-Path $PSScriptRoot 'Install.ps1')
 
-    if (-not [string]::IsNullOrWhiteSpace($prevVerifiedHash)) {
+    if ($prevModeKind -eq 'verified' -or $prevModeKind -eq 'test') {
         $newClaudePathFile = Join-Path $currentHome 'claude.path'
         if (Test-Path -LiteralPath $newClaudePathFile -PathType Leaf) {
             $newClaude = ([IO.File]::ReadAllText($newClaudePathFile)).Trim()
             if (-not [string]::IsNullOrWhiteSpace($newClaude) -and (Test-Path -LiteralPath $newClaude -PathType Leaf)) {
                 $newHash = (Get-FileHash -LiteralPath $newClaude -Algorithm SHA256).Hash.ToUpperInvariant()
-                if ($newHash -eq $prevVerifiedHash) {
-                    Write-SetupLog 'Restoring Verified mode for unchanged Claude.exe SHA-256...'
-                    & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Verified -PacketCapturePassed
+                if ($newHash -eq $prevPinnedHash) {
+                    if ($prevModeKind -eq 'verified') {
+                        Write-SetupLog 'Restoring Verified mode for unchanged Claude.exe SHA-256...'
+                        & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Verified -PacketCapturePassed
+                    } else {
+                        Write-SetupLog 'Restoring Test mode for unchanged Claude.exe SHA-256...'
+                        & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Test
+                    }
                 }
             }
         }
+    }
+    elseif ($prevModeKind -eq 'pending') {
+        Write-SetupLog 'Restoring explicit Pending mode...'
+        & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Pending
     }
 
     Write-SetupLog 'Setup completed successfully.'
 }
 catch {
-    Write-SetupLog "ERROR: $($_.Exception.Message)"
-    throw
+    $msg = if ($null -ne $_.Exception -and -not [string]::IsNullOrWhiteSpace($_.Exception.Message)) {
+        $_.Exception.Message.Trim()
+    } else {
+        ($_ | Out-String).Trim()
+    }
+    Write-SetupLog "ERROR: $msg"
+    [Console]::Error.WriteLine($msg)
+    exit 1
 }

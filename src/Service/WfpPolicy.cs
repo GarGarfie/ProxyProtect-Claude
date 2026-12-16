@@ -33,12 +33,13 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         var seenAppIds = new List<byte[]>();
         void AddApp(byte[] id, string label)
         {
+            if (id.Length == 0) return;
             if (seenAppIds.Any(existing => existing.AsSpan().SequenceEqual(id))) return;
             seenAppIds.Add(id);
             list.Add((new Term(AppId, BlobType, Bytes: id), label));
         }
 
-        AddApp(claude, "Claude Desktop");
+        if (claude.Length > 0) AddApp(claude, "Claude Desktop");
         if (includePackageSid && packageSid.Length > 0)
             list.Add((new Term(PackageId, SidType, Bytes: packageSid), "Claude Desktop"));
         AddApp(worker, "专用代理");
@@ -165,14 +166,18 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         // Never grant permissions to every executable in the MSIX package.
         if (allowClaude)
         {
-            Add(Connect4, true, new Term(AppId, BlobType, Bytes: claude), Tcp,
-                new Term(RemotePort, Uint16Type, (uint)localPort), remote);
+            var allowed = new List<byte[]>();
+            if (claude.Length > 0)
+            {
+                Add(Connect4, true, new Term(AppId, BlobType, Bytes: claude), Tcp,
+                    new Term(RemotePort, Uint16Type, (uint)localPort), remote);
+                allowed.Add(claude);
+            }
             if (allowClaudeCode && claudeCodeAllow is not null)
             {
-                var allowed = new List<byte[]> { claude };
                 foreach (var codeApp in claudeCodeAllow)
                 {
-                    if (codeApp.AsSpan().SequenceEqual(worker) ||
+                    if (codeApp.Length == 0 || codeApp.AsSpan().SequenceEqual(worker) ||
                         allowed.Any(existing => existing.AsSpan().SequenceEqual(codeApp)))
                         continue;
                     allowed.Add(codeApp);

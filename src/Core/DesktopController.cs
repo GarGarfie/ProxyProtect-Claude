@@ -427,7 +427,8 @@ public sealed partial class DesktopController : IDisposable
             ? discovered.Where(b => !b.SignatureValid).Select(b => b.Path)
             : discovered.Select(b => b.Path);
         var baseSnap = TrafficMonitor.Snapshot(path, view.Pid, view.Port, view.Address, view.RemotePort, allowed, blocked,
-            view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
+            view.UpstreamMode, view.WorkerLocalIps, view.AdapterName,
+            allowEmptyClaudePath: Current.RulesOk || view.Pid > 0);
         var ev = session.EventsSnapshot();
         var hygiene = CachedHygiene(view.Port);
         var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));

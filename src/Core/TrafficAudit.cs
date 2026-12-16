@@ -37,16 +37,18 @@ internal sealed class TrafficAudit
             }
         }
         RegisterDrive(claudePath);
+        RegisterDrive(GuardProtocol.Worker);
+        RegisterDrive(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
         if (allowedClaudeCode is not null) foreach (var p in allowedClaudeCode) RegisterDrive(p);
         if (blockedClaudeCode is not null) foreach (var p in blockedClaudeCode) RegisterDrive(p);
     }
 
     internal static IReadOnlyList<Finding> Read(string claudePath, int workerPid, bool? nodeRequiresDns, TrafficSample sample,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-        string upstreamMode = "direct", bool allowWorkerUdp = false)
+        string upstreamMode = "direct", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
     {
         var audit = new TrafficAudit(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode, allowWorkerUdp);
-        if (Path.IsPathFullyQualified(claudePath))
+        if (Path.IsPathFullyQualified(claudePath) || (allowEmptyClaudePath && string.IsNullOrEmpty(claudePath)))
         {
             audit.securityRead = audit.Scan("Security", "Microsoft-Windows-Security-Auditing",
                 "EventID=5156 or EventID=5157 or EventID=5152");

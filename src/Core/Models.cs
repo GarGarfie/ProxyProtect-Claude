@@ -10,6 +10,7 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public string Alert { get; init; } = "";
     public string Location { get; init; } = "";
     public int TunnelPort { get; init; }
+    public bool ClaudeInstalled { get; init; } = true;
     public bool ClaudeCodeRunning { get; init; }
     public int ClaudeCodeAllowed { get; init; }
     public int ClaudeCodeInvalid { get; init; }

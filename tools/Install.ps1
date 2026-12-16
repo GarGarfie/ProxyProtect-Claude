@@ -4,7 +4,7 @@
 param()
 . (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
 
-Write-Warning 'This installs a LocalSystem service and persistent machine-wide WFP rules. Both packaged Claude Desktop (and its helpers) and discovered Claude Code (claude.exe) binaries will be blocked for all accounts until verified or uninstalled. Other applications keep their network settings.'
+Write-Warning 'This installs a LocalSystem service and persistent machine-wide WFP rules covering Claude Desktop (including pre-protection before installation) and discovered Claude Code (claude.exe) binaries for all accounts. Other applications keep their network settings.'
 Assert-RouteProtectClosed -AllowPortable
 Assert-RouteProtectPath $PSScriptRoot
 Assert-RouteProtectPath $rpProgramFiles
@@ -13,7 +13,7 @@ if ((Test-Path -LiteralPath $rpHome) -or (Test-Path -LiteralPath $rpShortcut) -o
     (Get-Service -Name $rpService -ErrorAction SilentlyContinue)) {
     throw 'Existing directory, shortcut or service detected. Uninstall the existing copy first.'
 }
-$claude = Get-RouteProtectClaude
+$claude = Get-RouteProtectClaude -Optional
 foreach ($required in 'app\ProxyProtect-Claude.exe','service\ProxyProtect.Service.exe',
     'engine\sing-box.exe','Uninstall.ps1','Set-Verification.ps1','ProxyProtect-Claude.Common.ps1') {
     Assert-RouteProtectPath (Join-Path $PSScriptRoot $required)
@@ -55,7 +55,7 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $rpHome 'owner.sid'), $rpSid.Value, $rpUtf8)
     [IO.File]::WriteAllText((Join-Path $rpHome 'claude.path'), $claude, $rpUtf8)
-    [IO.File]::WriteAllText($rpMode, 'pending', $rpUtf8)
+    [IO.File]::WriteAllText($rpMode, 'signed', $rpUtf8)
     $manifest = @{
         Product='ProxyProtect-Claude/v1'; Owner=$rpSid.Value; Root=$rpHome
         ServiceHash=(Get-FileHash -LiteralPath $rpServiceExe -Algorithm SHA256).Hash
@@ -104,7 +104,11 @@ try {
     catch {
         # Best-effort Shell icon cache refresh; never fail installation.
     }
-    Write-Host 'ProxyProtect-Claude installed. Access is pending. Validate in an isolated Windows VM before enabling this build.'
+    if ([string]::IsNullOrWhiteSpace($claude)) {
+        Write-Host 'ProxyProtect-Claude installed in signed mode (pre-protection active). Claude Desktop will be adopted automatically once installed.'
+    } else {
+        Write-Host 'ProxyProtect-Claude installed in signed mode for the detected Claude Desktop and Claude Code binaries.'
+    }
 }
 catch {
     $failure = $_

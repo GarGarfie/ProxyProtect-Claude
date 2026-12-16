@@ -100,6 +100,7 @@ public partial class MainWindow : Window
     private IntegrationStatus? _cliIntegration;
     private IReadOnlyList<McpServerEntry> _mcpServers = Array.Empty<McpServerEntry>();
     private DesktopCleanupReport? _lastCleanupInspect;
+    private readonly ProtectionNotifications _protectionTips = new();
     private Forms.NotifyIcon? _tray;
     private Forms.ToolStripMenuItem? _trayOpen;
     private Forms.ToolStripMenuItem? _trayLaunch;
@@ -290,10 +291,10 @@ public partial class MainWindow : Window
         _diagnosticTimer.Stop();
         if (!_notifiedHide && Saved.Notifications)
         {
-            _tray.ShowBalloonTip(3000,
+            _protectionTips.Show(_tray, 3000,
                 L10n.T("ProxyProtect-Claude 正在后台运行", "ProxyProtect-Claude is running in background", "ProxyProtect-Claude работает в фоне"),
                 L10n.T("从系统托盘重新打开窗口，或右键选择退出程序。", "Reopen from the system tray, or right-click to exit.", "Откройте окно из системного трея или выберите «Выход» в меню."),
-                Forms.ToolTipIcon.Info);
+                ProtectionNotifications.ForState(Verified(_state)));
             _notifiedHide = true;
         }
     }
@@ -320,6 +321,7 @@ public partial class MainWindow : Window
             _tray.Dispose();
             _tray = null;
         }
+        _protectionTips.Dispose();
     }
 
     private void Navigate(object sender, RoutedEventArgs e)
@@ -735,7 +737,6 @@ public partial class MainWindow : Window
         var before = Verified(previous);
         var current = Verified(next);
         _state = next;
-        var connected = current == GuardState.Protected;
         // Use the same verified state for the illustration, controls and tray.
         ShowBanner(current);
         Reason.Text = Display(next.Reason, _controller is null
@@ -752,7 +753,15 @@ public partial class MainWindow : Window
         Mode.Text = ModeLabel(Saved, next.Mode);
         Node.Text = Display(next.Node, L10n.T("未检测到", "Not detected", "Не обнаружен"));
         ClaudeStatus.Text = next.ClaudeRunning ? L10n.T("正在运行", "Running", "Запущен")
+            : !next.ClaudeInstalled && (next.RulesOk || _controller is not null)
+                ? L10n.T("未安装 · 安装后自动接管", "Not installed · Auto-adopt", "Не установлен · Автозахват")
             : (next.CheckedAt is null ? L10n.T("待检测", "Pending", "Ожидание") : L10n.T("未运行", "Not running", "Не запущен"));
+        ClaudeStatus.ToolTip = !next.ClaudeInstalled && (next.RulesOk || _controller is not null)
+            ? L10n.T(
+                "未检测到 Claude Desktop，安装后保护服务会自动接管；当前已正常保护 Claude Code。",
+                "Claude Desktop not installed yet; the guard service will adopt it automatically once installed. Claude Code protection is active.",
+                "Claude Desktop ещё не установлен; служба защиты автоматически возьмёт его под защиту после установки. Защита Claude Code активна.")
+            : null;
         UpdateSidebarClaudeCode(next);
         bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
         LocalProxy.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
@@ -843,9 +852,15 @@ public partial class MainWindow : Window
                 next.TunnelOk,
                 L10n.T("已建立当前节点的专用代理通道。", "Dedicated proxy tunnel established for the active node.", "Выделенный прокси-туннель для текущего узла активен."),
                 L10n.T("专用通道尚未通过验证或已关闭。", "Dedicated proxy tunnel is unverified or stopped.", "Выделенный туннель не подтверждён или остановлен.")),
-            Result(next.ProcessOk ? L10n.T("版本验收已通过", "Version Verified", "Версия подтверждена") : L10n.T("版本验收待确认", "Verification Pending", "Не подтверждена"),
+            Result(next.ProcessOk
+                    ? (next.ClaudeInstalled
+                        ? L10n.T("版本验收已通过", "Version Verified", "Версия подтверждена")
+                        : L10n.T("预保护已就绪", "Pre-Protection Ready", "Предзащита активна"))
+                    : L10n.T("版本验收待确认", "Verification Pending", "Не подтверждена"),
                 next.ProcessOk,
-                L10n.T("当前 Claude 版本的验收记录有效。", "Capture verification record is valid for this Claude version.", "Запись верификации актуальна для текущей версии Claude."),
+                next.ClaudeInstalled
+                    ? L10n.T("当前 Claude 版本的验收记录有效。", "Capture verification record is valid for this Claude version.", "Запись верификации актуальна для текущей версии Claude.")
+                    : L10n.T("未安装 Claude Desktop；已激活预保护与自动接管，当前正常保护 Claude Code。", "Claude Desktop not installed; pre-protection & auto-adopt active alongside Claude Code protection.", "Claude Desktop не установлен; предзащита и автозахват активны вместе с защитой Claude Code."),
                 L10n.T("未确认当前 Claude 版本的抓包验收记录。", "Capture verification record is missing for this Claude version.", "Верификация для текущей версии Claude не подтверждена."))
         };
         if (CheckSummary.ItemsSource is not Item[] last || !last.SequenceEqual(summary))
@@ -889,7 +904,7 @@ public partial class MainWindow : Window
             _tray.Text = fullTray.Length > 63 ? fullTray[..63] : fullTray;
             if (Saved.Notifications && !string.IsNullOrWhiteSpace(next.Alert) &&
                 (next.Alert != previous.Alert || next.Ip != previous.Ip || next.Country != previous.Country))
-                _tray.ShowBalloonTip(5000, L10n.T("代理出口变化", "Proxy Exit Changed", "Смена выходного IP"), next.Alert, Forms.ToolTipIcon.Warning);
+                _protectionTips.Show(_tray, 5000, L10n.T("代理出口变化", "Proxy Exit Changed", "Смена выходного IP"), next.Alert, ProtectionIcon.Blocked);
             bool applyingReason = next.Reason is "正在应用设置。" or "Applying settings." or "Применение настроек.";
             if (before != current && Saved.Notifications && current != GuardState.Switching && !applyingReason)
             {
@@ -901,7 +916,7 @@ public partial class MainWindow : Window
                     GuardState.Blocked => Display(next.Reason, L10n.T("请打开程序检查代理和保护服务。", "Open the app to check your proxy and protection service.", "Откройте приложение для проверки прокси и службы защиты.")),
                     _ => Display(next.Reason, L10n.T("请打开程序检查保护服务。当前无法确认阻断有效。", "Open the app to check the protection service. Blocking cannot be confirmed.", "Откройте приложение для проверки службы. Блокировка не подтверждена."))
                 };
-                _tray.ShowBalloonTip(4000, heading, body, connected ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+                _protectionTips.Show(_tray, 4000, heading, body, ProtectionNotifications.ForState(current));
             }
         }
     }
@@ -921,10 +936,14 @@ public partial class MainWindow : Window
     {
         var state = Verified(_state);
         var testing = state == GuardState.Audit;
-        Launch.IsEnabled = !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && !_state.ClaudeRunning;
+        Launch.IsEnabled = !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && _state.ClaudeInstalled && !_state.ClaudeRunning;
         Launch.Content = testing ? L10n.T("隔离测试启动", "Test Launch", "Тест-запуск") : L10n.T("启动 Claude", "Launch Claude", "Запустить");
         Launch.Background = Launch.BorderBrush = testing ? AuditBrush : (Brush)FindResource("Accent");
-        Launch.ToolTip = _state.ClaudeRunning ? L10n.T("Claude 正在运行。", "Claude is already running.", "Claude уже запущен.")
+        Launch.ToolTip = !_state.ClaudeInstalled ? L10n.T(
+                "未检测到 Claude Desktop，安装后保护服务会自动接管；当前已正常保护 Claude Code。",
+                "Claude Desktop not installed yet; the guard service will adopt it automatically once installed. Claude Code protection is active.",
+                "Claude Desktop ещё не установлен; служба защиты автоматически возьмёт его под защиту после установки. Защита Claude Code активна.")
+            : _state.ClaudeRunning ? L10n.T("Claude 正在运行。", "Claude is already running.", "Claude уже запущен.")
             : testing ? L10n.T("保护未验证，仅供隔离环境测试。", "Unverified protection; isolated test environment only.", "Защита не подтверждена; только для изолированного теста.")
             : state == GuardState.Protected ? L10n.T("使用专用代理启动 Claude", "Launch Claude through the dedicated proxy", "Запустить Claude через выделенный прокси")
             : L10n.T("网络保护通过验证后才能启动。", "Network protection must be verified before launching.", "Запуск доступен после подтверждения защиты.");
@@ -1259,7 +1278,7 @@ public partial class MainWindow : Window
             finally { _confirming = false; UpdateActions(); }
         }
         var latest = _controller.Current;
-        if (_exiting || !Launch.IsEnabled || initial != Verified(latest) || latest.ClaudeRunning)
+        if (_exiting || !Launch.IsEnabled || initial != Verified(latest) || !latest.ClaudeInstalled || latest.ClaudeRunning)
         {
             Notify(L10n.T("保护状态已变化，请重新检测后启动。", "Protection state changed. Verify again before launching.", "Статус защиты изменился. Повторите проверку перед запуском."));
             return;
@@ -3098,10 +3117,10 @@ public partial class MainWindow : Window
                 !string.Equals(_notifiedUpdateVersion, result.LatestVersion, StringComparison.Ordinal))
             {
                 _notifiedUpdateVersion = result.LatestVersion;
-                _tray.ShowBalloonTip(5000,
+                _protectionTips.Show(_tray, 5000,
                     L10n.T($"发现新版本 v{result.LatestVersion}", $"New Version v{result.LatestVersion} Available", $"Доступна версия v{result.LatestVersion}"),
                     L10n.T("点击左下角「更新」按钮或在设置中自动更新。", "Click Update in the bottom-left sidebar or update from Settings.", "Нажмите «Обновить» внизу слева или обновите в Настройках."),
-                    Forms.ToolTipIcon.Info);
+                    ProtectionIcon.Protected);
             }
             return;
         }
@@ -3386,6 +3405,13 @@ public partial class MainWindow : Window
                 ? L10n.T("已纳入 WFP 约束，流量仅允许访问专用回环端口。", "Enforced by WFP; traffic is restricted to the dedicated loopback port.", "Под контролем WFP; трафик разрешён только на выделенный loopback-порт.")
                 : L10n.T("正在运行，受本机阻断规则约束。", "Running under local firewall block rules.", "Запущен под действием локальных правил блокировки.");
         }
+        else if (!next.ClaudeInstalled && (next.RulesOk || _controller is not null))
+        {
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, L10n.T("未安装", "Not Installed", "Не уст."), next.RulesOk ? BadgeTone.Info : BadgeTone.Muted);
+            CompDesktopDetail.Text = next.RulesOk
+                ? L10n.T("未安装 · 安装后自动接管（WFP 预保护已激活，当前已正常保护 Claude Code）。", "Not installed · Auto-adopt active (WFP pre-protection is enabled; Claude Code protection is active).", "Не установлен · Автозахват активен (предзащита WFP включена; защита Claude Code работает).")
+                : L10n.T("未安装 · 安装后自动接管。请先确认系统保护服务。", "Not installed · Auto-adopt ready. Verify the system guard service first.", "Не установлен · Автозахват готов. Сначала проверьте службу защиты.");
+        }
         else if (next.CheckedAt is null)
         {
             SetBadge(CompDesktopBadge, CompDesktopBadgeText, L10n.T("待检测", "Pending", "Ожидание"), BadgeTone.Muted);
@@ -3669,7 +3695,8 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return;
         if (!IsVisible && _tray is not null)
         {
-            if (Saved.Notifications) _tray.ShowBalloonTip(4000, "ProxyProtect-Claude", text, Forms.ToolTipIcon.Info);
+            if (Saved.Notifications)
+                _protectionTips.Show(_tray, 4000, "ProxyProtect-Claude", text, ProtectionNotifications.ForState(Verified(_state)));
             return;
         }
         Message.Text = text;

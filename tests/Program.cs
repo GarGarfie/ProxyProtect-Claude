@@ -1,7 +1,12 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -729,6 +734,207 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
         }
     }
     Console.WriteLine("PASS exit release retry, WindowsGuard pipe-open retry, and DesktopController drain/recovery");
+
+    // Feature 2: Desktop-optional pre-protection, WfpPolicy empty claude, GuardService.EvaluateReleaseMode,
+    // Session seamless auto-adoption + fail-closed unverified, TrafficMonitor.Scope & LocalChecks.Compatibility
+    {
+        // (a) WfpPolicy with empty claude ([]) denies PackageSid, worker, claudeCodeDeny and permits ONLY claudeCodeAllow on Enable
+        byte[] sid = [2], worker = [3], codeValid = [6], codeInvalid = [7];
+        var emptyPolicy = new WfpPolicy([], sid, worker, [], [codeValid, codeInvalid], [codeValid]);
+        var emptyDenies = emptyPolicy.Baseline();
+        Check(emptyDenies.Length == 16 &&
+            emptyDenies.All(r => r.IsPersistent && !r.Allow && r.Terms.Length == 1 && r.Terms[0].Bytes!.Length > 0),
+            "empty-desktop WfpPolicy baseline count/persistence");
+        foreach (var layer in new[] { WfpNative.Connect4, WfpNative.Connect6, WfpNative.Accept4, WfpNative.Accept6 })
+        {
+            Check(emptyDenies.Any(r => r.Layer == layer && r.Terms[0].Field == WfpNative.PackageId && r.Terms[0].Bytes == sid),
+                "empty-desktop baseline missing PackageSid deny");
+            Check(emptyDenies.Any(r => r.Layer == layer && r.Terms[0].Field == WfpNative.AppId && r.Terms[0].Bytes == worker),
+                "empty-desktop baseline missing worker deny");
+            Check(emptyDenies.Any(r => r.Layer == layer && r.Terms[0].Field == WfpNative.AppId && r.Terms[0].Bytes == codeValid),
+                "empty-desktop baseline missing valid Claude Code deny");
+            Check(emptyDenies.Any(r => r.Layer == layer && r.Terms[0].Field == WfpNative.AppId && r.Terms[0].Bytes == codeInvalid),
+                "empty-desktop baseline missing invalid Claude Code deny");
+        }
+        var emptyBoot = emptyPolicy.BootBaseline();
+        Check(emptyBoot.Length == 12 &&
+            emptyBoot.All(r => r.IsBootTime && !r.IsPersistent && !r.Allow &&
+                r.Terms.Length == 1 && r.Terms[0].Field == WfpNative.AppId && r.Terms[0].Bytes!.Length > 0),
+            "empty-desktop boot baseline");
+        var emptyStaging = emptyPolicy.Exceptions(34567, ["203.0.113.15"], 443, allowClaude: false, allowClaudeCode: true);
+        Check(emptyStaging.All(r => r.Terms.All(t => t.Bytes != codeValid && t.Bytes != codeInvalid &&
+            (t.Type != WfpNative.BlobType || t.Bytes!.Length > 0))),
+            "empty-desktop staging leaked permits or empty AppId");
+        var emptyLive = emptyPolicy.Exceptions(34567, ["203.0.113.15"], 443, allowClaude: true, allowClaudeCode: true);
+        Check(emptyLive.All(r => r.Terms.All(t => t.Type != WfpNative.BlobType || t.Bytes!.Length > 0)),
+            "empty-desktop live exceptions contained empty AppId blob");
+        var emptyLivePermits = emptyLive.Where(r => r.Allow && (r.Layer == WfpNative.Connect4 || r.Layer == WfpNative.Connect6)).ToArray();
+        var workerOutbound = emptyLivePermits.Where(r => r.Terms.Any(t => t.Bytes == worker)).ToArray();
+        var nonWorkerPermits = emptyLivePermits.Where(r => r.Terms.All(t => t.Bytes != worker)).ToArray();
+        Check(workerOutbound.Length == 1 && nonWorkerPermits.Length == 1 &&
+            nonWorkerPermits[0].Layer == WfpNative.Connect4 &&
+            nonWorkerPermits[0].Weight > emptyDenies[0].Weight &&
+            nonWorkerPermits[0].Terms.Any(t => t.Field == WfpNative.AppId && t.Bytes == codeValid) &&
+            nonWorkerPermits[0].Terms.Contains(new WfpPolicy.Term(WfpNative.RemoteAddress, WfpNative.Uint32Type, 0x7F000001)) &&
+            nonWorkerPermits[0].Terms.Contains(new WfpPolicy.Term(WfpNative.RemotePort, WfpNative.Uint16Type, 34567)),
+            "empty-desktop Enable must permit ONLY claudeCodeAllow to loopback port");
+        Check(emptyLive.All(r => r.Terms.All(t => t.Bytes != codeInvalid)),
+            "empty-desktop invalid Claude Code received permit");
+        var emptyNoCode = emptyPolicy.Exceptions(34567, ["203.0.113.15"], 443, allowClaude: true, allowClaudeCode: false);
+        Check(emptyNoCode.All(r => r.Terms.All(t => t.Bytes != codeValid && t.Bytes != codeInvalid &&
+            (t.Type != WfpNative.BlobType || t.Bytes!.Length > 0))),
+            "empty-desktop with allowClaudeCode=false must not permit Claude Code");
+
+        // (b) GuardService.EvaluateReleaseMode matrix
+        const string sampleHash = "AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899";
+        const string sampleDesktop = @"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
+        string ThrowHash(string _) => throw new InvalidOperationException("hash should not be called");
+        bool ThrowSig(string _) => throw new InvalidOperationException("sig should not be called");
+
+        Check(GuardService.EvaluateReleaseMode("signed", false, "", ThrowHash, ThrowSig) == (true, false, true),
+            "signed + empty appPath must approve pre-protection");
+        Check(GuardService.EvaluateReleaseMode("signed", true, "", ThrowHash, ThrowSig) == (false, false, true),
+            "signed + stale + empty appPath must fail closed");
+        Check(GuardService.EvaluateReleaseMode("signed", false, sampleDesktop, ThrowHash, _ => true) == (true, false, true),
+            "signed + valid signature must approve");
+        Check(GuardService.EvaluateReleaseMode("signed", false, sampleDesktop, ThrowHash, _ => false) == (false, false, true),
+            "signed + invalid signature must block");
+        Check(GuardService.EvaluateReleaseMode("signed", true, sampleDesktop, ThrowHash, ThrowSig) == (false, false, true),
+            "signed + stale + desktop must block");
+        Check(GuardService.EvaluateReleaseMode("verified:" + sampleHash, false, sampleDesktop, _ => sampleHash, ThrowSig) == (true, false, false),
+            "verified:<hash> match must approve");
+        Check(GuardService.EvaluateReleaseMode("verified:" + sampleHash, false, sampleDesktop, _ => "0000", ThrowSig) == (false, false, false),
+            "verified:<hash> mismatch must block");
+        Check(GuardService.EvaluateReleaseMode("verified:" + sampleHash, false, "", ThrowHash, ThrowSig) == (false, false, false),
+            "verified:<hash> empty appPath must block");
+        Check(GuardService.EvaluateReleaseMode("verified:" + sampleHash, true, sampleDesktop, ThrowHash, ThrowSig) == (false, false, false),
+            "verified:<hash> stale must block");
+        Check(GuardService.EvaluateReleaseMode("verified:", false, sampleDesktop, _ => "", ThrowSig) == (false, false, false),
+            "verified: empty expected hash must block");
+        Check(GuardService.EvaluateReleaseMode("test:" + sampleHash, false, sampleDesktop, _ => sampleHash, ThrowSig) == (false, true, false),
+            "test:<hash> match must enter Audit");
+        Check(GuardService.EvaluateReleaseMode("test:" + sampleHash, false, sampleDesktop, _ => "0000", ThrowSig) == (false, false, false),
+            "test:<hash> mismatch must block");
+        Check(GuardService.EvaluateReleaseMode("test:" + sampleHash, false, "", ThrowHash, ThrowSig) == (false, false, false),
+            "test:<hash> empty appPath must block");
+        Check(GuardService.EvaluateReleaseMode("test:" + sampleHash, true, sampleDesktop, ThrowHash, ThrowSig) == (false, false, false),
+            "test:<hash> stale must block");
+        Check(GuardService.EvaluateReleaseMode("pending", false, sampleDesktop, ThrowHash, ThrowSig) == (false, false, false),
+            "pending with desktop must block");
+        Check(GuardService.EvaluateReleaseMode("pending", false, "", ThrowHash, ThrowSig) == (false, false, false),
+            "pending empty appPath must block");
+        Check(GuardService.EvaluateReleaseMode("unknown-mode", false, sampleDesktop, ThrowHash, ThrowSig) == (false, false, false),
+            "unknown release.mode must block");
+
+        // (c) Session desktop-absent -> Protected (ClaudeInstalled=false), seamless auto-adoption -> Protected (ClaudeInstalled=true),
+        //     friendly Launch message, uninstall fallback, and fail-closed on unverified signature/mode
+        {
+            var preEnv = new SimulatedEnvironment { Package = "" };
+            var preGuard = new SimulatedGuard { ClaudePath = "", Mode = "Ready" };
+            using var preSession = new Session(preGuard, preEnv);
+
+            var p1 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p1.State == GuardState.Switching && !p1.ClaudeInstalled && !preGuard.Enabled,
+                "desktop-absent startup must be Switching with ClaudeInstalled=false");
+            var p2 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p2.State == GuardState.Protected && !p2.ClaudeInstalled && preGuard.Enabled && preSession.Live,
+                "desktop-absent must reach Protected with ClaudeInstalled=false");
+            string launchMsg = preSession.Launch();
+            Check(launchMsg.Contains("尚未检测到已安装的 Claude Desktop"),
+                "Session.Launch without Desktop must return clear pre-protection guidance");
+
+            // Simulate Claude Desktop installed and auto-adopted by GuardService
+            preEnv.Package = sampleDesktop;
+            preGuard.ClaudePath = sampleDesktop;
+            var p3 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p3.State == GuardState.Switching && p3.ClaudeInstalled && !preGuard.Enabled,
+                "seamless Desktop auto-adoption must transition cleanly to Switching without flashing Unknown");
+            var p4 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p4.State == GuardState.Protected && p4.ClaudeInstalled && preGuard.Enabled,
+                "seamless Desktop auto-adoption must reach Protected with ClaudeInstalled=true");
+
+            // Simulate Desktop uninstalled in signed mode -> cleanly returns to pre-protection
+            preEnv.Package = null;
+            preGuard.ClaudePath = "";
+            var p5 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p5.State == GuardState.Switching && !p5.ClaudeInstalled && !preGuard.Enabled,
+                "Desktop uninstall in signed mode must transition cleanly to Switching");
+            var p6 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p6.State == GuardState.Protected && !p6.ClaudeInstalled && preGuard.Enabled,
+                "Desktop uninstall in signed mode must return to Protected with ClaudeInstalled=false");
+
+            // Fail-closed when newly installed Desktop fails signature/verification (service reports Unverified)
+            preEnv.Package = sampleDesktop;
+            preGuard.ClaudePath = sampleDesktop;
+            preGuard.Mode = "Unverified";
+            var p7 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p7.State == GuardState.Blocked && p7.ClaudeInstalled && !preGuard.Enabled,
+                "unverified newly installed Desktop must fail closed to Blocked");
+
+            // Fail-closed when service has NOT adopted Desktop (strict mode mismatch)
+            preGuard.ClaudePath = "";
+            preGuard.Mode = "Ready";
+            var p8 = await preSession.Step(new(), false, true, true, _ => { }, default);
+            Check(p8.State == GuardState.Unknown && !preGuard.Enabled,
+                "unadopted Desktop mismatch must fail closed to Unknown");
+        }
+
+        // (d) TrafficMonitor.Scope with claudePath="" classifies MSIX Claude as Role.Helper (unsafe/blocked)
+        //     + Capture allowEmptyClaudePath + LocalChecks.Compatibility desktop-absent informational pass
+        {
+            const string validCodePath = @"C:\Users\tester\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
+            const string invalidCodePath = @"C:\Users\tester\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe";
+            var emptyScope = new TrafficMonitor.Scope("", 123, [validCodePath], [invalidCodePath]);
+            Check(emptyScope.Classify(sampleDesktop, 18) == TrafficMonitor.Role.Helper,
+                "empty claudePath Scope must classify MSIX Claude.exe as Role.Helper");
+            Check(emptyScope.Classify(@"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\resources\helper.exe", 19) == TrafficMonitor.Role.Helper,
+                "empty claudePath Scope must classify MSIX helpers as Role.Helper");
+            Check(emptyScope.Classify(validCodePath, 20) == TrafficMonitor.Role.ClaudeCode,
+                "empty claudePath Scope must still classify verified Claude Code");
+            Check(emptyScope.Classify(invalidCodePath, 21) == TrafficMonitor.Role.Helper,
+                "empty claudePath Scope must classify invalid Claude Code as Role.Helper");
+            Check(emptyScope.Classify(GuardProtocol.Worker, 123) == TrafficMonitor.Role.Worker &&
+                emptyScope.Classify(GuardProtocol.Worker, 124) == TrafficMonitor.Role.OldWorker,
+                "empty claudePath Scope must classify worker vs old worker");
+            Check(emptyScope.Classify(@"C:\test\Claude.exe", 22) == TrafficMonitor.Role.Other,
+                "empty claudePath Scope must ignore unrelated binaries");
+
+            var helperConn = new TrafficMonitor.Connection(
+                emptyScope.Classify(sampleDesktop, 18), 5, IPAddress.Loopback, 32120, IPAddress.Loopback, 34567);
+            Check(TrafficMonitor.Evaluate([helperConn], 123, 34567, IPAddress.Parse("203.0.113.15"), 443).Unsafe,
+                "MSIX Claude classified as Helper while claudePath is empty must be Unsafe");
+            Check(TrafficMonitor.Capture("", 0, 0, null, 0, allowEmptyClaudePath: true).Available,
+                "Capture with allowEmptyClaudePath=true must succeed when claudePath is empty");
+            Check(!TrafficMonitor.Capture("", 0, 0, null, 0).Available,
+                "Capture with default allowEmptyClaudePath=false must stay closed for empty claudePath");
+
+            using var mockProxy = new TcpListener(IPAddress.Loopback, 0);
+            mockProxy.Start();
+            int mockPort = ((IPEndPoint)mockProxy.LocalEndpoint).Port;
+            var dummySnap = new ProxySnapshot
+            {
+                Mode = "指定端口", Node = $"HTTP · 127.0.0.1:{mockPort}", Port = mockPort, ApiPort = 0, Revision = "rev",
+                UpstreamMode = "loopback", UpstreamProtocol = "tcp", UpstreamOwnerPid = Environment.ProcessId,
+                Outbound = new JsonObject { ["type"] = "http", ["server"] = "127.0.0.1", ["server_port"] = mockPort }
+            };
+            var preSettings = new Settings { Client = "LocalProxy", ProxyEndpoint = $"127.0.0.1:{mockPort}" };
+            var preDash = new Dashboard(GuardState.Protected, "ok", "指定端口", "node", "", "", DateTime.Now, true, true, true, false)
+            {
+                ClaudeInstalled = false
+            };
+            var compatOk = LocalChecks.Compatibility(preSettings, dummySnap, "", "", preDash, []);
+            Check(compatOk.Level == "通过" && compatOk.Detail.Contains("尚未安装 Claude Desktop"),
+                "Check 08 must report desktop-absent pre-protection cleanly when RulesOk && ProcessOk");
+            var unconfirmedDash = new Dashboard(GuardState.Unknown, "err", "", "", "", "", DateTime.Now, false, false, false, false)
+            {
+                ClaudeInstalled = false
+            };
+            var compatErr = LocalChecks.Compatibility(preSettings, dummySnap, "", "", unconfirmedDash, []);
+            Check(compatErr.Level == "异常" && compatErr.Detail.Contains("未识别受支持的 Claude 软件包"),
+                "Check 08 must still report anomaly when RulesOk is false and Desktop is absent");
+        }
+        Console.WriteLine("PASS desktop-optional pre-protection, WfpPolicy empty claude, signed release mode, auto-adoption and empty-scope classification");
+    }
 }
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
@@ -824,6 +1030,8 @@ finally
     temp.Delete();
 }
 Console.WriteLine("PASS local preferences, corrupt preferences and history export without credentials");
+NotificationIconCases.Run();
+Console.WriteLine("PASS notification icon ICO frames, desktop wiring and embedded PE manifest resources");
 if (args.Contains("--live-read"))
 {
     Check(ClaudePackage.Current() is not null, "expected installed MSIX identity");
@@ -851,6 +1059,7 @@ if (engine >= 0)
 sealed class SimulatedGuard : IGuardChannel
 {
     public string Mode = "Ready";
+    public string ClaudePath = "current";
     public bool Connected { get; private set; }
     public bool Enabled, Available = true;
     public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls;
@@ -889,7 +1098,7 @@ sealed class SimulatedGuard : IGuardChannel
         if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
         if (req.Op == "Prepare") LastPrepare = req;
         if (req.Op == "Enable") { Enabled = true; EnableCalls++; }
-        return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, "current", Mode == "Ready",
+        return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, ClaudePath, Mode == "Ready",
             ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed));
     }
     public void Dispose() { DisposeCalls++; Enabled = false; Connected = false; }
@@ -907,7 +1116,8 @@ sealed class SimulatedEnvironment : SessionEnvironment
         LastWorkerLocalIps = workerLocalIps;
         return new(SampleAvailable, UnsafeSample, "未观测", "未观测");
     }
-    public string Package = "current", Node = "A";
+    public string? Package = "current";
+    public string Node = "A";
     public string? VerifyFailure;
     public bool Direct, Flapping, Running, CodeRunning, FailStartOnce, ServiceOnline = true;
     public int LastPort, RouteCalls;
@@ -921,7 +1131,7 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public string NextAsn = "";
     public string NextOrg = "";
     public SimulatedTunnel? Worker;
-    public override string CurrentPackage() => Package;
+    public override string? CurrentPackage() => Package;
     public override bool ClaudeRunning() => Running;
     public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => CodeRunning;
     public override bool ServiceRunning() => ServiceOnline;
@@ -970,4 +1180,138 @@ sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string I
     public Task<(string Ip, string Country)> Lookup() =>
         Task.FromResult(lookup is not null ? lookup() : ("", ""));
     public void Dispose() => Healthy = false;
+}
+
+static class NotificationIconCases
+{
+    private static readonly string[] IconNames = ["Protected", "Review", "Blocked"];
+    private static readonly int[] ExpectedSizes = [16, 20, 24, 32, 40, 48, 56, 64, 72, 80, 96, 112, 128];
+    private static readonly byte[] PngMagic = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    public static void Run()
+    {
+        string repoRoot = FindRepoRoot();
+        string desktopDir = Path.Combine(repoRoot, "src", "Desktop");
+        string iconDir = Path.Combine(desktopDir, "Artwork", "Notifications");
+        var expectedHashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+        // (a) Verify all 3 ICO files exist, contain exact 13 PNG frames with valid PNG magic + matching IHDR dimensions
+        foreach (string name in IconNames)
+        {
+            string icoPath = Path.Combine(iconDir, $"{name}.ico");
+            Assert(File.Exists(icoPath), $"missing notification icon {icoPath}");
+            byte[] data = File.ReadAllBytes(icoPath);
+            Assert(data.Length >= 6, $"{name}.ico truncated header");
+            ushort reserved = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(0, 2));
+            ushort type = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(2, 2));
+            ushort count = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(4, 2));
+            Assert(reserved == 0 && type == 1, $"{name}.ico invalid ICO header");
+            Assert(count == ExpectedSizes.Length, $"{name}.ico expected {ExpectedSizes.Length} frames, got {count}");
+            Assert(data.Length >= 6 + count * 16, $"{name}.ico truncated directory");
+
+            var foundSizes = new HashSet<int>();
+            for (int i = 0; i < count; i++)
+            {
+                int entry = 6 + i * 16;
+                int dirW = data[entry] == 0 ? 256 : data[entry];
+                int dirH = data[entry + 1] == 0 ? 256 : data[entry + 1];
+                int frameSize = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(entry + 8, 4)));
+                int frameOffset = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(entry + 12, 4)));
+                Assert(frameSize >= 24 && frameOffset >= 6 + count * 16 && (long)frameOffset + frameSize <= data.Length,
+                    $"{name}.ico frame {i} out of bounds");
+                var frame = data.AsSpan(frameOffset, frameSize);
+                Assert(frame[..8].SequenceEqual(PngMagic), $"{name}.ico frame {i} is not a PNG");
+                Assert(frame[12] == (byte)'I' && frame[13] == (byte)'H' && frame[14] == (byte)'D' && frame[15] == (byte)'R',
+                    $"{name}.ico frame {i} missing IHDR chunk");
+                int ihdrW = checked((int)BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(16, 4)));
+                int ihdrH = checked((int)BinaryPrimitives.ReadUInt32BigEndian(frame.Slice(20, 4)));
+                Assert(ihdrW == dirW && ihdrH == dirH && ihdrW == ihdrH,
+                    $"{name}.ico frame {i} dimension mismatch dir={dirW}x{dirH} ihdr={ihdrW}x{ihdrH}");
+                Assert(foundSizes.Add(ihdrW), $"{name}.ico duplicate frame size {ihdrW}");
+            }
+            Assert(foundSizes.SetEquals(ExpectedSizes),
+                $"{name}.ico frame sizes mismatch: [{string.Join(",", foundSizes.Order())}]");
+            expectedHashes[$"Notifications.{name}.ico"] = SHA256.HashData(data);
+        }
+
+        // (b) Verify Desktop.csproj embeds Artwork\Notifications\*.ico as Notifications.<Name>.ico
+        string csproj = File.ReadAllText(Path.Combine(desktopDir, "Desktop.csproj"));
+        Assert(csproj.Contains("EmbeddedResource", StringComparison.Ordinal) &&
+            csproj.Contains(@"Artwork\Notifications\*.ico", StringComparison.Ordinal) &&
+            csproj.Contains("Notifications.%(Filename)%(Extension)", StringComparison.Ordinal),
+            "Desktop.csproj missing EmbeddedResource for Artwork\\Notifications\\*.ico");
+
+        // (c) Verify MainWindow.xaml.cs has 0 raw _tray.ShowBalloonTip(, >= 5 _protectionTips.Show(, and calls _protectionTips.Dispose()
+        string mainWindow = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml.cs"));
+        int rawBalloonCount = Regex.Matches(mainWindow, @"_tray\.ShowBalloonTip\s*\(").Count;
+        int customTipCount = Regex.Matches(mainWindow, @"_protectionTips\.Show\s*\(").Count;
+        Assert(rawBalloonCount == 0, $"MainWindow.xaml.cs still has {rawBalloonCount} raw _tray.ShowBalloonTip( calls");
+        Assert(customTipCount >= 5, $"MainWindow.xaml.cs expected >= 5 _protectionTips.Show( calls, found {customTipCount}");
+        Assert(mainWindow.Contains("_protectionTips.Dispose()", StringComparison.Ordinal),
+            "MainWindow.xaml.cs does not call _protectionTips.Dispose()");
+
+        // (d) When compiled Desktop DLL exists, verify embedded PE manifest resources match source .ico SHA-256 hashes
+        string? desktopDll = FindCompiledDesktopDll(desktopDir);
+        if (desktopDll is not null)
+        {
+            using var peStream = File.OpenRead(desktopDll);
+            using var peReader = new PEReader(peStream);
+            Assert(peReader.HasMetadata && peReader.PEHeaders.CorHeader is not null, "Desktop DLL missing CLR metadata");
+            var mdReader = peReader.GetMetadataReader();
+            var resDir = peReader.PEHeaders.CorHeader!.ResourcesDirectory;
+            Assert(resDir.RelativeVirtualAddress != 0 && resDir.Size > 0, "Desktop DLL has no CLR resources directory");
+            var resSection = peReader.GetSectionData(resDir.RelativeVirtualAddress);
+
+            var verified = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var handle in mdReader.ManifestResources)
+            {
+                var res = mdReader.GetManifestResource(handle);
+                if (!res.Implementation.IsNil) continue;
+                string resName = mdReader.GetString(res.Name);
+                if (!expectedHashes.TryGetValue(resName, out byte[]? expectedHash)) continue;
+                int offset = checked((int)res.Offset);
+                Assert(offset >= 0 && offset + 4 <= resSection.Length, $"resource {resName} offset out of bounds");
+                var reader = resSection.GetReader(offset, resSection.Length - offset);
+                int length = reader.ReadInt32();
+                Assert(length > 0 && offset + 4 + length <= resSection.Length, $"resource {resName} length out of bounds");
+                byte[] payload = reader.ReadBytes(length);
+                byte[] actualHash = SHA256.HashData(payload);
+                Assert(actualHash.AsSpan().SequenceEqual(expectedHash), $"embedded resource {resName} SHA-256 mismatch");
+                verified.Add(resName);
+            }
+            Assert(verified.Count == expectedHashes.Count,
+                $"Desktop DLL missing embedded notification icons: expected {expectedHashes.Count}, verified {verified.Count}");
+        }
+    }
+
+    private static string FindRepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "ProxyProtect-Claude.slnx")) &&
+                File.Exists(Path.Combine(dir.FullName, "src", "Desktop", "Desktop.csproj")))
+                return dir.FullName;
+        }
+        throw new InvalidOperationException($"Unable to locate repository root from {AppContext.BaseDirectory}");
+    }
+
+    private static string? FindCompiledDesktopDll(string desktopDir)
+    {
+        var baseDir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? activeConfig = baseDir.Parent?.Name;
+        string[] configs = activeConfig is "Release" or "Debug"
+            ? [activeConfig, activeConfig == "Release" ? "Debug" : "Release"]
+            : ["Release", "Debug"];
+        foreach (string cfg in configs)
+        {
+            string candidate = Path.Combine(desktopDir, "bin", cfg, "net10.0-windows", "ProxyProtect-Claude.dll");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static void Assert(bool pass, string message)
+    {
+        if (!pass) throw new InvalidOperationException("NotificationIconCases: " + message);
+    }
 }

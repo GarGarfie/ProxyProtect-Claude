@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)]
-    [ValidateSet('Test','Verified','Pending')]
+    [ValidateSet('Signed','Test','Verified','Pending')]
     [string]$Mode,
     [switch]$PacketCapturePassed
 )
@@ -17,15 +17,21 @@ if ($Mode -eq 'Test') {
 }
 Assert-RouteProtectClosed
 if (-not (Get-RouteProtectInstallation)) { throw 'ProxyProtect-Claude service is missing.' }
-$claude = Get-RouteProtectClaude
-if ([IO.File]::ReadAllText((Join-Path $rpHome 'claude.path')) -ne $claude) {
-    throw 'Claude has changed. Reinstall and repeat all verification tests.'
-}
 if ((Get-FileHash -LiteralPath $rpEngine -Algorithm SHA256).Hash -ne $rpWorkerHash) {
     throw 'Engine integrity check failed.'
 }
-$hash = (Get-FileHash -LiteralPath $claude -Algorithm SHA256).Hash.ToUpperInvariant()
-$newMode = if ($Mode -eq 'Pending') { 'pending' } else { $Mode.ToLowerInvariant() + ':' + $hash }
+if ($Mode -eq 'Signed' -or $Mode -eq 'Pending') {
+    $newMode = $Mode.ToLowerInvariant()
+}
+else {
+    $claude = Get-RouteProtectClaude
+    $recordedClaude = ([IO.File]::ReadAllText((Join-Path $rpHome 'claude.path'))).Trim()
+    if ($recordedClaude -ne $claude) {
+        throw 'Claude has changed. Reinstall and repeat all verification tests.'
+    }
+    $hash = (Get-FileHash -LiteralPath $claude -Algorithm SHA256).Hash.ToUpperInvariant()
+    $newMode = $Mode.ToLowerInvariant() + ':' + $hash
+}
 Stop-RouteProtectService
 try {
     [IO.File]::WriteAllText($rpMode, $newMode, $rpUtf8)

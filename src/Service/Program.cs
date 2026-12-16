@@ -15,24 +15,28 @@ namespace RouteProtect.Service;
 internal sealed class GuardService : ServiceBase
 {
     private readonly CancellationTokenSource stop = new();
+    private readonly SemaphoreSlim packageWake = new(0, 1);
     private readonly object stateSync = new();
     private readonly object codeCacheSync = new();
+    private readonly object watcherSync = new();
     private readonly Dictionary<string, (long Ticks, long Length, bool Valid)> codeCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FileSystemWatcher> watchers = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> appliedCodeDeny = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> appliedCodeAllow = new(StringComparer.OrdinalIgnoreCase);
     private Task? runner;
     private Task? packageMonitor;
     private WfpGuard? guard;
     private WfpEvents? events;
-    private string app = "", owner = "";
+    private string app = "", owner = "", releaseMode = "";
     private string? ownerProfile;
     private string[] extraCodePaths = [];
     private const string ParametersKey = @"SYSTEM\CurrentControlSet\Services\" + GuardProtocol.Service + @"\Parameters";
     private const string RulesSuspendedValue = "RulesSuspended";
     private const string BootGuardValue = "BootGuard";
-    private volatile bool approved, audit;
+    private volatile bool approved, audit, signedMode;
     private volatile bool stale, suspended, isMsixApp, bootGuard;
     private volatile int claudeCodeAllowedCount, claudeCodeInvalidCount;
+    private int desktopGeneration;
     private readonly HashSet<string> covered = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> initialVersions = new(StringComparer.OrdinalIgnoreCase);
     private static void Main(string[] args)
@@ -83,29 +87,358 @@ internal sealed class GuardService : ServiceBase
             string.Equals(Directory.GetParent(candidate)?.Parent?.Parent?.FullName, folder, StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static (bool Approved, bool Audit, bool SignedMode) EvaluateReleaseMode(
+        string mode, bool stale, string appPath,
+        Func<string, string> hashFn, Func<string, bool> sigValidFn)
+    {
+        string trimmed = (mode ?? "").Trim();
+        if (string.Equals(trimmed, "signed", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrEmpty(appPath))
+                return (!stale, false, true);
+            bool sigOk = false;
+            if (!stale)
+            {
+                try { sigOk = sigValidFn(appPath); }
+                catch { sigOk = false; }
+            }
+            return (sigOk, false, true);
+        }
+        if (stale || string.IsNullOrEmpty(appPath))
+            return (false, false, false);
+        const string verifiedPrefix = "verified:";
+        const string testPrefix = "test:";
+        if (trimmed.StartsWith(verifiedPrefix, StringComparison.Ordinal))
+        {
+            string expected = trimmed[verifiedPrefix.Length..];
+            if (expected.Length == 0) return (false, false, false);
+            try { return (string.Equals(hashFn(appPath), expected, StringComparison.OrdinalIgnoreCase), false, false); }
+            catch { return (false, false, false); }
+        }
+        if (trimmed.StartsWith(testPrefix, StringComparison.Ordinal))
+        {
+            string expected = trimmed[testPrefix.Length..];
+            if (expected.Length == 0) return (false, false, false);
+            try { return (false, string.Equals(hashFn(appPath), expected, StringComparison.OrdinalIgnoreCase), false); }
+            catch { return (false, false, false); }
+        }
+        return (false, false, false);
+    }
+
+    private static bool IsValidSignedDesktop(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        if (IsMsixClaudePath(path))
+            return ClaudeCode.IsSafeLocalFile(path) && ClaudeCode.VerifyAnthropicSignature(path).Valid;
+        return ClaudeCode.IsValidAnthropicDesktopExe(path);
+    }
+
+    private static Version ParseMsixVersion(string exePath)
+    {
+        try
+        {
+            string? pkgName = Directory.GetParent(exePath)?.Parent?.Name;
+            if (pkgName is not null && pkgName.StartsWith("Claude_", StringComparison.OrdinalIgnoreCase))
+            {
+                int idx = pkgName.IndexOf("_x64__", StringComparison.OrdinalIgnoreCase);
+                if (idx > "Claude_".Length && Version.TryParse(pkgName["Claude_".Length..idx], out var v))
+                    return v;
+            }
+        }
+        catch { }
+        return new Version(0, 0, 0, 0);
+    }
+
+    private static Version ParseAppDirVersion(string dirName)
+    {
+        if (!dirName.StartsWith("app-", StringComparison.OrdinalIgnoreCase))
+            return new Version(0, 0);
+        string raw = dirName[4..];
+        int dash = raw.IndexOf('-');
+        if (dash >= 0) raw = raw[..dash];
+        return Version.TryParse(raw, out var v) ? v : new Version(0, 0);
+    }
+
+    private (string Path, bool IsMsix)? FindOfficialDesktop() => FindOfficialDesktop(ownerProfile);
+
+    internal static (string Path, bool IsMsix)? FindOfficialDesktop(string? profile)
+    {
+        try
+        {
+            var msix = Versions()
+                .OrderByDescending(ParseMsixVersion)
+                .ThenByDescending(p => p, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+            if (msix is not null)
+                return (msix, true);
+        }
+        catch { }
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(profile) && Directory.Exists(profile))
+            {
+                string local = Path.Combine(profile, "AppData", "Local");
+                string squirrelRoot = Path.Combine(local, "AnthropicClaude");
+                if (Directory.Exists(squirrelRoot) &&
+                    (File.GetAttributes(squirrelRoot) & FileAttributes.ReparsePoint) == 0)
+                {
+                    var appDirs = Directory.EnumerateDirectories(squirrelRoot, "app-*")
+                        .Where(d => (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0)
+                        .OrderByDescending(d => ParseAppDirVersion(Path.GetFileName(d)))
+                        .ThenByDescending(d => d, StringComparer.OrdinalIgnoreCase);
+                    foreach (var dir in appDirs)
+                    {
+                        string exe = Path.Combine(dir, "Claude.exe");
+                        if (ClaudeCode.IsValidAnthropicDesktopExe(exe))
+                            return (Path.GetFullPath(exe), false);
+                    }
+                }
+                string programsExe = Path.Combine(local, "Programs", "Claude", "Claude.exe");
+                if (ClaudeCode.IsValidAnthropicDesktopExe(programsExe))
+                    return (Path.GetFullPath(programsExe), false);
+            }
+
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            if (!string.IsNullOrWhiteSpace(pf))
+            {
+                string pfExe = Path.Combine(pf, "Anthropic", "Claude", "Claude.exe");
+                if (ClaudeCode.IsValidAnthropicDesktopExe(pfExe))
+                    return (Path.GetFullPath(pfExe), false);
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    private static void PersistClaudePath(string path)
+    {
+        string target = Path.Combine(GuardProtocol.Home, "claude.path");
+        File.WriteAllText(target, path, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+    }
+
+    private void SignalPackageWake()
+    {
+        try { packageWake.Release(); }
+        catch (SemaphoreFullException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void EnsureWatchers()
+    {
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var desired = new List<(string Dir, bool IncludeSubdirs, Func<string?, string?, bool> Match)>();
+
+        static bool ContainsClaude(string? fullPath, string? name) =>
+            (fullPath is not null && fullPath.Contains("Claude", StringComparison.OrdinalIgnoreCase)) ||
+            (name is not null && name.Contains("Claude", StringComparison.OrdinalIgnoreCase));
+
+        static bool ContainsSquirrel(string? fullPath, string? name) =>
+            ContainsClaude(fullPath, name) ||
+            (fullPath is not null && fullPath.Contains("app-", StringComparison.OrdinalIgnoreCase)) ||
+            (name is not null && name.StartsWith("app-", StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(pf))
+        {
+            string windowsApps = Path.Combine(pf, "WindowsApps");
+            if (Directory.Exists(windowsApps))
+                desired.Add((windowsApps, true, ContainsClaude));
+            string pfAnthropic = Path.Combine(pf, "Anthropic");
+            if (Directory.Exists(pfAnthropic))
+                desired.Add((pfAnthropic, true, ContainsClaude));
+            else if (Directory.Exists(pf))
+                desired.Add((pf, false, (_, name) =>
+                    string.Equals(name, "Anthropic", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "WindowsApps", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(ownerProfile))
+        {
+            string local = Path.Combine(ownerProfile, "AppData", "Local");
+            if (Directory.Exists(local))
+            {
+                desired.Add((local, false, (_, name) =>
+                    string.Equals(name, "AnthropicClaude", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, "Programs", StringComparison.OrdinalIgnoreCase)));
+                string squirrel = Path.Combine(local, "AnthropicClaude");
+                if (Directory.Exists(squirrel))
+                    desired.Add((squirrel, true, ContainsSquirrel));
+                string programs = Path.Combine(local, "Programs");
+                if (Directory.Exists(programs))
+                    desired.Add((programs, true, ContainsClaude));
+            }
+        }
+
+        lock (watcherSync)
+        {
+            if (stop.IsCancellationRequested) return;
+            var desiredKeys = new HashSet<string>(desired.Select(d => d.Dir), StringComparer.OrdinalIgnoreCase);
+            foreach (var key in watchers.Keys.Where(k => !desiredKeys.Contains(k) || !Directory.Exists(k)).ToArray())
+            {
+                if (watchers.Remove(key, out var old))
+                {
+                    try { old.EnableRaisingEvents = false; old.Dispose(); }
+                    catch { }
+                }
+            }
+            foreach (var (dir, includeSubdirs, match) in desired)
+            {
+                if (watchers.ContainsKey(dir)) continue;
+                try
+                {
+                    var fsw = new FileSystemWatcher(dir)
+                    {
+                        IncludeSubdirectories = includeSubdirs,
+                        NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size
+                    };
+                    string capturedDir = dir;
+                    void OnFsEvent(object? _, FileSystemEventArgs e)
+                    {
+                        try
+                        {
+                            if (match(e.FullPath, e.Name)) SignalPackageWake();
+                        }
+                        catch { }
+                    }
+                    void OnRenamed(object? _, RenamedEventArgs e)
+                    {
+                        try
+                        {
+                            if (match(e.FullPath, e.Name) || match(e.OldFullPath, e.OldName)) SignalPackageWake();
+                        }
+                        catch { }
+                    }
+                    void OnError(object? _, ErrorEventArgs e)
+                    {
+                        lock (watcherSync)
+                        {
+                            if (watchers.Remove(capturedDir, out var broken))
+                            {
+                                try { broken.Dispose(); } catch { }
+                            }
+                        }
+                        SignalPackageWake();
+                    }
+                    fsw.Created += OnFsEvent;
+                    fsw.Changed += OnFsEvent;
+                    fsw.Deleted += OnFsEvent;
+                    fsw.Renamed += OnRenamed;
+                    fsw.Error += OnError;
+                    fsw.EnableRaisingEvents = true;
+                    watchers[dir] = fsw;
+                }
+                catch { /* Best-effort watcher; 1s MonitorPackages poll guarantees detection. */ }
+            }
+        }
+    }
+
+    private void DisposeWatchers()
+    {
+        lock (watcherSync)
+        {
+            foreach (var fsw in watchers.Values)
+            {
+                try { fsw.EnableRaisingEvents = false; fsw.Dispose(); }
+                catch { }
+            }
+            watchers.Clear();
+        }
+    }
+
     protected override void OnStart(string[] args)
     {
         string Read(string file) => File.ReadAllText(Path.Combine(GuardProtocol.Home, file)).Trim();
         owner = new SecurityIdentifier(Read("owner.sid")).Value;
+        ownerProfile = ClaudeCode.ResolveUserProfile(owner);
+        releaseMode = Read("release.mode");
+        bool isSignedMode = string.Equals(releaseMode, "signed", StringComparison.OrdinalIgnoreCase);
         app = Read("claude.path");
-        if (IsMsixClaudePath(app))
+        if (string.IsNullOrEmpty(app))
+        {
+            app = "";
+            isMsixApp = false;
+        }
+        else if (IsMsixClaudePath(app))
         {
             isMsixApp = true;
             if (!File.Exists(app))
             {
-                app = Versions().FirstOrDefault() ?? throw new InvalidDataException("Claude is no longer installed.");
-                stale = true;
+                var newest = Versions()
+                    .OrderByDescending(ParseMsixVersion)
+                    .ThenByDescending(p => p, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault();
+                if (newest is not null)
+                {
+                    app = newest;
+                    if (isSignedMode && IsValidSignedDesktop(newest))
+                    {
+                        try { PersistClaudePath(newest); } catch { }
+                    }
+                    else
+                    {
+                        stale = true;
+                    }
+                }
+                else if (isSignedMode)
+                {
+                    var found = FindOfficialDesktop();
+                    if (found is { Path: var fp, IsMsix: var fi } && IsValidSignedDesktop(fp))
+                    {
+                        app = fp;
+                        isMsixApp = fi;
+                        try { PersistClaudePath(fp); } catch { }
+                    }
+                    else
+                    {
+                        app = "";
+                        isMsixApp = false;
+                        try { PersistClaudePath(""); } catch { }
+                    }
+                }
+                else
+                {
+                    app = "";
+                    isMsixApp = false;
+                    stale = true;
+                }
             }
         }
-        else if (ClaudeCode.IsValidAnthropicDesktopExe(app))
+        else if (File.Exists(app))
         {
+            if (!ClaudeCode.IsValidAnthropicDesktopExe(app))
+                throw new InvalidDataException("Claude package identity changed.");
             isMsixApp = false;
+        }
+        else if (Path.IsPathFullyQualified(app) && app.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (isSignedMode)
+            {
+                var found = FindOfficialDesktop();
+                if (found is { Path: var fp, IsMsix: var fi } && IsValidSignedDesktop(fp))
+                {
+                    app = fp;
+                    isMsixApp = fi;
+                    try { PersistClaudePath(fp); } catch { }
+                }
+                else
+                {
+                    app = "";
+                    isMsixApp = false;
+                    try { PersistClaudePath(""); } catch { }
+                }
+            }
+            else
+            {
+                app = "";
+                isMsixApp = false;
+                stale = true;
+            }
         }
         else
         {
             throw new InvalidDataException("Claude package identity changed.");
         }
-        ownerProfile = ClaudeCode.ResolveUserProfile(owner);
         var initialCode = ClaudeCode.Discover(ownerProfile, null, owner);
         List<string> denyCode = [], allowCode = [];
         foreach (var item in initialCode)
@@ -124,23 +457,24 @@ internal sealed class GuardService : ServiceBase
         claudeCodeAllowedCount = allowCode.Count;
         claudeCodeInvalidCount = denyCode.Count - allowCode.Count;
         events = new WfpEvents();
-        guard = new WfpGuard(app, isMsixApp ? GuardProtocol.Family : "", GuardProtocol.Worker, denyCode, allowCode, events);
+        string initialFamily = isMsixApp || string.IsNullOrEmpty(app) ? GuardProtocol.Family : "";
+        guard = new WfpGuard(app, initialFamily, GuardProtocol.Worker, denyCode, allowCode, events);
         suspended = ReadSuspended();
         bootGuard = ReadBootGuard();
-        initialVersions.Add(app);
+        if (!string.IsNullOrEmpty(app)) initialVersions.Add(app);
         if (suspended)
         {
             WfpGuard.Uninstall();
             appliedCodeDeny.Clear();
             appliedCodeAllow.Clear();
-            if (isMsixApp)
+            if (isMsixApp || string.IsNullOrEmpty(app))
                 foreach (var path in Versions()) initialVersions.Add(path);
         }
         else
         {
             guard.Install();
-            covered.Add(app);
-            if (isMsixApp)
+            if (!string.IsNullOrEmpty(app)) covered.Add(app);
+            if (isMsixApp || string.IsNullOrEmpty(app))
             {
                 foreach (var path in Versions())
                 {
@@ -155,12 +489,10 @@ internal sealed class GuardService : ServiceBase
             }
         }
         events.TryStart();
-        var hash = Hash(app);
-        var mode = Read("release.mode");
-        approved = !stale && mode == "verified:" + hash;
-        audit = !stale && mode == "test:" + hash;
+        (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
         if (Hash(GuardProtocol.Worker) != GuardProtocol.WorkerHash || (!suspended && !guard.Check()))
             throw new InvalidDataException("Protection integrity check failed.");
+        EnsureWatchers();
         packageMonitor = Task.Run(MonitorPackages);
         runner = Task.Run(RunServer);
     }
@@ -183,8 +515,8 @@ internal sealed class GuardService : ServiceBase
 
     private void Cover(string path)
     {
-        if (covered.Contains(path)) return;
-        using var other = new WfpGuard(path, GuardProtocol.Family, GuardProtocol.Worker, events: events);
+        if (string.IsNullOrEmpty(path) || covered.Contains(path)) return;
+        using var other = new WfpGuard(path, IsMsixClaudePath(path) ? GuardProtocol.Family : "", GuardProtocol.Worker, events: events);
         other.Install();
         covered.Add(path);
     }
@@ -284,51 +616,196 @@ internal sealed class GuardService : ServiceBase
     // require new path filters. No assumption of atomicity with package deployment.
     private async Task MonitorPackages()
     {
-        int codeTicks = 0;
+        bool firstPass = true;
+        long nextCodeScan = Environment.TickCount64 + 3000;
         while (!stop.IsCancellationRequested)
         {
-            await Task.Delay(1000, stop.Token);
+            if (!firstPass)
+            {
+                try { await packageWake.WaitAsync(1000, stop.Token); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+            }
+            firstPass = false;
             if (suspended) continue;
             try
             {
-                if (isMsixApp)
+                EnsureWatchers();
+                string currentApp;
+                bool currentIsMsix;
+                bool currentSignedMode;
+                lock (stateSync)
                 {
-                    var files = Versions().ToArray();
-                    bool needsAction;
-                    lock (stateSync)
+                    if (suspended) continue;
+                    currentApp = app;
+                    currentIsMsix = isMsixApp;
+                    currentSignedMode = signedMode;
+                }
+
+                if (string.IsNullOrEmpty(currentApp))
+                {
+                    var allMsix = Versions().ToArray();
+                    var found = FindOfficialDesktop();
+                    if (found is { Path: var foundPath, IsMsix: var foundIsMsix })
                     {
-                        if (suspended) continue;
-                        needsAction = !File.Exists(app) || files.Any(path => !covered.Contains(path));
-                        if (needsAction)
+                        bool pathOk = foundIsMsix
+                            ? IsMsixClaudePath(foundPath) && ClaudeCode.IsSafeLocalFile(foundPath)
+                            : ClaudeCode.IsValidAnthropicDesktopExe(foundPath);
+                        bool sigOk = pathOk && (!foundIsMsix || ClaudeCode.VerifyAnthropicSignature(foundPath).Valid);
+
+                        lock (stateSync)
                         {
-                            stale = true;
-                            approved = audit = false;
-                            guard!.Block();
+                            if (suspended || !string.IsNullOrEmpty(app)) continue;
+                            if (sigOk && File.Exists(foundPath))
+                            {
+                                guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                                desktopGeneration++;
+                                app = foundPath;
+                                isMsixApp = foundIsMsix;
+                                covered.Add(foundPath);
+                                initialVersions.Add(foundPath);
+                                foreach (var v in allMsix)
+                                {
+                                    Cover(v);
+                                    initialVersions.Add(v);
+                                }
+                                try { PersistClaudePath(foundPath); } catch { }
+                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
+                            }
+                            else if (foundIsMsix)
+                            {
+                                guard!.Block();
+                                foreach (var v in allMsix) Cover(v);
+                            }
                         }
                     }
-                    if (needsAction)
+                    else if (allMsix.Length > 0)
                     {
-                        foreach (var file in files)
+                        lock (stateSync)
                         {
-                            lock (stateSync)
+                            if (suspended) continue;
+                            foreach (var v in allMsix) Cover(v);
+                        }
+                    }
+                }
+                else if (currentSignedMode)
+                {
+                    var allMsix = Versions().ToArray();
+                    var found = FindOfficialDesktop();
+                    bool appExists = File.Exists(currentApp);
+
+                    if (!appExists && found is null)
+                    {
+                        lock (stateSync)
+                        {
+                            if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!File.Exists(app))
                             {
-                                if (suspended) break;
-                                Cover(file);
+                                guard!.Block();
+                                guard.AdoptDesktop("", GuardProtocol.Family);
+                                desktopGeneration++;
+                                app = "";
+                                isMsixApp = false;
+                                stale = false;
+                                try { PersistClaudePath(""); } catch { }
+                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
+                            }
+                        }
+                    }
+                    else if (found is { Path: var foundPath, IsMsix: var foundIsMsix } &&
+                        !string.Equals(foundPath, currentApp, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool pathOk = foundIsMsix
+                            ? IsMsixClaudePath(foundPath) && ClaudeCode.IsSafeLocalFile(foundPath)
+                            : ClaudeCode.IsValidAnthropicDesktopExe(foundPath);
+                        bool sigOk = pathOk && (!foundIsMsix || ClaudeCode.VerifyAnthropicSignature(foundPath).Valid);
+
+                        lock (stateSync)
+                        {
+                            if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (isMsixApp && File.Exists(app)) Cover(app);
+                            foreach (var v in allMsix) Cover(v);
+
+                            if (sigOk && File.Exists(foundPath))
+                            {
+                                guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                                desktopGeneration++;
+                                app = foundPath;
+                                isMsixApp = foundIsMsix;
+                                covered.Add(foundPath);
+                                initialVersions.Add(foundPath);
+                                foreach (var v in allMsix) initialVersions.Add(v);
+                                stale = false;
+                                try { PersistClaudePath(foundPath); } catch { }
+                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
+                            }
+                            else
+                            {
+                                guard!.Block();
+                                approved = audit = false;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        bool sigOk = appExists && IsValidSignedDesktop(currentApp);
+                        lock (stateSync)
+                        {
+                            if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) continue;
+                            foreach (var v in allMsix)
+                                if (!covered.Contains(v)) Cover(v);
+                            if (!sigOk)
+                            {
+                                approved = audit = false;
+                                guard!.Block();
+                            }
+                            else if (!approved && !stale)
+                            {
+                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
                             }
                         }
                     }
                 }
                 else
                 {
-                    bool missing = !File.Exists(app) || !ClaudeCode.IsValidAnthropicDesktopExe(app);
-                    if (missing)
+                    if (currentIsMsix)
                     {
+                        var files = Versions().ToArray();
+                        bool needsAction;
                         lock (stateSync)
                         {
                             if (suspended) continue;
-                            stale = true;
-                            approved = audit = false;
-                            guard!.Block();
+                            needsAction = !File.Exists(app) || files.Any(path => !covered.Contains(path));
+                            if (needsAction)
+                            {
+                                stale = true;
+                                approved = audit = false;
+                                guard!.Block();
+                            }
+                        }
+                        if (needsAction)
+                        {
+                            foreach (var file in files)
+                            {
+                                lock (stateSync)
+                                {
+                                    if (suspended) break;
+                                    Cover(file);
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        bool missing = !File.Exists(currentApp) || !ClaudeCode.IsValidAnthropicDesktopExe(currentApp);
+                        if (missing)
+                        {
+                            lock (stateSync)
+                            {
+                                if (suspended) continue;
+                                stale = true;
+                                approved = audit = false;
+                                guard!.Block();
+                            }
                         }
                     }
                 }
@@ -343,9 +820,9 @@ internal sealed class GuardService : ServiceBase
                     guard!.Block();
                 }
             }
-            if (++codeTicks >= 3)
+            if (Environment.TickCount64 >= nextCodeScan)
             {
-                codeTicks = 0;
+                nextCodeScan = Environment.TickCount64 + 3000;
                 if (suspended) continue;
                 try { RefreshClaudeCode(); }
                 catch
@@ -359,12 +836,14 @@ internal sealed class GuardService : ServiceBase
     protected override void OnStop()
     {
         stop.Cancel();
+        DisposeWatchers();
         try { Task.WhenAll(runner ?? Task.CompletedTask, packageMonitor ?? Task.CompletedTask).GetAwaiter().GetResult(); }
         catch (OperationCanceledException) { }
         finally
         {
             events?.Dispose();
             guard?.Dispose();
+            packageWake.Dispose();
         }
     }
     protected override void OnShutdown() => OnStop();
@@ -374,6 +853,7 @@ internal sealed class GuardService : ServiceBase
 
     private static bool MatchesProcess(int pid, string path)
     {
+        if (string.IsNullOrEmpty(path)) return false;
         try
         {
             using var p = Process.GetProcessById(pid);
@@ -469,7 +949,7 @@ internal sealed class GuardService : ServiceBase
     private async Task Serve(Stream pipe)
     {
         Request? pending = null;
-        int worker = 0, upstreamOwner = 0;
+        int worker = 0, upstreamOwner = 0, leaseGen = 0;
         while (!stop.IsCancellationRequested)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
@@ -528,21 +1008,45 @@ internal sealed class GuardService : ServiceBase
                                 suspended = false;
                                 guard.Install();
                                 covered.Clear();
-                                covered.Add(app);
+                                if (!string.IsNullOrEmpty(app)) covered.Add(app);
                                 if (isMsixApp)
                                 {
                                     var currentVersions = Versions().ToArray();
                                     if (!File.Exists(app) || currentVersions.Any(path => !initialVersions.Contains(path)))
                                     {
-                                        stale = true;
-                                        approved = audit = false;
+                                        if (!signedMode)
+                                        {
+                                            stale = true;
+                                            approved = audit = false;
+                                        }
+                                        else
+                                        {
+                                            approved = false;
+                                            SignalPackageWake();
+                                        }
                                     }
                                     foreach (var path in currentVersions) Cover(path);
                                 }
-                                else if (!File.Exists(app) || !ClaudeCode.IsValidAnthropicDesktopExe(app))
+                                else if (!string.IsNullOrEmpty(app))
                                 {
-                                    stale = true;
-                                    approved = audit = false;
+                                    if (!File.Exists(app) || !ClaudeCode.IsValidAnthropicDesktopExe(app))
+                                    {
+                                        if (!signedMode)
+                                        {
+                                            stale = true;
+                                            approved = audit = false;
+                                        }
+                                        else
+                                        {
+                                            approved = false;
+                                            SignalPackageWake();
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    foreach (var path in Versions()) Cover(path);
+                                    SignalPackageWake();
                                 }
                                 ok = guard.Check();
                             }
@@ -569,13 +1073,15 @@ internal sealed class GuardService : ServiceBase
                             q.ProtectClaudeCode, q.UpstreamMode, q.UpstreamProtocol, q.InterfaceLuid);
                         pending = q with { Host = host };
                         upstreamOwner = upOwner;
+                        leaseGen = desktopGeneration;
                         reply = new(guard.Check(), "Prepared",
                             ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount,
                             TotalDrops: events?.TotalDrops ?? 0,
                             BootGuardActive: guard.BootGuardActive,
                             EventsSubscribed: events?.Subscribed ?? false);
                         break;
-                    case "Enable" when !suspended && !stale && (approved || audit) && worker == 0 && pending is not null && q.WorkerPid > 0 &&
+                    case "Enable" when !suspended && !stale && (approved || audit) && worker == 0 && pending is not null &&
+                        leaseGen == desktopGeneration && q.WorkerPid > 0 &&
                         q.WorkerPid != upstreamOwner &&
                         LocalPorts.Owner(pending.LocalPort) == q.WorkerPid && MatchesProcess(q.WorkerPid, GuardProtocol.Worker) &&
                         UpstreamStillValid(pending, upstreamOwner):
@@ -589,6 +1095,7 @@ internal sealed class GuardService : ServiceBase
                             EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Renew" when !suspended && !stale && (approved || audit) && worker > 0 && pending is not null &&
+                        leaseGen == desktopGeneration && guard!.HasActiveLease &&
                         LocalPorts.Owner(pending.LocalPort) == worker && MatchesProcess(worker, GuardProtocol.Worker) &&
                         UpstreamStillValid(pending, upstreamOwner):
                         reply = new(guard!.Check(), "Live",

@@ -59,7 +59,7 @@ internal class SessionEnvironment
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
         => TrafficMonitor.Capture(path, pid, port, address, remotePort, allowedClaudeCode, blockedClaudeCode,
-            upstreamMode, workerLocalIps);
+            upstreamMode, workerLocalIps, allowEmptyClaudePath: true);
 }
 
 internal sealed record ChannelView(int Pid, int Port, IPAddress? Address, int RemotePort, Tunnel? Tunnel,
@@ -126,7 +126,7 @@ internal sealed class Session : IDisposable
         (totalDrops, recentDrops, eventsSubscribed, bootGuardActive);
     internal (string Asn, string Org) LastExitNetwork() => (tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "");
     private bool IdentityOk => baseline is { Ok: true } &&
-        string.Equals(environment.CurrentPackage(), baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
+        string.Equals(environment.CurrentPackage() ?? "", baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
 
     internal static bool CanBind(int candidate)
     {
@@ -292,6 +292,9 @@ internal sealed class Session : IDisposable
             Alert = http403Alert,
             Location = Live ? loc : "",
             TunnelPort = Live ? port : 0,
+            ClaudeInstalled = baseline is { Ok: true }
+                ? !string.IsNullOrEmpty(baseline.ClaudePath)
+                : !string.IsNullOrEmpty(environment.CurrentPackage()),
             ClaudeCodeRunning = environment.ClaudeCodeRunning(lastExtraPaths),
             ClaudeCodeAllowed = allowedCode,
             ClaudeCodeInvalid = invalidCode,
@@ -489,10 +492,11 @@ internal sealed class Session : IDisposable
             {
                 ClearPolicyLatch();
                 await Deny(extraPaths, settings.BootGuard);
-                return Unknown(L10n.T(
-                    "Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。",
-                    "Claude version or install path changed. Quit Claude and re-verify the installation.",
-                    "Версия или путь установки Claude изменились. Закройте Claude и повторите проверку."));
+                if (!IdentityOk)
+                    return Unknown(L10n.T(
+                        "Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。",
+                        "Claude version or install path changed. Quit Claude and re-verify the installation.",
+                        "Версия или путь установки Claude изменились. Закройте Claude и повторите проверку."));
             }
             if (!configured && !selfTest)
                 return guard.Connected ? await Halt(L10n.T(
@@ -515,10 +519,11 @@ internal sealed class Session : IDisposable
             if (!guard.Connected || !IdentityOk)
             {
                 if (enabled || guard.Connected) await Deny(extraPaths, settings.BootGuard);
-                return Status(GuardState.Unknown, L10n.T(
-                    "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。",
-                    "Local proxy detected. Check Claude installation and launch from the Start Menu.",
-                    "Локальный прокси распознан. Проверьте установку Claude и запускайте из меню «Пуск»."), snap);
+                if (!guard.Connected || !IdentityOk)
+                    return Status(GuardState.Unknown, L10n.T(
+                        "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。",
+                        "Local proxy detected. Check Claude installation and launch from the Start Menu.",
+                        "Локальный прокси распознан. Проверьте установку Claude и запускайте из меню «Пуск»."), snap);
             }
             if (baseline!.Code == "Unverified")
             {
@@ -767,8 +772,12 @@ internal sealed class Session : IDisposable
     public string Launch()
     {
         if (!Live || !IdentityOk) return L10n.T("当前通道或应用版本未通过验证。", "Current tunnel or Claude installation is not verified.", "Текущий туннель или установка Claude не прошли проверку.");
+        if (string.IsNullOrEmpty(baseline?.ClaudePath)) return L10n.T(
+            "尚未检测到已安装的 Claude Desktop。预保护已生效，安装官方 Claude Desktop 后将自动接管。",
+            "Claude Desktop is not installed yet. Pre-protection is active and will automatically adopt official Claude Desktop once installed.",
+            "Claude Desktop ещё не установлен. Предзащита активна и автоматически подключит официальный Claude Desktop после установки.");
         if (environment.ClaudeRunning()) return L10n.T("Claude 已运行。请先完全退出，再从受保护入口启动。", "Claude is already running. Quit it completely and launch from here.", "Claude уже запущен. Полностью закройте его и запустите отсюда.");
-        ClaudePackage.Launch(port, baseline?.ClaudePath);
+        ClaudePackage.Launch(port, baseline!.ClaudePath);
         return L10n.T("已向 Windows 发送启动请求。", "Launch request sent to Windows.", "Запрос на запуск отправлен в Windows.");
     }
 

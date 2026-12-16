@@ -28,10 +28,10 @@ internal static class TrafficMonitor
     internal static TrafficSample Capture(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
     {
         bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
-        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode);
+        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode, allowEmptyClaudePath);
         return connections is null ? Missing()
             : Evaluate(connections, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
     }
@@ -39,11 +39,11 @@ internal static class TrafficMonitor
     internal static LiveStatusSnapshot Snapshot(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
     {
         string endpoint = FormatEndpoint(upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel);
         bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
-        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode);
+        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode, allowEmptyClaudePath);
         if (connections is null)
             return new(false,
                 L10n.T("无法核验程序路径或读取双栈连接表。", "Unable to verify executable path or read dual-stack TCP tables.", "Не удалось проверить путь к процессу или прочитать таблицы TCP IPv4/IPv6."),
@@ -119,11 +119,12 @@ internal static class TrafficMonitor
     }
 
     private static List<Connection>? ReadConnections(string claudePath, int workerPid, bool active,
-        IEnumerable<string>? allowedClaudeCode, IEnumerable<string>? blockedClaudeCode)
+        IEnumerable<string>? allowedClaudeCode, IEnumerable<string>? blockedClaudeCode, bool allowEmptyClaudePath = false)
     {
         try
         {
-            if (!Path.IsPathFullyQualified(claudePath)) return null;
+            if (string.IsNullOrEmpty(claudePath) ? !allowEmptyClaudePath : !Path.IsPathFullyQualified(claudePath))
+                return null;
             var scope = new Scope(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
             var connections = new List<Connection>();
             var owners = new Dictionary<int, Role>();
@@ -340,18 +341,21 @@ internal static class TrafficMonitor
         IPAddress? upstream, int upstreamPort, bool? nodeRequiresDns,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
     {
         var now = Capture(claudePath, workerPid, port, upstream, upstreamPort, allowedClaudeCode, blockedClaudeCode,
-            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp, allowEmptyClaudePath);
         return TrafficAudit.Read(claudePath, workerPid, nodeRequiresDns, now, allowedClaudeCode, blockedClaudeCode,
-            upstreamMode, allowWorkerUdp);
+            upstreamMode, allowWorkerUdp, allowEmptyClaudePath);
     }
 
     internal sealed class Scope(string claudePath, int workerPid,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null)
     {
-        private readonly string app = Path.GetDirectoryName(claudePath) ?? "";
+        private static readonly string DefaultWindowsApps =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + @"\";
+        private readonly string claude = claudePath ?? "";
+        private readonly string app = string.IsNullOrEmpty(claudePath) ? "" : Path.GetDirectoryName(claudePath) ?? "";
         private readonly string worker = GuardProtocol.Worker;
         private readonly string? packages = Packages(claudePath);
         private readonly HashSet<string>? allowedCode = ToSet(allowedClaudeCode);
@@ -366,13 +370,34 @@ internal static class TrafficMonitor
             return set.Count > 0 ? set : null;
         }
 
-        private static string? Packages(string path)
+        private static string? Packages(string? path)
         {
+            if (string.IsNullOrEmpty(path)) return DefaultWindowsApps;
             var app = Path.GetDirectoryName(path);
             var root = Path.GetDirectoryName(app);
             if (root == null || !Path.GetFileName(root).EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase))
-                return null;
+                return DefaultWindowsApps;
             return Path.GetDirectoryName(root) + @"\";
+        }
+
+        private static bool IsMsixClaudePackagePath(string path, string? packagesPrefix)
+        {
+            const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
+            if (packagesPrefix is not null && path.StartsWith(packagesPrefix + "Claude_", ignoreCase))
+            {
+                int end = path.IndexOf('\\', packagesPrefix.Length);
+                if (end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase)) return true;
+            }
+            const string marker = @"\WindowsApps\Claude_";
+            int idx = path.IndexOf(marker, ignoreCase);
+            if (idx >= 0)
+            {
+                int pkgStart = idx + @"\WindowsApps\".Length;
+                int end = path.IndexOf('\\', pkgStart);
+                if (end > pkgStart && path[pkgStart..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase))
+                    return true;
+            }
+            return false;
         }
 
         internal Role Classify(string? path, int pid)
@@ -380,17 +405,13 @@ internal static class TrafficMonitor
             if (string.IsNullOrEmpty(path)) return Role.Other;
             const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
             if (path.Equals(worker, ignoreCase)) return workerPid > 0 && pid == workerPid ? Role.Worker : Role.OldWorker;
-            if (path.Equals(claudePath, ignoreCase)) return Role.Claude;
+            if (claude.Length > 0 && path.Equals(claude, ignoreCase)) return Role.Claude;
             if (blockedCode?.Contains(path) == true) return Role.Helper;
             if (allowedCode?.Contains(path) == true) return Role.ClaudeCode;
             if (app.Length > 0 && path.StartsWith(app + @"\resources\", ignoreCase)) return Role.Helper;
-            // Catch other executables in this MSIX package and a previous version
-            // still running after an upgrade. Only the exact current main image may use the listener.
-            if (packages is not null && path.StartsWith(packages + "Claude_", ignoreCase))
-            {
-                int end = path.IndexOf('\\', packages.Length);
-                if (end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase)) return Role.Helper;
-            }
+            // Catch other executables in this MSIX package, a previous version still running after
+            // an upgrade, or any MSIX Claude process when claudePath is empty (pre-protection mode).
+            if (IsMsixClaudePackagePath(path, packages)) return Role.Helper;
             return Role.Other;
         }
     }

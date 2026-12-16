@@ -4,5 +4,8 @@
     <AssemblyName>ProxyProtect.Service</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../Shared/Shared.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Shared/Shared.csproj" />
+    <InternalsVisibleTo Include="RouteProtect.Tests" />
+  </ItemGroup>
 </Project>

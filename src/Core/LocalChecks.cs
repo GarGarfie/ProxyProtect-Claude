@@ -136,13 +136,22 @@ internal static class LocalChecks
         return new("10", "通过", summary + L10n.T("节点的物理出口路由可用。", "Physical uplink route to node is reachable.", "Физический маршрут до узла доступен."), source);
     }
 
-    private static Finding Compatibility(Settings settings, ProxySnapshot? snapshot, string failure, string path,
+    internal static Finding Compatibility(Settings settings, ProxySnapshot? snapshot, string failure, string path,
         Dashboard state, IReadOnlyList<ClaudeCodeBinary> codeBinaries)
     {
         List<string> facts = [], problems = [];
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18362) || !Environment.Is64BitProcess)
             problems.Add(L10n.T("请使用 Windows 10（1903+）或 Windows 11 x64。", "Windows 10 (1903+) or Windows 11 x64 is required.", "Требуется Windows 10 (1903+) или Windows 11 x64."));
-        if (path == "") problems.Add(L10n.T("未识别受支持的 Claude 软件包。", "No supported Claude Desktop package detected.", "Поддерживаемый пакет Claude Desktop не обнаружен."));
+        if (path == "")
+        {
+            if (state.RulesOk && state.ProcessOk)
+                facts.Add(L10n.T(
+                    "尚未安装 Claude Desktop（预保护已生效，安装官方版本后将自动接管）。",
+                    "Claude Desktop is not installed yet (pre-protection active; official installs will be adopted automatically).",
+                    "Claude Desktop ещё не установлен (предзащита активна; официальная установка будет подключена автоматически)."));
+            else
+                problems.Add(L10n.T("未识别受支持的 Claude 软件包。", "No supported Claude Desktop package detected.", "Поддерживаемый пакет Claude Desktop не обнаружен."));
+        }
         if (snapshot == null) problems.Add(failure);
         else
         {
@@ -167,9 +176,12 @@ internal static class LocalChecks
                     : L10n.T("未安装保护服务，安装时需要管理员授权。", "Guard service is not installed (administrator elevation required).", "Служба защиты не установлена (требуются права администратора)."));
             if (ClaudePackage.Running()) facts.Add(L10n.T("安装前请退出 Claude。", "Quit Claude before installing.", "Закройте Claude перед установкой."));
         }
-        else facts.Add(state.ProcessOk
-            ? L10n.T("当前版本已验收。", "Current Claude version verified.", "Текущая версия Claude подтверждена.")
-            : L10n.T("当前版本尚未验收。", "Current Claude version not yet verified.", "Текущая версия Claude ещё не подтверждена."));
+        else if (path != "")
+            facts.Add(state.ProcessOk
+                ? L10n.T("当前版本已验收。", "Current Claude version verified.", "Текущая версия Claude подтверждена.")
+                : L10n.T("当前版本尚未验收。", "Current Claude version not yet verified.", "Текущая версия Claude ещё не подтверждена."));
+        else if (!state.ProcessOk)
+            facts.Add(L10n.T("当前版本尚未验收。", "Current Claude version not yet verified.", "Текущая версия Claude ещё не подтверждена."));
         int validCode = codeBinaries.Count(b => b.SignatureValid);
         int invalidCode = codeBinaries.Count - validCode;
         if (validCode > 0 || invalidCode > 0)
@@ -227,7 +239,8 @@ internal static class LocalChecks
                         bool allowWorkerUdp = view.UpstreamProtocol == "udp" || snapshot?.UpstreamProtocol == "udp";
                         traffic ??= TrafficMonitor.Inspect(path, view.Pid, view.Port, view.Address, view.RemotePort,
                             nodeRequiresDns, allowedCode, blockedCode,
-                            auditMode, view.WorkerLocalIps, view.AdapterName, allowWorkerUdp);
+                            auditMode, view.WorkerLocalIps, view.AdapterName, allowWorkerUdp,
+                            allowEmptyClaudePath: state.RulesOk);
                         finding = traffic.Single(item => item.Id == id);
                         if (id is "02" or "07" && state.EventsSubscribed)
                             finding = finding with
@@ -246,7 +259,8 @@ internal static class LocalChecks
                         break;
                     case "03":
                         var sample = TrafficMonitor.Capture(path, view.Pid, view.Port, view.Address, view.RemotePort,
-                            allowedCode, blockedCode, view.UpstreamMode, view.WorkerLocalIps, view.AdapterName);
+                            allowedCode, blockedCode, view.UpstreamMode, view.WorkerLocalIps, view.AdapterName,
+                            allowEmptyClaudePath: state.RulesOk);
                         finding = new(id, !sample.Available ? "未知" : sample.Unsafe ? "异常" : "通过",
                             !sample.Available ? L10n.T("无法读取当前进程连接。", "Unable to read current process connections.", "Не удалось прочитать соединения процессов.")
                             : sample.Unsafe ? sample.Summary + L10n.T("请退出 Claude 后复查。", " Quit Claude and recheck.", " Закройте Claude и проверьте снова.")
