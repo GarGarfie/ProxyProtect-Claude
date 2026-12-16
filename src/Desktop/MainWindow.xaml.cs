@@ -96,6 +96,7 @@ public partial class MainWindow : Window
     private bool _autoCheckedOk;
     private bool _tunnelRetryScheduled;
     private string? _notifiedUpdateVersion;
+    private GuardState? _lastNotifiedStableState;
     private UpdateCheckResult? _pendingUpdate;
     private IntegrationStatus? _cliIntegration;
     private IReadOnlyList<McpServerEntry> _mcpServers = Array.Empty<McpServerEntry>();
@@ -906,17 +907,21 @@ public partial class MainWindow : Window
                 (next.Alert != previous.Alert || next.Ip != previous.Ip || next.Country != previous.Country))
                 _protectionTips.Show(_tray, 5000, L10n.T("代理出口变化", "Proxy Exit Changed", "Смена выходного IP"), next.Alert, ProtectionIcon.Blocked);
             bool applyingReason = next.Reason is "正在应用设置。" or "Applying settings." or "Применение настроек.";
-            if (before != current && Saved.Notifications && current != GuardState.Switching && !applyingReason)
+            if (current != GuardState.Switching && !applyingReason)
             {
-                string body = current switch
+                if (before != current && _lastNotifiedStableState != current && Saved.Notifications)
                 {
-                    GuardState.Protected => L10n.T("代理连接正常，专用通道已通过检测。", "Proxy connection is healthy and the dedicated tunnel is verified.", "Прокси-подключение стабильно, выделенный туннель проверен."),
-                    GuardState.Audit => L10n.T("仅供隔离测试。尚未核实当前版本的进程和网络覆盖，切勿用于真实会话。", "Isolated test only. Do not use with real accounts before completing verification.", "Только для изолированного теста. Не используйте с реальными аккаунтами до верификации."),
-                    GuardState.Manual => L10n.T("请手动选择「恢复联网」并通过检测后再连接。", "Click Resume Access and verify before reconnecting.", "Нажмите «Разрешить доступ» и проверьте соединение перед работой."),
-                    GuardState.Blocked => Display(next.Reason, L10n.T("请打开程序检查代理和保护服务。", "Open the app to check your proxy and protection service.", "Откройте приложение для проверки прокси и службы защиты.")),
-                    _ => Display(next.Reason, L10n.T("请打开程序检查保护服务。当前无法确认阻断有效。", "Open the app to check the protection service. Blocking cannot be confirmed.", "Откройте приложение для проверки службы. Блокировка не подтверждена."))
-                };
-                _protectionTips.Show(_tray, 4000, heading, body, ProtectionNotifications.ForState(current));
+                    string body = current switch
+                    {
+                        GuardState.Protected => L10n.T("代理连接正常，专用通道已通过检测。", "Proxy connection is healthy and the dedicated tunnel is verified.", "Прокси-подключение стабильно, выделенный туннель проверен."),
+                        GuardState.Audit => L10n.T("仅供隔离测试。尚未核实当前版本的进程和网络覆盖，切勿用于真实会话。", "Isolated test only. Do not use with real accounts before completing verification.", "Только для изолированного теста. Не используйте с реальными аккаунтами до верификации."),
+                        GuardState.Manual => L10n.T("请手动选择「恢复联网」并通过检测后再连接。", "Click Resume Access and verify before reconnecting.", "Нажмите «Разрешить доступ» и проверьте соединение перед работой."),
+                        GuardState.Blocked => Display(next.Reason, L10n.T("请打开程序检查代理和保护服务。", "Open the app to check your proxy and protection service.", "Откройте приложение для проверки прокси и службы защиты.")),
+                        _ => Display(next.Reason, L10n.T("请打开程序检查保护服务。当前无法确认阻断有效。", "Open the app to check the protection service. Blocking cannot be confirmed.", "Откройте приложение для проверки службы. Блокировка не подтверждена."))
+                    };
+                    _protectionTips.Show(_tray, 4000, heading, body, ProtectionNotifications.ForState(current));
+                }
+                _lastNotifiedStableState = current;
             }
         }
     }

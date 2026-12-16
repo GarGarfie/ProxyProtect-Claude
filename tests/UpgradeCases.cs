@@ -1260,14 +1260,14 @@ public static class UpgradeCases
                 V2rayNRunning = false, V2rayNConfig = "", MihomoRunning = false, MihomoConfig = "", SingBoxRunning = false, SingBoxConfig = "",
                 DefaultVpnAdapter = "", SystemProxyEnabled = false
             });
-            Check(p9 is { Client: "VpnInterface", VpnAdapter: "Tailscale0" }, "priority 9: non-default VPN fallback");
+            Check(p9 is { Client: "LocalProxy", ProxyEndpoint: "127.0.0.1:7890", ProxyProtocol: "http" }, "priority 9: listening local proxy before non-default VPN fallback");
 
             var p10 = ProxyAutoDetector.SelectBest(fullProbe with
             {
                 V2rayNRunning = false, V2rayNConfig = "", MihomoRunning = false, MihomoConfig = "", SingBoxRunning = false, SingBoxConfig = "",
-                DefaultVpnAdapter = "", FallbackVpnAdapter = "", SystemProxyEnabled = false
+                DefaultVpnAdapter = "", SystemProxyEnabled = false, ListeningProxyEndpoint = ""
             });
-            Check(p10 is { Client: "LocalProxy", ProxyEndpoint: "127.0.0.1:7890", ProxyProtocol: "http" }, "priority 10: listening local proxy fallback");
+            Check(p10 is { Client: "VpnInterface", VpnAdapter: "Tailscale0" }, "priority 10: non-default VPN fallback");
 
             var pNone = ProxyAutoDetector.SelectBest(new ProxyAutoDetector.DetectionProbe(
                 false, "", false, "", false, "", "", "", false, "http", "", "", "", "http", ""));

@@ -16,6 +16,8 @@ internal sealed class Tunnel(int port) : ITunnel
     private readonly CancellationTokenSource lifetime = new();
     private volatile string lastTlsIssuer = "", mitmKeyword = "";
     private volatile int lastClaudeStatusCode;
+    private volatile bool exited;
+    private bool disposed;
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
     public string Location => Details.LastLocation;
@@ -30,6 +32,7 @@ internal sealed class Tunnel(int port) : ITunnel
             $"Обнаружен подозрительный издатель TLS-сертификата ({mitmKeyword}) — возможен перехват MITM или корпоративным SSL-прокси.");
     public int LastClaudeStatusCode => lastClaudeStatusCode;
     public int Pid => core?.Id ?? 0;
+    public bool Exited => exited;
     public bool Healthy
     {
         get
@@ -351,14 +354,30 @@ internal sealed class Tunnel(int port) : ITunnel
 
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
         lifetime.Cancel();
         job?.Dispose();
         if (core is { } child)
         {
-            try { if (!child.HasExited) { child.Kill(); child.WaitForExit(500); } }
+            bool childExited = false;
+            try
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill();
+                    child.WaitForExit(500);
+                }
+                childExited = child.HasExited;
+            }
             catch (Exception) { /* The independent WFP lease is dropped on all error paths. */ }
             child.Dispose();
             core = null;
+            if (childExited) exited = true;
+        }
+        else
+        {
+            exited = true;
         }
     }
 }

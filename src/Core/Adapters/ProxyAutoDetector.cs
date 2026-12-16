@@ -173,7 +173,7 @@ public static class ProxyAutoDetector
                     $"Обнаружен включённый системный прокси Windows ({label})"));
         }
 
-        // Pass 4: Installed config on disk fallback, non-default active VPN, or local listening proxy
+        // Pass 4: Installed config on disk fallback, local listening proxy, or non-default active VPN
         if (!string.IsNullOrWhiteSpace(probe.V2rayNConfig))
         {
             return new DetectedProxyClient(
@@ -204,17 +204,6 @@ public static class ProxyAutoDetector
                     "Найдена локальная конфигурация sing-box (клиент ещё не запущен)"));
         }
 
-        if (!string.IsNullOrWhiteSpace(probe.FallbackVpnAdapter))
-        {
-            string name = probe.FallbackVpnAdapter.Trim();
-            return new DetectedProxyClient(
-                "VpnInterface", "", name, "", "http",
-                L10n.T(
-                    $"已检测到活动中的 VPN 虚拟网卡：{name}",
-                    $"Detected active VPN virtual adapter: {name}",
-                    $"Обнаружен активный виртуальный VPN-адаптер: {name}"));
-        }
-
         if (!string.IsNullOrWhiteSpace(probe.ListeningProxyEndpoint))
         {
             string proto = NormalizeProtocol(probe.ListeningProxyProtocol);
@@ -225,6 +214,17 @@ public static class ProxyAutoDetector
                     $"已检测到本机监听的代理端口（{label}）",
                     $"Detected listening local proxy port ({label})",
                     $"Обнаружен локальный прослушиваемый прокси-порт ({label})"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(probe.FallbackVpnAdapter))
+        {
+            string name = probe.FallbackVpnAdapter.Trim();
+            return new DetectedProxyClient(
+                "VpnInterface", "", name, "", "http",
+                L10n.T(
+                    $"已检测到活动中的 VPN 虚拟网卡：{name}",
+                    $"Detected active VPN virtual adapter: {name}",
+                    $"Обнаружен активный виртуальный VPN-адаптер: {name}"));
         }
 
         return null;

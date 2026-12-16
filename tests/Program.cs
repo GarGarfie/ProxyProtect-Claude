@@ -82,13 +82,13 @@ runtime.SampleAvailable = false;
 Check(await Tick() == GuardState.Blocked && !channel.Enabled && !runtime.Worker!.Healthy, "missing live TCP evidence allowed");
 runtime.SampleAvailable = true;
 runtime.UnsafeSample = true;
-Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked && !channel.Enabled, "lingering TCP before Prepare");
+Check(await Tick() == GuardState.Blocked && !channel.Enabled, "lingering TCP before Prepare");
 runtime.UnsafeSample = false;
-Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Protected, "recovery after stale TCP");
+Check(await Tick() == GuardState.Protected, "recovery after stale TCP");
 runtime.UnsafeSample = true;
 Check(await Tick() == GuardState.Blocked && !channel.Enabled, "unexpected live TCP did not revoke");
 runtime.UnsafeSample = false;
-Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Protected, "recovery after unexpected TCP");
+Check(await Tick() == GuardState.Protected, "recovery after unexpected TCP");
 var old = runtime.Worker;
 runtime.Node = "B";
 Check(await Tick() == GuardState.Switching && !channel.Enabled && !old!.Healthy, "old tunnel survived");
@@ -116,7 +116,7 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Audit, 
 runtime.Worker!.Dispose();
 Check(await Tick() == GuardState.Blocked && !channel.Enabled, "lost worker");
 runtime.Flapping = true;
-Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked && !channel.Enabled, "late selection changed");
+Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection changed");
 {
     var exitEnv = new SimulatedEnvironment();
     var exitGuard = new SimulatedGuard();
@@ -178,7 +178,6 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
     portEnv.Node = "C";
     Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "repick switch");
     Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Blocked, "simulated worker start failure");
-    Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "repick re-observe");
     Check((await portSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected, "repick recovery");
     int repicked = portSession.View().Port;
     Check(repicked is >= 30000 and <= 46000 && repicked != reassigned && portEnv.LastPort == repicked, "did not repick port after worker start failure");
@@ -935,6 +934,180 @@ Check(await Tick() == GuardState.Switching && await Tick() == GuardState.Blocked
         }
         Console.WriteLine("PASS desktop-optional pre-protection, WfpPolicy empty claude, signed release mode, auto-adoption and empty-scope classification");
     }
+
+    // v1.1.3 P0 hotfix: anti-flap progressive backoff on pre-tunnel (VerifyRoute/Prepare) and post-tunnel (Probe) failures
+    {
+        // (1) Pre-tunnel VerifyRoute failure on same rev: zero Switching flaps during backoff and silent retries,
+        //     progressive 5s -> 10s -> 15s (capped) backoff, real failure reason preserved, immediate switch to working node
+        long now = 100_000;
+        var routeGuard = new SimulatedGuard();
+        var routeEnv = new SimulatedEnvironment { RouteFailure = "路由表校验失败（模拟）" };
+        using var routeSession = new Session(routeGuard, routeEnv, clock: () => now);
+        List<GuardState> emitted = [];
+        void CaptureUpdate(Dashboard d) => emitted.Add(d.State);
+
+        var r0 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(r0.State == GuardState.Switching && !routeGuard.Enabled, "pre-tunnel flap test startup");
+        emitted.Clear();
+
+        // Failure #1 (pre-tunnel, tunnel is null) -> Blocked + 5s backoff
+        var r1 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(r1.State == GuardState.Blocked && r1.Reason == "路由表校验失败（模拟）" && routeEnv.RouteCalls == 1 && routeEnv.Worker is null,
+            "pre-tunnel failure #1 expected Blocked with real reason before tunnel creation");
+        emitted.Clear();
+
+        // 8 background ticks (every 500ms, total 4000ms < 5000ms): MUST stay strictly Blocked with 0 Switching and 0 Route retries
+        for (int i = 0; i < 8; i++)
+        {
+            now += 500;
+            var tick = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+            Check(tick.State == GuardState.Blocked && tick.Reason == "路由表校验失败（模拟）" && !routeGuard.Enabled,
+                $"backoff tick {i} flapped or lost real failure reason: {tick.State} / {tick.Reason}");
+        }
+        Check(emitted.Count == 0 && routeEnv.RouteCalls == 1,
+            "backoff ticks must emit ZERO Switching updates and make ZERO retry calls");
+
+        // Advance to 5000ms: silent retry #1 -> fails -> 10s backoff, ZERO Switching emitted via update callback
+        now += 1000;
+        var retry1 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(retry1.State == GuardState.Blocked && retry1.Reason == "路由表校验失败（模拟）" &&
+            routeEnv.RouteCalls == 2 && !emitted.Contains(GuardState.Switching),
+            "silent retry #1 on same failing rev must emit ZERO Switching flaps");
+        emitted.Clear();
+
+        // At +5000ms (still inside 10s backoff): zero retry, zero Switching
+        now += 5000;
+        var midBackoff = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(midBackoff.State == GuardState.Blocked && routeEnv.RouteCalls == 2 && emitted.Count == 0,
+            "10s progressive backoff was not honored");
+
+        // At +10000ms: silent retry #2 -> fails -> 15s cap, ZERO Switching
+        now += 5000;
+        var retry2 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(retry2.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && !emitted.Contains(GuardState.Switching),
+            "silent retry #2 on same failing rev must emit ZERO Switching flaps");
+
+        // At +14500ms (inside 15s cap): still Blocked, zero retry
+        now += 14500;
+        var nearCap = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(nearCap.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && emitted.Count == 0,
+            "15s progressive backoff cap was not honored");
+
+        // At +15000ms: silent retry #3 -> fails -> remains capped at 15s
+        now += 500;
+        var retry3 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(retry3.State == GuardState.Blocked && routeEnv.RouteCalls == 4 && !emitted.Contains(GuardState.Switching),
+            "silent retry #3 failed or flapped");
+        now += 15000;
+        var retry4 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(retry4.State == GuardState.Blocked && routeEnv.RouteCalls == 5 && !emitted.Contains(GuardState.Switching),
+            "backoff exceeded 15s cap");
+
+        // Switching to a different working node during active 15s backoff clears backoff immediately (no clock advance!)
+        routeEnv.RouteFailure = null;
+        routeEnv.Node = "B";
+        var switched = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(switched.State == GuardState.Switching && !routeGuard.Enabled,
+            "node switch during backoff must clear backoff and enter Switching");
+        var connected = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(connected.State == GuardState.Protected && routeGuard.Enabled,
+            "node switch after backoff must connect immediately on next tick");
+
+        // (2) Pre-tunnel Prepare failure on same rev: zero Switching flaps during backoff
+        long prepNow = 200_000;
+        var prepGuard = new SimulatedGuard { FailPrepare = true };
+        var prepEnv = new SimulatedEnvironment();
+        using var prepSession = new Session(prepGuard, prepEnv, clock: () => prepNow);
+        List<GuardState> prepEmitted = [];
+        Check((await prepSession.Step(new(), false, true, false, d => prepEmitted.Add(d.State), default)).State == GuardState.Switching, "prepare flap startup");
+        prepEmitted.Clear();
+        var prepFail = await prepSession.Step(new(), false, true, false, d => prepEmitted.Add(d.State), default);
+        Check(prepFail.State == GuardState.Blocked && prepEnv.Worker is null, "Prepare failure must block before tunnel");
+        prepEmitted.Clear();
+        for (int i = 0; i < 6; i++)
+        {
+            prepNow += 500;
+            var b = await prepSession.Step(new(), false, true, false, d => prepEmitted.Add(d.State), default);
+            Check(b.State == GuardState.Blocked && !prepEmitted.Contains(GuardState.Switching),
+                "Prepare failure flapped back to Switching during backoff");
+        }
+        prepGuard.FailPrepare = false;
+        var prepSelfTest = await prepSession.Step(new(), false, true, true, _ => { }, default);
+        Check(prepSelfTest.State == GuardState.Protected && prepGuard.Enabled,
+            "explicit selfTest after Prepare recovery must bypass backoff and reach Protected");
+
+        // (3) Post-tunnel Probe failure on same rev: zero Switching flaps in backoff or silent retries,
+        //     and immediate recovery on selfTest=true when proxy recovers
+        long probeNow = 300_000;
+        bool probePasses = false;
+        var probeFailGuard = new SimulatedGuard();
+        var probeFailEnv = new SimulatedEnvironment { NextProbe = () => probePasses };
+        using var probeFailSession = new Session(probeFailGuard, probeFailEnv, clock: () => probeNow);
+        List<GuardState> probeEmitted = [];
+        Check((await probeFailSession.Step(new(), false, true, false, d => probeEmitted.Add(d.State), default)).State == GuardState.Switching, "probe flap startup");
+        probeEmitted.Clear();
+
+        var pf1 = await probeFailSession.Step(new(), false, true, false, d => probeEmitted.Add(d.State), default);
+        Check(pf1.State == GuardState.Blocked && pf1.Reason.Contains("HTTPS 连通性检测") && !probeFailGuard.Enabled,
+            "post-tunnel Probe failure must return Blocked with HTTPS reason");
+        var firstFailedWorker = probeFailEnv.Worker;
+        probeEmitted.Clear();
+
+        for (int i = 0; i < 8; i++)
+        {
+            probeNow += 500;
+            var pb = await probeFailSession.Step(new(), false, true, false, d => probeEmitted.Add(d.State), default);
+            Check(pb.State == GuardState.Blocked && pb.Reason == pf1.Reason &&
+                ReferenceEquals(probeFailEnv.Worker, firstFailedWorker) && !probeEmitted.Contains(GuardState.Switching),
+                "post-tunnel Probe backoff flapped or recreated tunnel early");
+        }
+
+        // Silent retry at +5s: recreates tunnel, fails Probe again -> still ZERO Switching emitted via update
+        probeNow += 1000;
+        var pf2 = await probeFailSession.Step(new(), false, true, false, d => probeEmitted.Add(d.State), default);
+        Check(pf2.State == GuardState.Blocked && !ReferenceEquals(probeFailEnv.Worker, firstFailedWorker) &&
+            !probeEmitted.Contains(GuardState.Switching),
+            "silent post-tunnel retry on same failing rev must emit ZERO Switching flaps");
+
+        // Proxy recovers while inside 10s backoff -> selfTest=true clears backoff immediately and reaches Protected
+        probePasses = true;
+        probeNow += 500;
+        var pfRecover = await probeFailSession.Step(new(), false, true, true, _ => { }, default);
+        Check(pfRecover.State == GuardState.Protected && probeFailGuard.Enabled,
+            "selfTest=true after post-tunnel recovery must immediately reach Protected");
+
+        // (4) Session.Close clears previousPid when ITunnel.Exited == true, and retains it when Exited == false
+        {
+            var exitedGuard = new SimulatedGuard();
+            var exitedEnv = new SimulatedEnvironment { MarkExitedOnDispose = true };
+            using var exitedSession = new Session(exitedGuard, exitedEnv);
+            Check((await exitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "exited tunnel startup");
+            Check((await exitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected, "exited tunnel connect");
+            Check(exitedSession.View().Pid == 123, "expected live tunnel PID 123");
+            await exitedSession.Halt("test");
+            Check(exitedSession.View().Pid == 0, "Session.Close must clear previousPid when ITunnel.Exited == true");
+            Check((await exitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "exited tunnel restart observe");
+            exitedEnv.LastSamplePid = -1;
+            exitedEnv.UnsafeSample = true; // stop right at VerifyConnections(true) so we inspect closing Sample PID
+            Check((await exitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Blocked &&
+                exitedEnv.LastSamplePid == 0, "closing VerifyConnections should receive previousPid == 0 after confirmed tunnel exit");
+
+            var unexitedGuard = new SimulatedGuard();
+            var unexitedEnv = new SimulatedEnvironment { MarkExitedOnDispose = false };
+            using var unexitedSession = new Session(unexitedGuard, unexitedEnv);
+            Check((await unexitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "unexited tunnel startup");
+            Check((await unexitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Protected, "unexited tunnel connect");
+            await unexitedSession.Halt("test");
+            Check(unexitedSession.View().Pid == 123, "Session.Close must retain previousPid when ITunnel.Exited == false");
+            Check((await unexitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Switching, "unexited tunnel restart observe");
+            unexitedEnv.LastSamplePid = -1;
+            unexitedEnv.UnsafeSample = true;
+            Check((await unexitedSession.Step(new(), false, true, true, _ => { }, default)).State == GuardState.Blocked &&
+                unexitedEnv.LastSamplePid == 123, "closing VerifyConnections must still check previousPid when tunnel exit is unconfirmed");
+        }
+
+        Console.WriteLine("PASS anti-flap progressive failure backoff (pre-tunnel VerifyRoute/Prepare, post-tunnel Probe, silent retry and instant recovery)");
+    }
 }
 Console.WriteLine("PASS real session state machine with simulated service, rapid changes, recovery, manual, upgrade and lab gates");
 var temp = Directory.CreateTempSubdirectory("routeprotect-tests-");
@@ -1061,7 +1234,7 @@ sealed class SimulatedGuard : IGuardChannel
     public string Mode = "Ready";
     public string ClaudePath = "current";
     public bool Connected { get; private set; }
-    public bool Enabled, Available = true;
+    public bool Enabled, Available = true, FailPrepare;
     public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls;
     public long SimulatedDrops;
     public WfpDropEvent[] SimulatedEvents = [];
@@ -1096,7 +1269,11 @@ sealed class SimulatedGuard : IGuardChannel
                 RecentDrops: SimulatedEvents, BootGuardActive: BootGuardActive, EventsSubscribed: SimulatedEventsSubscribed));
         if (req.Op is "Block" or "Release") Enabled = false;
         if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
-        if (req.Op == "Prepare") LastPrepare = req;
+        if (req.Op == "Prepare")
+        {
+            LastPrepare = req;
+            if (FailPrepare) throw new IOException("simulated Prepare rejection");
+        }
         if (req.Op == "Enable") { Enabled = true; EnableCalls++; }
         return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, ClaudePath, Mode == "Ready",
             ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed));
@@ -1106,20 +1283,22 @@ sealed class SimulatedGuard : IGuardChannel
 sealed class SimulatedEnvironment : SessionEnvironment
 {
     public bool SampleAvailable = true, UnsafeSample;
+    public int LastSamplePid;
     public string LastUpstreamMode = "direct";
     public IReadOnlyCollection<IPAddress>? LastWorkerLocalIps;
     public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
     {
+        LastSamplePid = pid;
         LastUpstreamMode = upstreamMode;
         LastWorkerLocalIps = workerLocalIps;
         return new(SampleAvailable, UnsafeSample, "未观测", "未观测");
     }
     public string? Package = "current";
     public string Node = "A";
-    public string? VerifyFailure;
-    public bool Direct, Flapping, Running, CodeRunning, FailStartOnce, ServiceOnline = true;
+    public string? VerifyFailure, RouteFailure;
+    public bool Direct, Flapping, Running, CodeRunning, FailStartOnce, ServiceOnline = true, MarkExitedOnDispose;
     public int LastPort, RouteCalls;
     public Func<string, ProxySnapshot>? SnapshotFactory;
     public Func<string, CancellationToken, Task<ProxySnapshot>>? AsyncRead;
@@ -1150,21 +1329,27 @@ sealed class SimulatedEnvironment : SessionEnvironment
         if (VerifyFailure is not null) throw new AdapterError(VerifyFailure);
         return snapshot.UpstreamMode == "interface" ? snapshot.AdapterName : "";
     }
-    public override void Route(IPAddress address, string bind) => RouteCalls++;
+    public override void Route(IPAddress address, string bind)
+    {
+        RouteCalls++;
+        if (RouteFailure is not null) throw new AdapterError(RouteFailure);
+    }
     public override ITunnel CreateTunnel(int port)
     {
         LastPort = port;
         bool fail = FailStartOnce;
         FailStartOnce = false;
-        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning, NextProbe, NextAsn, NextOrg);
+        return Worker = new SimulatedTunnel(Node, fail, NextLookup, NextStatusCode, NextMitmWarning, NextProbe, NextAsn, NextOrg, MarkExitedOnDispose);
     }
 }
 sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string Ip, string Country)>? lookup = null,
-    int statusCode = 200, string mitmWarning = "", Func<bool>? probe = null, string asn = "", string org = "") : ITunnel
+    int statusCode = 200, string mitmWarning = "", Func<bool>? probe = null, string asn = "", string org = "",
+    bool markExitedOnDispose = false) : ITunnel
 {
     public string Node => node;
     public int Pid => 123;
     public bool Healthy { get; private set; }
+    public bool Exited { get; private set; }
     public int ProbeCalls { get; private set; }
     public string LastAsn => asn;
     public string LastOrg => org;
@@ -1179,7 +1364,7 @@ sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string I
     public Task<bool> Probe(CancellationToken token) { ProbeCalls++; return Task.FromResult(Healthy && (probe is null || probe())); }
     public Task<(string Ip, string Country)> Lookup() =>
         Task.FromResult(lookup is not null ? lookup() : ("", ""));
-    public void Dispose() => Healthy = false;
+    public void Dispose() { Healthy = false; if (markExitedOnDispose) Exited = true; }
 }
 
 static class NotificationIconCases

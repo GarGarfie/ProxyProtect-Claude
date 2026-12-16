@@ -32,6 +32,7 @@ internal interface ITunnel : IDisposable
 {
     bool Healthy { get; }
     int Pid { get; }
+    bool Exited => false;
     string Location => "";
     string LastAsn => "";
     string LastOrg => "";
@@ -71,16 +72,19 @@ internal sealed class Session : IDisposable
     private readonly SessionEnvironment environment;
     private readonly Func<int, (bool Applied, bool Conflict, string Detail)> applyDesktopPolicy;
     private readonly Action restoreDesktopPolicy;
+    private readonly Func<long> clock;
 
     public Session() : this(new WindowsGuard(), new SessionEnvironment()) { }
     internal Session(IGuardChannel guard, SessionEnvironment environment,
         Func<int, (bool Applied, bool Conflict, string Detail)>? applyDesktopPolicy = null,
-        Action? restoreDesktopPolicy = null)
+        Action? restoreDesktopPolicy = null,
+        Func<long>? clock = null)
     {
         this.guard = guard;
         this.environment = environment;
         this.applyDesktopPolicy = applyDesktopPolicy ?? DesktopProxyPolicy.Apply;
         this.restoreDesktopPolicy = restoreDesktopPolicy ?? (() => _ = DesktopProxyPolicy.Restore());
+        this.clock = clock ?? (() => Environment.TickCount64);
     }
     private readonly Selection selection = new();
     private ITunnel? tunnel;
@@ -105,6 +109,8 @@ internal sealed class Session : IDisposable
     private long totalDrops, lastFetchedDrops = -1;
     private WfpDropEvent[] recentDrops = [];
     private string? policyLatchedRev, policyLatchedKey, policyLatchedReason;
+    private string? lastFailedRev, lastFailureReason;
+    private int consecutiveFailures;
     private int networkChangedPending;
     private string? networkChangedReason;
     private DateTimeOffset? lastStepUtc;
@@ -207,9 +213,12 @@ internal sealed class Session : IDisposable
     {
         enabled = false;
         RestoreDesktopPolicyIfApplied();
-        if (tunnel != null && tunnel.Pid != 0) previousPid = tunnel.Pid;
-        tunnel?.Dispose();
+        var closingTunnel = tunnel;
+        int closedPid = closingTunnel?.Pid ?? 0;
+        closingTunnel?.Dispose();
         tunnel = null;
+        if (closingTunnel is not null)
+            previousPid = !closingTunnel.Exited && closedPid > 4 ? closedPid : 0;
         connection = "";
         lastExit = ("","");
         upstream = null;
@@ -366,11 +375,20 @@ internal sealed class Session : IDisposable
     private static string PolicyKey(Settings s) =>
         $"{(s.AutoBlockUnsafeExit ? 1 : 0)}|{s.AllowedCountries.Trim()}|{s.LockedExitIp.Trim()}";
 
+    private void ClearFailureBackoff()
+    {
+        lastFailedRev = null;
+        lastFailureReason = null;
+        consecutiveFailures = 0;
+        nextAttempt = 0;
+    }
+
     private void ClearPolicyLatch()
     {
         policyLatchedRev = null;
         policyLatchedKey = null;
         policyLatchedReason = null;
+        ClearFailureBackoff();
     }
 
     private void CheckExitPolicy(Settings settings)
@@ -414,6 +432,7 @@ internal sealed class Session : IDisposable
     public async Task<Dashboard> Halt(string reason, bool manual = false)
     {
         if (manual) ClearPolicyLatch();
+        else ClearFailureBackoff();
         var confirmed = await Deny();
         return Status(Selection.Inactive(confirmed, manual, false),
             confirmed ? reason : L10n.T(
@@ -538,6 +557,10 @@ internal sealed class Session : IDisposable
             var policyKey = PolicyKey(settings);
             currentRev = rev;
             currentPolicyKey = policyKey;
+            if (lastFailedRev is not null && lastFailedRev != rev)
+                ClearFailureBackoff();
+            if (selfTest || netChanged)
+                nextAttempt = 0;
             if (policyLatchedReason is not null)
             {
                 if (selfTest || netChanged || policyLatchedRev != rev || policyLatchedKey != policyKey)
@@ -552,6 +575,7 @@ internal sealed class Session : IDisposable
             }
             if (!selection.Observe(rev))
             {
+                ClearFailureBackoff();
                 if (!await Deny(extraPaths, settings.BootGuard)) return Unknown(L10n.T("无法确认旧连接已阻断。", "Unable to confirm previous connections were blocked.", "Не удалось подтвердить блокировку старых соединений."));
                 selection.Observe(rev);
                 return Status(GuardState.Switching, L10n.T("正在确认代理状态和节点选择。", "Confirming proxy state and active node.", "Проверка состояния прокси и выбранного узла."), snap);
@@ -561,13 +585,16 @@ internal sealed class Session : IDisposable
 
             if (!enabled)
             {
-                if (!selfTest && !netChanged && Environment.TickCount64 < nextAttempt)
-                    return Status(GuardState.Blocked, L10n.T("上次连接失败，稍后自动重试。", "Previous connection failed; retrying automatically shortly.", "Предыдущая попытка не удалась; повтор автоматически."), snap);
+                if (!selfTest && !netChanged && clock() < nextAttempt)
+                    return Status(GuardState.Blocked,
+                        lastFailureReason ?? L10n.T("上次连接失败，稍后自动重试。", "Previous connection failed; retrying automatically shortly.", "Предыдущая попытка не удалась; повтор автоматически."),
+                        snap);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(8000);
                 var ct = timeout.Token;
                 VerifyConnections(true, settings);
-                update(Status(GuardState.Switching, L10n.T("正在验证专用通道。", "Verifying dedicated tunnel.", "Проверка выделенного туннеля."), snap));
+                if (selfTest || lastFailedRev != rev)
+                    update(Status(GuardState.Switching, L10n.T("正在验证专用通道。", "Verifying dedicated tunnel.", "Проверка выделенного туннеля."), snap));
                 upstreamMode = snap.UpstreamMode;
                 upstreamProtocol = snap.UpstreamProtocol;
                 interfaceLuid = 0;
@@ -667,6 +694,7 @@ internal sealed class Session : IDisposable
                 VerifyConnections(false, settings);
                 SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
                 enabled = true;
+                ClearFailureBackoff();
                 consecutiveProbeFailures = 0;
                 Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
@@ -761,11 +789,18 @@ internal sealed class Session : IDisposable
         }
         catch (Exception ex)
         {
-            if (tunnel is not null) nextAttempt = Environment.TickCount64 + 5000;
+            consecutiveFailures = Math.Min(consecutiveFailures + 1, 3);
+            nextAttempt = clock() + Math.Min(15000, 5000L * consecutiveFailures);
             var message = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
             var confirmed = await Deny(extraPaths, settings.BootGuard);
+            if (confirmed && currentRev is not null)
+            {
+                selection.Observe(currentRev);
+                lastFailedRev = currentRev;
+                lastFailureReason = message;
+            }
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, message +
-                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""));
+                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap);
         }
     }
 

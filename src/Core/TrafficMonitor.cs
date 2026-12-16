@@ -118,6 +118,26 @@ internal static class TrafficMonitor
         return false;
     }
 
+    private const int ErrorAccessDenied = 5;
+
+    internal static Role IdentifyOwner(Scope scope, int pid, int workerPid, bool active, string? image, bool accessDenied = false)
+    {
+        var role = scope.Classify(image, pid);
+        if (workerPid > 4 && pid == workerPid)
+        {
+            if (active)
+            {
+                if (image is null || role != Role.Worker)
+                    role = Role.OldWorker;
+            }
+            else if (image is null && !accessDenied)
+            {
+                role = Role.OldWorker;
+            }
+        }
+        return role;
+    }
+
     private static List<Connection>? ReadConnections(string claudePath, int workerPid, bool active,
         IEnumerable<string>? allowedClaudeCode, IEnumerable<string>? blockedClaudeCode, bool allowEmptyClaudePath = false)
     {
@@ -131,11 +151,8 @@ internal static class TrafficMonitor
             Role Identify(int pid)
             {
                 if (owners.TryGetValue(pid, out var role)) return role;
-                var image = Image(pid);
-                role = scope.Classify(image, pid);
-                if (pid == workerPid && (image is null || active && role != Role.Worker))
-                    role = Role.OldWorker;
-                return owners[pid] = role;
+                var image = ImageWithError(pid, out int win32Error);
+                return owners[pid] = IdentifyOwner(scope, pid, workerPid, active, image, win32Error == ErrorAccessDenied);
             }
             ReadTable(false, Identify, connections);
             ReadTable(true, Identify, connections);
@@ -416,16 +433,24 @@ internal static class TrafficMonitor
         }
     }
 
-    [DllImport("kernel32.dll")]
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern bool QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, [Out] char[] name, ref int length);
 
-    internal static string? Image(int pid, DateTimeOffset? eventTime = null)
+    internal static string? Image(int pid, DateTimeOffset? eventTime = null) =>
+        ImageWithError(pid, out _, eventTime);
+
+    internal static string? ImageWithError(int pid, out int win32Error, DateTimeOffset? eventTime = null)
     {
+        win32Error = 0;
         if (pid <= 4) return null;
         using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-        if (handle.IsInvalid) return null;
+        if (handle.IsInvalid)
+        {
+            win32Error = Marshal.GetLastWin32Error();
+            return null;
+        }
         var name = ArrayPool<char>.Shared.Rent(2048);
         try
         {

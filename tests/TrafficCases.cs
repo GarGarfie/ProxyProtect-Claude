@@ -135,6 +135,22 @@ internal static class TrafficCases
         Check(scope.Classify(GuardProtocol.Worker, 123) == Role.Worker &&
             scope.Classify(GuardProtocol.Worker, 125) == Role.OldWorker, "worker identity");
 
+        var zeroScope = new Scope(path, 0, [validCode], [invalidCode]);
+        Check(IdentifyOwner(zeroScope, pid: 0, workerPid: 0, active: false, image: null) == Role.Other,
+            "PID 0 with workerPid 0 must never be classified as OldWorker");
+        Check(IdentifyOwner(new Scope(path, 4), pid: 4, workerPid: 4, active: false, image: null) == Role.Other,
+            "PID 4 with workerPid 4 must never be classified as OldWorker");
+        Check(IdentifyOwner(new Scope(path, 1234), pid: 1234, workerPid: 1234, active: false, image: null, accessDenied: false) == Role.OldWorker,
+            "exited/inaccessible non-denied worker PID must still fail closed as OldWorker");
+        Check(IdentifyOwner(new Scope(path, 1234), pid: 1234, workerPid: 1234, active: false, image: null, accessDenied: true) == Role.Other,
+            "closing check on previousPid reused by elevated/SYSTEM/PPL process (ERROR_ACCESS_DENIED) must not deadlock");
+        Check(IdentifyOwner(new Scope(path, 1234), pid: 1234, workerPid: 1234, active: true, image: null, accessDenied: true) == Role.OldWorker,
+            "active worker PID returning ERROR_ACCESS_DENIED must still fail closed as OldWorker");
+        Check(IdentifyOwner(new Scope(path, 1234), pid: 1234, workerPid: 1234, active: true, image: @"C:\other.exe") == Role.OldWorker,
+            "active reused worker PID must still fail closed as OldWorker");
+        Check(IdentifyOwner(new Scope(path, 1234), pid: 1234, workerPid: 1234, active: true, image: GuardProtocol.Worker) == Role.Worker,
+            "matching live worker PID must be classified as Worker");
+
         string Event(int id, params (string Name, string Value)[] data) =>
             $"""<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><EventID>{id}</EventID><TimeCreated SystemTime="2025-01-01T00:00:00Z"/></System><EventData>""" +
             string.Concat(data.Select(d => $"<Data Name=\"{d.Name}\">{d.Value}</Data>")) + "</EventData></Event>";
@@ -214,6 +230,26 @@ internal static class TrafficCases
         }
         Check(!Capture("", 0, 0, null, 0).Available, "unknown identity accepted");
         Check(Inspect("", 0, 0, null, 0, null).All(row => row.Level == "未知"), "missing app/permissions");
+
+        // Binary Decode + live OS check: PID 0 / PID 4 sockets must never be misclassified as OldWorker when workerPid == 0
+        var v4Pid0 = new byte[4 + 24 * 2];
+        BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(0, 4), 2);
+        BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(4, 4), 6); // FIN_WAIT1, pid = 0
+        BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(28, 4), 5); // ESTABLISHED, pid = 4
+        BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(48, 4), 4);
+        var pid0Rows = new List<Connection>();
+        Decode(v4Pid0, false, p => IdentifyOwner(zeroScope, p, 0, false, null), pid0Rows);
+        Check(pid0Rows.Count == 0, "Decode + IdentifyOwner must ignore PID 0 and PID 4 sockets");
+
+        var liveZero = Capture(@"C:\__routeprotect_absent__\Claude.exe", 0, 0, null, 0);
+        Check(liveZero.Available, "live OS Capture with workerPid=0 must remain available");
+        bool hostHasLiveWorker = System.Diagnostics.Process.GetProcessesByName("sing-box").Any(p =>
+        {
+            try { return string.Equals(Image(p.Id), GuardProtocol.Worker, StringComparison.OrdinalIgnoreCase); }
+            finally { p.Dispose(); }
+        });
+        if (!hostHasLiveWorker)
+            Check(!liveZero.Unsafe, "live OS Capture with workerPid=0 misclassified system/PID-0 sockets as Unsafe");
     }
 }
 
