@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "1.1.4"
+  #define AppVersion "1.1.5"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\artifacts\ProxyProtect-Claude-" + AppVersion + "-win-x64"

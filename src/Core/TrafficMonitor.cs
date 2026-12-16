@@ -119,6 +119,193 @@ internal static class TrafficMonitor
     }
 
     private const int ErrorAccessDenied = 5;
+    private const uint Th32csSnapProcess = 0x00000002;
+    private static readonly object PackageExeCacheSync = new();
+    private static string? cachedPackageExeKey;
+    private static long cachedPackageExeExpires;
+    private static string[] cachedPackageExeNames = [];
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry32W
+    {
+        public uint DwSize;
+        public uint CntUsage;
+        public uint Th32ProcessID;
+        public IntPtr Th32DefaultHeapID;
+        public uint Th32ModuleID;
+        public uint CntThreads;
+        public uint Th32ParentProcessID;
+        public int PcPriClassBase;
+        public uint DwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string SzExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref ProcessEntry32W lppe);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    internal static Dictionary<int, string>? SnapshotProcessNames()
+    {
+        IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+            return null;
+        var map = new Dictionary<int, string>();
+        try
+        {
+            var entry = new ProcessEntry32W { DwSize = (uint)Marshal.SizeOf<ProcessEntry32W>() };
+            if (!Process32FirstW(snap, ref entry)) return null;
+            do
+            {
+                int pid = unchecked((int)entry.Th32ProcessID);
+                if (pid <= 4) continue;
+                map[pid] = entry.SzExeFile ?? "";
+            }
+            while (Process32NextW(snap, ref entry));
+            return map;
+        }
+        catch { return null; }
+        finally { CloseHandle(snap); }
+    }
+
+    internal static HashSet<string> BuildCandidateExeNames(
+        string claudePath,
+        IEnumerable<string>? allowedClaudeCode = null,
+        IEnumerable<string>? blockedClaudeCode = null,
+        IEnumerable<string>? packageHelperNames = null)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Claude.exe",
+            "sing-box.exe",
+            "chrome-native-host.exe",
+            "github-mcp-server.exe",
+            "crashpad-handler.exe",
+            "crashpad_handler.exe",
+            "claude-make-data-folder.exe",
+            "cowork-svc.exe",
+            "Update.exe"
+        };
+        static void AddPathName(HashSet<string> set, string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                string file = Path.GetFileName(path.Trim());
+                if (file.Length > 0) set.Add(file);
+            }
+            catch { }
+        }
+        AddPathName(names, claudePath);
+        AddPathName(names, GuardProtocol.Worker);
+        if (allowedClaudeCode is not null) foreach (var p in allowedClaudeCode) AddPathName(names, p);
+        if (blockedClaudeCode is not null) foreach (var p in blockedClaudeCode) AddPathName(names, p);
+        if (packageHelperNames is not null)
+        {
+            foreach (var h in packageHelperNames)
+                if (!string.IsNullOrWhiteSpace(h)) names.Add(h.Trim());
+        }
+        return names;
+    }
+
+    internal static bool ShouldInspectPid(int pid, int workerPid,
+        IReadOnlyDictionary<int, string>? pidNames, IReadOnlySet<string> candidateNames)
+    {
+        if (workerPid > 4 && pid == workerPid) return true;
+        if (pidNames is null) return true;
+        if (!pidNames.TryGetValue(pid, out var exeName)) return true;
+        if (candidateNames.Contains(exeName)) return true;
+        return exeName.StartsWith("claude-ssh-", StringComparison.OrdinalIgnoreCase) &&
+               exeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string[] CachedPackageExeNames(string claudePath)
+    {
+        string key = claudePath ?? "";
+        long now = Environment.TickCount64;
+        lock (PackageExeCacheSync)
+        {
+            if (string.Equals(cachedPackageExeKey, key, StringComparison.OrdinalIgnoreCase) &&
+                now < cachedPackageExeExpires)
+                return cachedPackageExeNames;
+        }
+
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var opts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+        void ScanDir(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            try
+            {
+                if (!Directory.Exists(dir) || (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    return;
+                foreach (var file in Directory.EnumerateFiles(dir, "*.exe", opts))
+                {
+                    string name = Path.GetFileName(file);
+                    if (name.Length > 0) found.Add(name);
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrEmpty(key) && Path.IsPathFullyQualified(key))
+        {
+            try
+            {
+                string? appDir = Path.GetDirectoryName(key);
+                if (!string.IsNullOrEmpty(appDir))
+                {
+                    var parent = Directory.GetParent(appDir);
+                    string appDirName = Path.GetFileName(appDir);
+                    bool isMsixRoot = appDirName.Equals("app", StringComparison.OrdinalIgnoreCase) &&
+                        parent is not null &&
+                        (parent.Name.EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase) ||
+                         File.Exists(Path.Combine(parent.FullName, "AppxManifest.xml")));
+                    bool isSquirrelRoot = appDirName.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
+                        parent is not null &&
+                        (parent.Name.Equals("AnthropicClaude", StringComparison.OrdinalIgnoreCase) ||
+                         File.Exists(Path.Combine(parent.FullName, "Update.exe")));
+                    ScanDir(isMsixRoot || isSquirrelRoot ? parent!.FullName : appDir);
+                }
+            }
+            catch { }
+        }
+
+        // Works non-elevated: individual WindowsApps\<PackageFullName> folders are readable even when WindowsApps itself is not listable.
+        foreach (var msixDir in ClaudePackage.InstalledMsixDirectories())
+            ScanDir(msixDir);
+
+        // Elevated fallback for any side-by-side or residual Claude MSIX directories.
+        try
+        {
+            string winApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+            if (Directory.Exists(winApps))
+            {
+                foreach (var folder in Directory.EnumerateDirectories(winApps, "Claude_*__pzs8sxrjxfjjc"))
+                    ScanDir(folder);
+            }
+        }
+        catch { }
+
+        string[] result = [.. found];
+        lock (PackageExeCacheSync)
+        {
+            cachedPackageExeKey = key;
+            cachedPackageExeNames = result;
+            cachedPackageExeExpires = Environment.TickCount64 + 15000;
+        }
+        return result;
+    }
 
     internal static Role IdentifyOwner(Scope scope, int pid, int workerPid, bool active, string? image, bool accessDenied = false)
     {
@@ -146,11 +333,16 @@ internal static class TrafficMonitor
             if (string.IsNullOrEmpty(claudePath) ? !allowEmptyClaudePath : !Path.IsPathFullyQualified(claudePath))
                 return null;
             var scope = new Scope(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
+            var pidNames = SnapshotProcessNames();
+            var candidateNames = BuildCandidateExeNames(claudePath, allowedClaudeCode, blockedClaudeCode,
+                CachedPackageExeNames(claudePath));
             var connections = new List<Connection>();
             var owners = new Dictionary<int, Role>();
             Role Identify(int pid)
             {
                 if (owners.TryGetValue(pid, out var role)) return role;
+                if (!ShouldInspectPid(pid, workerPid, pidNames, candidateNames))
+                    return owners[pid] = Role.Other;
                 var image = ImageWithError(pid, out int win32Error);
                 return owners[pid] = IdentifyOwner(scope, pid, workerPid, active, image, win32Error == ErrorAccessDenied);
             }

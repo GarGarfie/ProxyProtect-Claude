@@ -3,6 +3,27 @@ using System.Text.Json.Nodes;
 namespace RouteProtect.Core;
 
 public enum GuardState { Unknown, Blocked, Switching, Protected, Manual, Audit }
+public enum NodeSuitabilityLevel { Unknown = 0, Optimal = 1, Good = 2, Caution = 3, Unsuitable = 4 }
+
+public sealed record ExitIntelSnapshot(
+    string RawGeoCountryCode = "",
+    string NetworkType = "",
+    bool? Hosting = null,
+    bool? Proxy = null,
+    bool? Vpn = null,
+    bool? Tor = null,
+    bool? Compromised = null,
+    bool? Scraper = null,
+    int? RiskScore = null,
+    long? AbuseCount = null,
+    bool HasProfile = false);
+
+public sealed record NodeSuitabilityReport(
+    NodeSuitabilityLevel Level,
+    string BadgeText,
+    string DetailTooltip,
+    string EffectiveAsnTier);
+
 public sealed record Dashboard(GuardState State, string Reason, string Mode, string Node, string Ip,
     string Country, DateTime? CheckedAt, bool RulesOk, bool TunnelOk, bool ProcessOk, bool ClaudeRunning)
 {
@@ -28,6 +49,9 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public bool CoworkVmWarning { get; init; }
     public bool DesktopPolicyActive { get; init; }
     public string MitmWarning { get; init; } = "";
+    public NodeSuitabilityLevel SuitabilityLevel { get; init; }
+    public string SuitabilityBadge { get; init; } = "";
+    public string SuitabilityDetail { get; init; } = "";
     internal string NodeKey { get; init; } = "";
     internal string RouteKey { get; init; } = "";
 }

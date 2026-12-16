@@ -15,6 +15,8 @@ public sealed record UpdateCheckResult(bool HasUpdate, string CurrentVersion, st
 
 public sealed record PreparedUpdate(string Version, string ExtractedDir, string RunnerScript, bool NeedsElevation);
 
+public sealed record UpdateProgress(string Status, double? Percent = null);
+
 internal readonly record struct UpdateRoute(string Label, int? ProxyPort);
 
 public static class AppUpdater
@@ -291,12 +293,89 @@ public static class AppUpdater
         return new UpdateCheckResult(false, current, "", "", "", "", "", lastError);
     }
 
+    internal sealed class DownloadSpeedEstimator
+    {
+        private long lastSpeedMs;
+        private long lastSpeedBytes;
+        public double SmoothedBytesPerSecond { get; private set; }
+
+        public double Sample(long nowMs, long receivedBytes, bool completed)
+        {
+            if (nowMs < 0) nowMs = 0;
+            if (receivedBytes < 0) receivedBytes = 0;
+
+            long deltaMs = nowMs - lastSpeedMs;
+            long deltaBytes = receivedBytes - lastSpeedBytes;
+            if (deltaMs >= 150 && deltaBytes > 0)
+            {
+                double instantBps = deltaBytes * 1000.0 / deltaMs;
+                if (double.IsFinite(instantBps) && instantBps > 0)
+                    SmoothedBytesPerSecond = SmoothedBytesPerSecond <= 0
+                        ? instantBps
+                        : (SmoothedBytesPerSecond * 0.6 + instantBps * 0.4);
+                lastSpeedMs = nowMs;
+                lastSpeedBytes = receivedBytes;
+            }
+            else if (completed && SmoothedBytesPerSecond <= 0 && nowMs >= 50 && receivedBytes > 0)
+            {
+                double overallBps = receivedBytes * 1000.0 / nowMs;
+                if (double.IsFinite(overallBps) && overallBps > 0)
+                    SmoothedBytesPerSecond = overallBps;
+                lastSpeedMs = nowMs;
+                lastSpeedBytes = receivedBytes;
+            }
+
+            return SmoothedBytesPerSecond;
+        }
+    }
+
+    internal static string FormatDownloadProgress(long received, long? totalBytes, double bytesPerSecond)
+    {
+        static string FormatSpeed(double bps)
+        {
+            if (!double.IsFinite(bps) || bps <= 0) return "";
+            double mbps = bps / (1024.0 * 1024.0);
+            if (mbps >= 1.0)
+                return $"{mbps.ToString("0.0", CultureInfo.InvariantCulture)} MB/s";
+            double kbps = bps / 1024.0;
+            return $"{Math.Max(0.1, kbps).ToString("0.0", CultureInfo.InvariantCulture)} KB/s";
+        }
+
+        double recvMb = Math.Max(0, received) / (1024.0 * 1024.0);
+        string recvText = recvMb.ToString("0.0", CultureInfo.InvariantCulture);
+        string speed = FormatSpeed(bytesPerSecond);
+
+        if (totalBytes is > 0)
+        {
+            int pct = (int)Math.Clamp(Math.Round(received * 100.0 / totalBytes.Value), 0, 100);
+            double totalMb = totalBytes.Value / (1024.0 * 1024.0);
+            string totalText = totalMb.ToString("0.0", CultureInfo.InvariantCulture);
+            string speedZh = speed.Length > 0 ? $"，{speed}" : "";
+            string speedEn = speed.Length > 0 ? $", {speed}" : "";
+            return L10n.T(
+                $"正在下载更新包（{pct}%，{recvText} / {totalText} MB{speedZh}）…",
+                $"Downloading update ({pct}%, {recvText} / {totalText} MB{speedEn})…",
+                $"Загрузка обновления ({pct}%, {recvText} / {totalText} MB{speedEn})…");
+        }
+
+        string unkSpeedZh = speed.Length > 0 ? $"，{speed}" : "";
+        string unkSpeedEn = speed.Length > 0 ? $", {speed}" : "";
+        return L10n.T(
+            $"正在下载更新包（{recvText} MB{unkSpeedZh}）…",
+            $"Downloading update ({recvText} MB{unkSpeedEn})…",
+            $"Загрузка обновления ({recvText} MB{unkSpeedEn})…");
+    }
+
     public static Task<PreparedUpdate> DownloadAndPrepareAsync(UpdateCheckResult update, int? tunnelPort,
         Action<string>? progress, CancellationToken token) =>
-        DownloadAndPrepareAsync(update, tunnelPort, null, progress, token);
+        DownloadAndPrepareAsync(update, tunnelPort, null, progress is null ? null : (Action<UpdateProgress>)(p => progress(p.Status)), token);
+
+    public static Task<PreparedUpdate> DownloadAndPrepareAsync(UpdateCheckResult update, int? tunnelPort,
+        int? clientProxyPort, Action<string>? progress, CancellationToken token) =>
+        DownloadAndPrepareAsync(update, tunnelPort, clientProxyPort, progress is null ? null : (Action<UpdateProgress>)(p => progress(p.Status)), token);
 
     public static async Task<PreparedUpdate> DownloadAndPrepareAsync(UpdateCheckResult update, int? tunnelPort,
-        int? clientProxyPort, Action<string>? progress, CancellationToken token)
+        int? clientProxyPort, Action<UpdateProgress>? progress, CancellationToken token)
     {
         if (!update.HasUpdate || !IsTrustedDownloadUrl(update.ZipUrl) || !IsTrustedDownloadUrl(update.Sha256Url))
             throw new InvalidOperationException(L10n.T("没有可下载的受信任更新包。", "No trusted update package available to download.", "Нет доверенного пакета обновления для загрузки."));
@@ -322,7 +401,7 @@ public static class AppUpdater
             try
             {
                 // Step 1: Download .sha256
-                progress?.Invoke(L10n.T("正在下载校验文件…", "Downloading checksum…", "Загрузка контрольной суммы…"));
+                progress?.Invoke(new UpdateProgress(L10n.T("正在下载校验文件…", "Downloading checksum…", "Загрузка контрольной суммы…")));
                 using (var shaClient = CreateClient(route.ProxyPort, TimeSpan.FromSeconds(20), MaxSha256Bytes))
                 using (var shaResponse = await GetWithTrustedRedirectsAsync(shaClient, update.Sha256Url, token))
                 {
@@ -339,8 +418,8 @@ public static class AppUpdater
                     (expectedHash, _) = ParseSha256File(Encoding.UTF8.GetString(ms.ToArray()));
                 }
 
-                // Step 2: Stream .zip to disk
-                progress?.Invoke(L10n.T("正在下载更新包…", "Downloading update package…", "Загрузка обновления…"));
+                // Step 2: Stream .zip to disk with real-time smoothed speed and >= 180 ms progress throttle
+                progress?.Invoke(new UpdateProgress(L10n.T("正在下载更新包…", "Downloading update package…", "Загрузка обновления…")));
                 using (var zipClient = CreateClient(route.ProxyPort, TimeSpan.FromMinutes(10), MaxZipBytes))
                 using (var zipResponse = await GetWithTrustedRedirectsAsync(zipClient, update.ZipUrl, token))
                 {
@@ -352,8 +431,11 @@ public static class AppUpdater
                     await using var output = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None,
                         bufferSize: 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
                     var buffer = new byte[81920];
+                    var sw = Stopwatch.StartNew();
+                    var speedEstimator = new DownloadSpeedEstimator();
                     long received = 0;
-                    int lastPercent = -5;
+                    long lastReportMs = -180;
+                    long lastBytes = 0;
                     int read;
                     while ((read = await input.ReadAsync(buffer, token)) > 0)
                     {
@@ -361,15 +443,26 @@ public static class AppUpdater
                         if (received > MaxZipBytes)
                             throw new InvalidOperationException(L10n.T("更新包体积超出安全上限，已中止下载。", "Update package exceeds safety size limit; download aborted.", "Размер обновления превышает лимит безопасности; загрузка отменена."));
                         await output.WriteAsync(buffer.AsMemory(0, read), token);
-                        if (totalBytes is > 0)
+                        long nowMs = sw.ElapsedMilliseconds;
+                        bool completed = totalBytes is > 0 && received >= totalBytes.Value;
+                        if (completed || nowMs - lastReportMs >= 180)
                         {
-                            int pct = (int)Math.Clamp(received * 100L / totalBytes.Value, 0, 100);
-                            if (pct >= lastPercent + 5 || pct == 100)
-                            {
-                                lastPercent = pct;
-                                progress?.Invoke(L10n.T($"正在下载更新包（{pct}%）…", $"Downloading update ({pct}%)…", $"Загрузка обновления ({pct}%)…"));
-                            }
+                            double bps = speedEstimator.Sample(nowMs, received, completed);
+                            lastReportMs = nowMs;
+                            lastBytes = received;
+                            double? pct = totalBytes is > 0
+                                ? Math.Clamp(received * 100.0 / totalBytes.Value, 0.0, 100.0)
+                                : null;
+                            progress?.Invoke(new UpdateProgress(FormatDownloadProgress(received, totalBytes, bps), pct));
                         }
+                    }
+                    if (received > lastBytes || (totalBytes is > 0 && lastBytes < totalBytes.Value))
+                    {
+                        double bps = speedEstimator.Sample(sw.ElapsedMilliseconds, received, completed: true);
+                        double? pct = totalBytes is > 0
+                            ? Math.Clamp(received * 100.0 / totalBytes.Value, 0.0, 100.0)
+                            : null;
+                        progress?.Invoke(new UpdateProgress(FormatDownloadProgress(received, totalBytes, bps), pct));
                     }
                 }
                 break;
@@ -384,7 +477,7 @@ public static class AppUpdater
                 try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                 if (i + 1 < routes.Length)
                 {
-                    progress?.Invoke(L10n.T($"线路不可用，尝试通过{routes[i + 1].Label}重试…", $"Route unavailable, retrying via {routes[i + 1].Label}…", $"Маршрут недоступен, повтор через {routes[i + 1].Label}…"));
+                    progress?.Invoke(new UpdateProgress(L10n.T($"线路不可用，尝试通过{routes[i + 1].Label}重试…", $"Route unavailable, retrying via {routes[i + 1].Label}…", $"Маршрут недоступен, повтор через {routes[i + 1].Label}…")));
                     continue;
                 }
                 throw;
@@ -392,7 +485,7 @@ public static class AppUpdater
         }
 
         // Step 3: Verify SHA-256
-        progress?.Invoke(L10n.T("正在校验 SHA-256 摘要…", "Verifying SHA-256 checksum…", "Проверка контрольной суммы SHA-256…"));
+        progress?.Invoke(new UpdateProgress(L10n.T("正在校验 SHA-256 摘要…", "Verifying SHA-256 checksum…", "Проверка контрольной суммы SHA-256…")));
         string actualHash;
         await using (var verifyStream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
@@ -406,7 +499,7 @@ public static class AppUpdater
         }
 
         // Step 4: Extract and verify structure
-        progress?.Invoke(L10n.T("正在解压更新包…", "Extracting update package…", "Распаковка обновления…"));
+        progress?.Invoke(new UpdateProgress(L10n.T("正在解压更新包…", "Extracting update package…", "Распаковка обновления…")));
         string extractDir = Path.Combine(stageDir, "extracted");
         ExtractZipSafely(zipPath, extractDir);
         string pkgRoot = FindPackageRoot(extractDir);

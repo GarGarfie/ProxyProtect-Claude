@@ -23,6 +23,7 @@ internal sealed class Tunnel(int port) : ITunnel
     public string Location => Details.LastLocation;
     public string LastAsn => Details.LastAsn;
     public string LastOrg => Details.LastOrg;
+    public ExitIntelSnapshot LastIntel => Details.LastIntel;
     public string LastTlsIssuer => lastTlsIssuer;
     public string MitmWarning => string.IsNullOrEmpty(mitmKeyword)
         ? ""
@@ -83,6 +84,7 @@ internal sealed class Tunnel(int port) : ITunnel
                 ["log"] = new JsonObject { ["disabled"] = true },
                 ["dns"] = new JsonObject
                 {
+                    ["strategy"] = "prefer_ipv4",
                     ["servers"] = new JsonArray(
                         new JsonObject { ["type"] = "https", ["tag"] = "doh-cf", ["server"] = "1.1.1.1", ["detour"] = "proxy" },
                         new JsonObject { ["type"] = "https", ["tag"] = "doh-google", ["server"] = "8.8.8.8", ["detour"] = "proxy" }
@@ -223,7 +225,7 @@ internal sealed class Tunnel(int port) : ITunnel
                 return await ConnectLocal(token);
             }
         };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4), MaxResponseContentBufferSize = 16384 };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5), MaxResponseContentBufferSize = 16384 };
     }
 
     internal static bool IsCloudflareChallenge(HttpResponseMessage response) =>

@@ -197,6 +197,7 @@ public static class ProcessHygiene
     private static extern bool CloseServiceHandle(IntPtr handle);
 
     internal sealed record ProcessNode(int Pid, int ParentPid, string ExeName, string? ImagePath, DateTime? StartTimeUtc);
+    internal readonly record struct RawProcessEntry(int Pid, int ParentPid, string ExeName);
     internal sealed record TcpEndpointRow(int Pid, int State, IPAddress Remote, int RemotePort);
     internal sealed record ProcessSnapshot(int Pid, int? ParentPid, string Path, string? CommandLine, DateTime StartTimeUtc);
 
@@ -634,11 +635,14 @@ public static class ProcessHygiene
         return false;
     }
 
+    internal static bool IsRelevantDesktopCandidatePath(string? imagePath, string? claudeExePath) =>
+        !string.IsNullOrEmpty(imagePath) &&
+        !IsExcludedProcess(imagePath, claudeExePath) &&
+        (IsDesktopRootExe(imagePath, claudeExePath) || IsDesktopHelperExe(imagePath, claudeExePath));
+
     private static IReadOnlyList<ProcessSnapshot> CaptureRelevantSnapshots(string? claudeExePath)
     {
-        var snapshots = new Dictionary<int, ProcessSnapshot>();
-        var parentPidsToCheck = new HashSet<int>();
-
+        var candidates = new List<(int Pid, string ProcessName)>();
         Process[] all = Process.GetProcesses();
         try
         {
@@ -646,18 +650,8 @@ public static class ProcessHygiene
             {
                 try
                 {
-                    if (!IsCandidateProcessName(proc.ProcessName)) continue;
-                    int pid = proc.Id;
-                    string? path = LocalPorts.ProcessImagePath(pid);
-                    DateTime? start = ProxyAdapter.ProcessStartTimeUtc(pid);
-                    if (string.IsNullOrEmpty(path) || !start.HasValue) continue;
-                    if (IsExcludedProcess(path, claudeExePath)) continue;
-
-                    string? cmdLine = QueryCommandLine(pid);
-                    int? parentPid = QueryParentPid(pid);
-                    snapshots[pid] = new ProcessSnapshot(pid, parentPid, path, cmdLine, start.Value);
-                    if (parentPid is int ppid && ppid > 4)
-                        parentPidsToCheck.Add(ppid);
+                    if (IsCandidateProcessName(proc.ProcessName))
+                        candidates.Add((proc.Id, proc.ProcessName));
                 }
                 catch { }
             }
@@ -666,18 +660,51 @@ public static class ProcessHygiene
         {
             foreach (var proc in all) proc.Dispose();
         }
+        if (candidates.Count == 0) return [];
 
-        // Capture liveness of any referenced parent PIDs not already in our candidate set.
+        return BuildRelevantSnapshots(candidates, claudeExePath,
+            LocalPorts.ProcessImagePath, ProxyAdapter.ProcessStartTimeUtc,
+            QueryCommandLine, QueryParentPid);
+    }
+
+    internal static IReadOnlyList<ProcessSnapshot> BuildRelevantSnapshots(
+        IReadOnlyList<(int Pid, string ProcessName)> processes,
+        string? claudeExePath,
+        Func<int, string?> imageResolver,
+        Func<int, DateTime?> startTimeResolver,
+        Func<int, string?> commandLineResolver,
+        Func<int, int?> parentPidResolver)
+    {
+        var snapshots = new Dictionary<int, ProcessSnapshot>();
+        var parentPidsToCheck = new HashSet<int>();
+
+        foreach (var (pid, procName) in processes)
+        {
+            if (pid <= 4 || !IsCandidateProcessName(procName)) continue;
+            string? path = imageResolver(pid);
+            if (!IsRelevantDesktopCandidatePath(path, claudeExePath)) continue;
+            DateTime? start = startTimeResolver(pid);
+            if (!start.HasValue) continue;
+
+            string? cmdLine = commandLineResolver(pid);
+            int? parentPid = parentPidResolver(pid);
+            snapshots[pid] = new ProcessSnapshot(pid, parentPid, path!, cmdLine, start.Value);
+            bool needsParentCheck = IsDesktopHelperExe(path!, claudeExePath) || IsChildElectronProcess(cmdLine);
+            if (needsParentCheck && parentPid is int ppid && ppid > 4)
+                parentPidsToCheck.Add(ppid);
+        }
+
+        // Capture liveness of referenced parent PIDs ONLY for verified Claude Desktop children/helpers.
         var frontier = new Queue<int>(parentPidsToCheck);
         int hops = 0;
         while (frontier.Count > 0 && hops++ < 64)
         {
             int pid = frontier.Dequeue();
             if (snapshots.ContainsKey(pid)) continue;
-            string? path = LocalPorts.ProcessImagePath(pid);
-            DateTime? start = ProxyAdapter.ProcessStartTimeUtc(pid);
+            string? path = imageResolver(pid);
+            DateTime? start = startTimeResolver(pid);
             if (string.IsNullOrEmpty(path) || !start.HasValue) continue;
-            int? ppid = QueryParentPid(pid);
+            int? ppid = parentPidResolver(pid);
             snapshots[pid] = new ProcessSnapshot(pid, ppid, path, null, start.Value);
             if (ppid is int next && next > 4 && !snapshots.ContainsKey(next))
                 frontier.Enqueue(next);
@@ -735,7 +762,11 @@ public static class ProcessHygiene
 
     public static ChildConnectionAlert[] AuditChildNetwork(string? claudeDesktopPath, IEnumerable<string>? claudeCodePaths = null)
     {
-        var tree = SnapshotProcessTree();
+        var raw = SnapshotRawProcesses();
+        if (raw.Count == 0) return [];
+
+        var tree = BuildScopedProcessTree(raw, claudeDesktopPath, claudeCodePaths,
+            LocalPorts.ProcessImagePath, ProxyAdapter.ProcessStartTimeUtc);
         if (tree.Count == 0) return [];
 
         var connections = new List<TcpEndpointRow>();
@@ -744,6 +775,112 @@ public static class ProcessHygiene
         if (connections.Count == 0) return [];
 
         return EvaluateChildConnections(tree, connections, claudeDesktopPath, claudeCodePaths, GuardProtocol.Worker);
+    }
+
+    internal static List<ProcessNode> BuildScopedProcessTree(
+        IReadOnlyList<RawProcessEntry> rawEntries,
+        string? claudeDesktopPath,
+        IEnumerable<string>? claudeCodePaths,
+        Func<int, string?> imageResolver,
+        Func<int, DateTime?> startTimeResolver)
+    {
+        if (rawEntries.Count == 0) return [];
+
+        var seedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Claude.exe" };
+        var codePathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(claudeDesktopPath))
+        {
+            string name = Path.GetFileName(claudeDesktopPath.Trim());
+            if (name.Length > 0) seedNames.Add(name);
+        }
+        if (claudeCodePaths is not null)
+        {
+            foreach (var p in claudeCodePaths)
+            {
+                if (string.IsNullOrWhiteSpace(p)) continue;
+                try
+                {
+                    string full = Path.GetFullPath(p);
+                    codePathSet.Add(full);
+                    string name = Path.GetFileName(full);
+                    if (name.Length > 0) seedNames.Add(name);
+                }
+                catch { }
+            }
+        }
+
+        var candidateSeeds = new List<RawProcessEntry>();
+        var childrenByParent = new Dictionary<int, List<RawProcessEntry>>();
+        foreach (var entry in rawEntries)
+        {
+            if (entry.Pid <= 4) continue;
+            if (entry.ParentPid > 4)
+            {
+                if (!childrenByParent.TryGetValue(entry.ParentPid, out var list))
+                {
+                    list = [];
+                    childrenByParent[entry.ParentPid] = list;
+                }
+                list.Add(entry);
+            }
+            if (!string.IsNullOrWhiteSpace(entry.ExeName) && seedNames.Contains(entry.ExeName))
+                candidateSeeds.Add(entry);
+        }
+
+        // Fast path: when no candidate Claude process exists, touch zero OpenProcess handles.
+        if (candidateSeeds.Count == 0) return [];
+
+        bool IsVerifiedSeed(string? imagePath)
+        {
+            if (string.IsNullOrWhiteSpace(imagePath)) return false;
+            if (IsDesktopRootExe(imagePath, claudeDesktopPath)) return true;
+            try
+            {
+                string full = Path.GetFullPath(imagePath);
+                if (codePathSet.Count > 0 && codePathSet.Contains(full)) return true;
+                return Path.GetFileName(full).Equals("claude.exe", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        var result = new List<ProcessNode>();
+        var queue = new Queue<ProcessNode>();
+        var visited = new HashSet<int>();
+
+        foreach (var seed in candidateSeeds)
+        {
+            if (visited.Contains(seed.Pid)) continue;
+            string? imagePath = imageResolver(seed.Pid);
+            if (!IsVerifiedSeed(imagePath)) continue;
+            DateTime? startUtc = startTimeResolver(seed.Pid);
+            if (!visited.Add(seed.Pid)) continue;
+            var node = new ProcessNode(seed.Pid, seed.ParentPid, seed.ExeName, imagePath, startUtc);
+            result.Add(node);
+            queue.Enqueue(node);
+        }
+
+        if (queue.Count == 0) return [];
+
+        while (queue.Count > 0)
+        {
+            var parent = queue.Dequeue();
+            if (!childrenByParent.TryGetValue(parent.Pid, out var kids)) continue;
+            foreach (var kid in kids)
+            {
+                if (!visited.Add(kid.Pid)) continue;
+                string? imagePath = imageResolver(kid.Pid);
+                DateTime? startUtc = startTimeResolver(kid.Pid);
+                // Guard against PID reuse: child must not predate parent by more than 2 seconds.
+                if (parent.StartTimeUtc.HasValue && startUtc.HasValue &&
+                    startUtc.Value < parent.StartTimeUtc.Value.AddSeconds(-2))
+                    continue;
+                var childNode = new ProcessNode(kid.Pid, kid.ParentPid, kid.ExeName, imagePath, startUtc);
+                result.Add(childNode);
+                queue.Enqueue(childNode);
+            }
+        }
+
+        return result;
     }
 
     internal static ChildConnectionAlert[] EvaluateChildConnections(
@@ -953,9 +1090,9 @@ public static class ProcessHygiene
         return new CoworkVmStatus(serviceInstalled, serviceRunning, vmBundlesPresent, riskWarning, summary);
     }
 
-    private static List<ProcessNode> SnapshotProcessTree()
+    private static List<RawProcessEntry> SnapshotRawProcesses()
     {
-        var nodes = new List<ProcessNode>();
+        var nodes = new List<RawProcessEntry>();
         IntPtr snap = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
         if (snap == IntPtr.Zero || snap == new IntPtr(-1))
             return nodes;
@@ -968,9 +1105,7 @@ public static class ProcessHygiene
                 int pid = unchecked((int)entry.Th32ProcessID);
                 int ppid = unchecked((int)entry.Th32ParentProcessID);
                 if (pid <= 4) continue;
-                string? imagePath = LocalPorts.ProcessImagePath(pid);
-                DateTime? startUtc = ProxyAdapter.ProcessStartTimeUtc(pid);
-                nodes.Add(new ProcessNode(pid, ppid, entry.SzExeFile ?? "", imagePath, startUtc));
+                nodes.Add(new RawProcessEntry(pid, ppid, entry.SzExeFile ?? ""));
             }
             while (Process32NextW(snap, ref entry));
         }

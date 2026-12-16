@@ -36,6 +36,7 @@ internal interface ITunnel : IDisposable
     string Location => "";
     string LastAsn => "";
     string LastOrg => "";
+    ExitIntelSnapshot LastIntel => new();
     string LastTlsIssuer => "";
     string MitmWarning => "";
     int LastClaudeStatusCode => 0;
@@ -108,6 +109,7 @@ internal sealed class Session : IDisposable
     private bool lastBootGuard, bootGuardActive, eventsSubscribed;
     private long totalDrops, lastFetchedDrops = -1;
     private WfpDropEvent[] recentDrops = [];
+    private static readonly long[] FailureBackoffMs = [5000L, 15000L, 30000L, 60000L];
     private string? policyLatchedRev, policyLatchedKey, policyLatchedReason;
     private string? lastFailedRev, lastFailureReason;
     private int consecutiveFailures;
@@ -131,6 +133,8 @@ internal sealed class Session : IDisposable
     internal (long Total, WfpDropEvent[] Recent, bool Subscribed, bool BootGuard) EventsSnapshot() =>
         (totalDrops, recentDrops, eventsSubscribed, bootGuardActive);
     internal (string Asn, string Org) LastExitNetwork() => (tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "");
+    internal ExitIntelSnapshot LastExitIntel() => tunnel?.LastIntel ?? new();
+    internal int LastClaudeStatus() => tunnel?.LastClaudeStatusCode ?? 0;
     private bool IdentityOk => baseline is { Ok: true } &&
         string.Equals(environment.CurrentPackage() ?? "", baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
 
@@ -603,7 +607,7 @@ internal sealed class Session : IDisposable
                         lastFailureReason ?? L10n.T("上次连接失败，稍后自动重试。", "Previous connection failed; retrying automatically shortly.", "Предыдущая попытка не удалась; повтор автоматически."),
                         snap);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(8000);
+                timeout.CancelAfter(10000);
                 var ct = timeout.Token;
                 VerifyConnections(true, settings);
                 if (selfTest || lastFailedRev != rev)
@@ -802,8 +806,9 @@ internal sealed class Session : IDisposable
         }
         catch (Exception ex)
         {
-            consecutiveFailures = Math.Min(consecutiveFailures + 1, 3);
-            nextAttempt = clock() + Math.Min(15000, 5000L * consecutiveFailures);
+            int backoffIdx = Math.Min(consecutiveFailures, FailureBackoffMs.Length - 1);
+            consecutiveFailures = Math.Min(consecutiveFailures + 1, FailureBackoffMs.Length);
+            nextAttempt = clock() + FailureBackoffMs[backoffIdx];
             var message = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
             var confirmed = await Deny(extraPaths, settings.BootGuard);
             if (confirmed && currentRev is not null)

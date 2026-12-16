@@ -146,7 +146,14 @@ public static class LocationFormatter
         ["Jakarta"] = "雅加达", ["Mumbai"] = "孟买", ["Dublin"] = "都柏林",
         ["Stockholm"] = "斯德哥尔摩", ["Warsaw"] = "华沙", ["Milan"] = "米兰",
         ["Rome"] = "罗马", ["Madrid"] = "马德里", ["Vienna"] = "维也纳",
-        ["Brussels"] = "布鲁塞尔", ["Istanbul"] = "伊斯坦布尔", ["Dubai"] = "迪拜",
+        ["Brussels"] = "布鲁塞尔", ["Istanbul"] = "伊斯坦布尔", ["Ankara"] = "安卡拉",
+        ["Izmir"] = "伊兹密尔", ["İzmir"] = "伊兹密尔", ["Antalya"] = "安塔利亚",
+        ["Dubai"] = "迪拜", ["Helsinki"] = "赫尔辛基", ["Prague"] = "布拉格",
+        ["Athens"] = "雅典", ["Sofia"] = "索非亚", ["Bucharest"] = "布加勒斯特",
+        ["Yekaterinburg"] = "叶卡捷琳堡", ["Moscow"] = "莫斯科",
+        ["Saint Petersburg"] = "圣彼得堡", ["St. Petersburg"] = "圣彼得堡",
+        ["Almaty"] = "阿拉木图", ["Astana"] = "阿斯塔纳",
+        ["Nuremberg"] = "纽伦堡", ["Nürnberg"] = "纽伦堡", ["Falkenstein"] = "法尔肯施泰因",
         ["Sao Paulo"] = "圣保罗", ["São Paulo"] = "圣保罗"
     };
 
@@ -172,8 +179,14 @@ public static class LocationFormatter
         ["Jakarta"] = "Джакарта", ["Mumbai"] = "Мумбаи", ["Dublin"] = "Дублин",
         ["Stockholm"] = "Стокгольм", ["Warsaw"] = "Варшава", ["Milan"] = "Милан",
         ["Rome"] = "Рим", ["Madrid"] = "Мадрид", ["Vienna"] = "Вена",
-        ["Brussels"] = "Брюссель", ["Istanbul"] = "Стамбул", ["Dubai"] = "Дубай",
-        ["Helsinki"] = "Хельсинки", ["Prague"] = "Прага", ["Athens"] = "Афины",
+        ["Brussels"] = "Брюссель", ["Istanbul"] = "Стамбул", ["Ankara"] = "Анкара",
+        ["Izmir"] = "Измир", ["İzmir"] = "Измир", ["Antalya"] = "Анталья",
+        ["Dubai"] = "Дубай", ["Helsinki"] = "Хельсинки", ["Prague"] = "Прага",
+        ["Athens"] = "Афины", ["Sofia"] = "София", ["Bucharest"] = "Бухарест",
+        ["Yekaterinburg"] = "Екатеринбург", ["Moscow"] = "Москва",
+        ["Saint Petersburg"] = "Санкт-Петербург", ["St. Petersburg"] = "Санкт-Петербург",
+        ["Almaty"] = "Алматы", ["Astana"] = "Астана",
+        ["Nuremberg"] = "Нюрнберг", ["Nürnberg"] = "Нюрнберг", ["Falkenstein"] = "Фалькенштайн",
         ["Sao Paulo"] = "Сан-Паулу", ["São Paulo"] = "Сан-Паулу"
     };
 
@@ -184,6 +197,31 @@ public static class LocationFormatter
             : CountriesEn.TryGetValue(code, out var enFallback) ? enFallback : null,
         _ => CountriesZh.TryGetValue(code, out var zh) ? zh : null
     };
+
+    internal static string ResolveCountryCode(string? countryCode, string? countryName = null)
+    {
+        var code = countryCode?.Trim();
+        if (code is { Length: 2 } && char.IsAsciiLetter(code[0]) && char.IsAsciiLetter(code[1]))
+        {
+            string upper = code.ToUpperInvariant();
+            if (upper == "UK") upper = "GB";
+            if (upper is not ("XX" or "T1"))
+                return upper;
+        }
+
+        var name = countryName?.Trim();
+        if (!string.IsNullOrEmpty(name))
+        {
+            if (EnglishNameToCode.TryGetValue(name, out var mapped))
+                return string.Equals(mapped, "UK", StringComparison.OrdinalIgnoreCase) ? "GB" : mapped.ToUpperInvariant();
+            foreach (var kv in CountriesEn)
+            {
+                if (string.Equals(kv.Value, name, StringComparison.OrdinalIgnoreCase))
+                    return string.Equals(kv.Key, "UK", StringComparison.OrdinalIgnoreCase) ? "GB" : kv.Key.ToUpperInvariant();
+            }
+        }
+        return "";
+    }
 
     public static string CountryName(string? countryCode, string? countryName = null)
     {

@@ -13,7 +13,7 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.4"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.4"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.5"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.5"></a>
 </p>
 
 <p align="center">
@@ -26,18 +26,18 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.4/ProxyProtect-Claude-Setup-1.1.4-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.5/ProxyProtect-Claude-Setup-1.1.5-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.4/ProxyProtect-Claude-Setup-1.1.4-win-x64.exe.sha256">Installer SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.4/ProxyProtect-Claude-1.1.4-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.4/ProxyProtect-Claude-1.1.4-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.4">Release notes</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.5/ProxyProtect-Claude-Setup-1.1.5-win-x64.exe.sha256">Installer SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.5/ProxyProtect-Claude-1.1.5-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.5/ProxyProtect-Claude-1.1.5-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.5">Release notes</a>
 </p>
 
 ## Quick start
 
 1. **Install or run portable**
-   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.4-win-x64.exe`. The wizard sets up the guard service automatically and registers standard uninstall in Windows **Settings → Apps**.
-   - **Portable:** Extract `ProxyProtect-Claude-1.1.4-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
+   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.5-win-x64.exe`. The wizard sets up the guard service automatically and registers standard uninstall in Windows **Settings → Apps**.
+   - **Portable:** Extract `ProxyProtect-Claude-1.1.5-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
 2. **Auto-detect or choose a proxy:** On first launch, the app probes running proxies automatically. You can also click **Auto-Detect Proxy** on the **Proxy** tab or choose one of the 5 modes manually.
 3. **Verify status and launch:** Once the dashboard shows green **Protected**, click **Launch Claude**, **Claude Code**, or **Safe Browser** in the top-right bar. Note: without the service installed, the app only provides diagnostics and does not block direct traffic.
 

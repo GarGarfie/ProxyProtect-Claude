@@ -62,11 +62,18 @@ internal sealed class ExitTracker
             "IP или регион выхода изменились на том же узле; проверьте журнал.");
         address = value.Ip;
         country = value.Country;
+        string loc = !string.IsNullOrWhiteSpace(value.Location)
+            ? value.Location.Trim()
+            : LocationFormatter.CountryName(country);
+        string prefix = L10n.T("出口", "Exit", "Выход");
+        string detail = !string.IsNullOrEmpty(loc) && !loc.Equals(country, StringComparison.OrdinalIgnoreCase)
+            ? $"{prefix} {current}  {country}  {loc}"
+            : $"{prefix} {current}  {country}";
         log(
             alert == ""
                 ? L10n.T("出口记录", "Exit Record", "Запись выхода")
                 : L10n.T("出口变化", "Exit Changed", "Смена выхода"),
-            $"{L10n.T("出口", "Exit", "Выход")} {current}  {country}");
+            detail);
         return value with { Alert = alert };
     }
 
@@ -79,7 +86,8 @@ internal sealed class ExitTracker
             !row.Reason.StartsWith("Exit ", StringComparison.Ordinal) &&
             !row.Reason.StartsWith("Выход ", StringComparison.Ordinal))
             return null;
-        string token = row.Reason.Split(' ', 3)[1];
-        return IPAddress.TryParse(token, out var ip) && GuardProtocol.PublicIp(ip) ? ip.ToString() : null;
+        var parts = row.Reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return null;
+        return IPAddress.TryParse(parts[1], out var ip) && GuardProtocol.PublicIp(ip) ? ip.ToString() : null;
     }
 }

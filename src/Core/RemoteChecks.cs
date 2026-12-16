@@ -239,11 +239,13 @@ internal static class RemoteChecks
     {
         private readonly SemaphoreSlim gate = new(1);
         private (IPAddress Address, long Time, Finding Other)? cached;
-        private (IPAddress Address, string? Code, string? Country, string? Region, string? City, string Asn, string Org)? geoCache;
+        private (IPAddress Address, string? Code, string? Country, string? Region, string? City, string Asn, string Org, ExitIntelSnapshot Intel)? geoCache;
         private volatile string lastCode = "", lastCountry = "", lastRegion = "", lastCity = "", lastAsn = "", lastOrg = "";
+        private volatile ExitIntelSnapshot lastIntel = new();
         internal string LastLocation => LocationFormatter.Format(lastCode, lastCountry, lastRegion, lastCity);
         internal string LastAsn => lastAsn;
         internal string LastOrg => lastOrg;
+        internal ExitIntelSnapshot LastIntel => lastIntel;
 
         private (string Asn, string Org) CaptureNetworkMeta(JsonElement data)
         {
@@ -291,10 +293,12 @@ internal static class RemoteChecks
                     IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
                 var place = ExtractLocationParts(data);
                 var (asn, org) = CaptureNetworkMeta(data);
-                if (!string.IsNullOrEmpty(place.Code) || !string.IsNullOrEmpty(place.Country) || !string.IsNullOrEmpty(place.City))
+                var intel = ExtractExitIntel(data);
+                lastIntel = intel;
+                if (!string.IsNullOrEmpty(place.Code) || !string.IsNullOrEmpty(place.Country) || !string.IsNullOrEmpty(place.City) || intel.HasProfile)
                 {
                     CapturePlace(place.Code, place.Country, place.Region, place.City);
-                    geoCache = (ip, place.Code, place.Country, place.Region, place.City, asn, org);
+                    geoCache = (ip, place.Code, place.Country, place.Region, place.City, asn, org, intel);
                 }
                 var info = NetworkInfo(data, ip);
                 var labels = Reputation(data, ip);
@@ -314,9 +318,12 @@ internal static class RemoteChecks
                     CapturePlace(hit.Code ?? countryCode, hit.Country, hit.Region, hit.City);
                     if (hit.Asn.Length > 0) lastAsn = hit.Asn;
                     if (hit.Org.Length > 0) lastOrg = hit.Org;
+                    lastIntel = hit.Intel;
                     return LastLocation;
                 }
                 string? code = countryCode, country = null, region = null, city = null;
+                string asn = "", org = "";
+                var intel = new ExitIntelSnapshot();
                 try
                 {
                     using var response = await client.GetAsync(Network + ip, token);
@@ -331,17 +338,87 @@ internal static class RemoteChecks
                         country = parsed.Country;
                         region = parsed.Region;
                         city = parsed.City;
-                        var (asn, org) = CaptureNetworkMeta(data);
-                        geoCache = (ip, code, country, region, city, asn, org);
+                        (asn, org) = CaptureNetworkMeta(data);
+                        intel = ExtractExitIntel(data);
+                        geoCache = (ip, code, country, region, city, asn, org, intel);
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch { }
+                lastAsn = asn;
+                lastOrg = org;
+                lastIntel = intel;
                 CapturePlace(code, country, region, city);
                 return LastLocation;
             }
             finally { gate.Release(); }
         }
+    }
+
+    internal static ExitIntelSnapshot ExtractExitIntel(JsonElement data)
+    {
+        var place = Field(data, "location");
+        var codeField = Field(place, "country_code");
+        string? rawCode = codeField.ValueKind == JsonValueKind.String ? codeField.GetString()?.Trim() : null;
+        string? country = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
+        string rawGeoCode = LocationFormatter.ResolveCountryCode(rawCode, country);
+
+        var net = Field(data, "network");
+        string networkType = Label(Field(net, "type"))?.Trim() is { Length: > 0 } rawType
+            ? rawType.ToLowerInvariant() switch
+            {
+                "residential" => "Residential",
+                "business" => "Business",
+                "wireless" => "Wireless",
+                "hosting" => "Hosting",
+                _ => ""
+            }
+            : "";
+
+        var flags = Field(data, "detections");
+        static bool? OptBool(JsonElement obj, string name) => obj.ValueKind != JsonValueKind.Object
+            ? null
+            : Field(obj, name).ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => null
+            };
+
+        bool? hosting = OptBool(flags, "hosting");
+        bool? proxy = OptBool(flags, "proxy");
+        bool? vpn = OptBool(flags, "vpn");
+        bool? tor = OptBool(flags, "tor");
+        bool? compromised = OptBool(flags, "compromised");
+        bool? scraper = OptBool(flags, "scraper");
+
+        int? riskScore = null;
+        if (flags.ValueKind == JsonValueKind.Object)
+        {
+            var riskElem = Field(flags, "risk");
+            if (riskElem.ValueKind == JsonValueKind.Number && riskElem.TryGetInt32(out int r) && r is >= 0 and <= 100)
+                riskScore = r;
+        }
+
+        long? abuseCount = null;
+        var history = Field(data, "attack_history");
+        if (history.ValueKind == JsonValueKind.Null && flags.ValueKind == JsonValueKind.Object)
+        {
+            abuseCount = 0;
+        }
+        else if (history.ValueKind == JsonValueKind.Object)
+        {
+            var total = Field(history, "total");
+            var counts = total.ValueKind == JsonValueKind.Undefined
+                ? history.EnumerateObject().Select(p => p.Value).ToArray()
+                : [total];
+            if (counts.Length > 0 && counts.All(v => v.ValueKind == JsonValueKind.Number && v.TryGetUInt32(out _)))
+                abuseCount = counts.Sum(v => (long)v.GetUInt32());
+        }
+
+        bool hasProfile = net.ValueKind == JsonValueKind.Object || flags.ValueKind == JsonValueKind.Object;
+        return new ExitIntelSnapshot(rawGeoCode, networkType, hosting, proxy, vpn, tor, compromised, scraper,
+            riskScore, abuseCount, hasProfile);
     }
 
     private static (string? Code, string? Country, string? Region, string? City) ExtractLocationParts(

@@ -578,6 +578,245 @@ public static class ExitPolicy
         return best;
     }
 
+    public static NodeSuitabilityReport EvaluateSuitability(
+        string? ip,
+        string? claudeCountry,
+        string? asn,
+        string? org,
+        int claudeStatusCode,
+        string? mitmWarning,
+        ExitIntelSnapshot? intel,
+        string? geoVelocityAlert,
+        bool ipStabilityWarning,
+        string? ipStabilitySummary = null)
+    {
+        string effectiveTier = ClassifyAsn(asn, org);
+        bool isHostingSignal = intel?.Hosting == true ||
+            string.Equals(intel?.NetworkType, "Hosting", StringComparison.OrdinalIgnoreCase);
+        if (effectiveTier is TierResidentialIsp or TierUnknown && isHostingSignal)
+            effectiveTier = TierCommercialDatacenter;
+
+        string claudeCode = CanonicalCountry(claudeCountry);
+        if (string.IsNullOrWhiteSpace(ip) || claudeCode.Length != 2)
+        {
+            return new NodeSuitabilityReport(
+                NodeSuitabilityLevel.Unknown,
+                L10n.T("正在评估节点…", "Evaluating node…", "Оценка узла…"),
+                L10n.T("正在核验当前节点出口属性与纯净度…", "Verifying current exit attributes and IP purity…", "Проверка атрибутов выхода и чистоты IP…"),
+                effectiveTier);
+        }
+
+        string rawGeo = CanonicalCountry(intel?.RawGeoCountryCode);
+        if (rawGeo is "XX" or "T1") rawGeo = "";
+        bool hasRawGeo = rawGeo.Length == 2;
+        bool geoMismatch = hasRawGeo && !SameCountry(claudeCode, rawGeo);
+
+        NodeSuitabilityLevel level;
+        string badge;
+
+        // Tier 4: Unsuitable (Red)
+        string? redTag = null;
+        if (IsUnsupportedCountry(claudeCode) || (hasRawGeo && IsUnsupportedCountry(rawGeo)))
+            redTag = L10n.T("地区受限", "Unsupported Region", "Регион ограничен");
+        else if (claudeStatusCode == 403)
+            redTag = L10n.T("403 访问受限", "HTTP 403 Restricted", "Доступ 403 ограничен");
+        else if (!string.IsNullOrWhiteSpace(mitmWarning))
+            redTag = L10n.T("TLS 证书异常", "TLS Interception", "Перехват TLS");
+        else if (intel?.Tor == true || intel?.Compromised == true)
+            redTag = L10n.T("高危风险 IP", "Compromised / Tor IP", "Опасный IP");
+        else if ((intel?.AbuseCount ?? 0) >= 5 || (intel?.RiskScore ?? 0) >= 85)
+            redTag = L10n.T("不良记录较多", "Poor Reputation", "Плохая репутация");
+
+        if (redTag is not null)
+        {
+            level = NodeSuitabilityLevel.Unsuitable;
+            badge = L10n.T($"不建议使用 · {redTag}", $"Not Recommended · {redTag}", $"Не рекомендуется · {redTag}");
+        }
+        else
+        {
+            // Tier 3: Caution (Amber)
+            string? amberTag = null;
+            if (geoMismatch)
+                amberTag = L10n.T("广播/非原生 IP", "Non-Native / Broadcast", "Ненативный IP");
+            else if (effectiveTier == TierHighRiskDatacenter)
+                amberTag = L10n.T("共享机房", "Shared Datacenter", "Массовый ДЦ");
+            else if ((intel?.AbuseCount is >= 1 and < 5) || (intel?.RiskScore is >= 50 and < 85) || intel?.Scraper == true)
+                amberTag = L10n.T("纯净度存疑", "Mixed Purity", "Сомнительная чистота");
+            else if (intel?.Proxy == true || intel?.Vpn == true)
+                amberTag = L10n.T("公开代理标记", "Flagged VPN/Proxy", "Метка VPN/прокси");
+            else if (!string.IsNullOrWhiteSpace(geoVelocityAlert) || ipStabilityWarning)
+                amberTag = L10n.T("出口频繁变动", "Unstable Exit", "Частая смена IP");
+
+            if (amberTag is not null)
+            {
+                level = NodeSuitabilityLevel.Caution;
+                badge = L10n.T($"谨慎使用 · {amberTag}", $"Use with Caution · {amberTag}", $"С осторожностью · {amberTag}");
+            }
+            else
+            {
+                // Tier 1: Optimal (Mint Green) vs Tier 2: Good (Soft Teal)
+                bool isIspOrRes = intel?.NetworkType is "Residential" or "Wireless" or "Business" ||
+                    (effectiveTier == TierResidentialIsp && !isHostingSignal);
+                if (isIspOrRes)
+                {
+                    string greenTag = intel?.NetworkType switch
+                    {
+                        "Business" => hasRawGeo
+                            ? L10n.T("原生商宽", "Native Business ISP", "Нативный бизнес-ISP")
+                            : L10n.T("企业/ISP", "Business / ISP", "Бизнес / ISP"),
+                        "Wireless" => L10n.T("原生移动网络", "Native Wireless", "Мобильный ISP"),
+                        _ => intel is { HasProfile: true } && hasRawGeo
+                            ? L10n.T("原生住宅", "Native Residential", "Нативный резидентный")
+                            : L10n.T("住宅/ISP", "Residential / ISP", "Резидентный / ISP")
+                    };
+                    level = NodeSuitabilityLevel.Optimal;
+                    badge = L10n.T($"适合使用 · {greenTag}", $"Recommended · {greenTag}", $"Подходит · {greenTag}");
+                }
+                else
+                {
+                    string tealTag = intel is { HasProfile: true }
+                        ? L10n.T("纯净机房", "Clean Datacenter", "Чистый ДЦ")
+                        : effectiveTier == TierCommercialDatacenter
+                            ? L10n.T("商业机房", "Commercial Cloud", "Облачный ДЦ")
+                            : L10n.T("常规节点", "Standard Node", "Обычный узел");
+                    level = NodeSuitabilityLevel.Good;
+                    badge = L10n.T($"可以使用 · {tealTag}", $"Usable · {tealTag}", $"Допустимо · {tealTag}");
+                }
+            }
+        }
+
+        string detail = BuildSuitabilityTooltip(badge, claudeCode, rawGeo, hasRawGeo, geoMismatch,
+            effectiveTier, asn, org, claudeStatusCode, mitmWarning, intel, geoVelocityAlert,
+            ipStabilityWarning, ipStabilitySummary);
+        return new NodeSuitabilityReport(level, badge, detail, effectiveTier);
+    }
+
+    private static string BuildSuitabilityTooltip(
+        string badge,
+        string claudeCode,
+        string rawGeo,
+        bool hasRawGeo,
+        bool geoMismatch,
+        string effectiveTier,
+        string? asn,
+        string? org,
+        int claudeStatusCode,
+        string? mitmWarning,
+        ExitIntelSnapshot? intel,
+        string? geoVelocityAlert,
+        bool ipStabilityWarning,
+        string? ipStabilitySummary)
+    {
+        string header = L10n.T(
+            $"Claude 节点适用度评估：{badge}",
+            $"Claude Node Suitability: {badge}",
+            $"Оценка узла для Claude: {badge}");
+
+        // 1. Region & Reachability
+        var regionIssues = new List<string>();
+        if (IsUnsupportedCountry(claudeCode))
+            regionIssues.Add(L10n.T($"地区 {claudeCode} 不受 Anthropic 支持", $"Region {claudeCode} is unsupported by Anthropic", $"Регион {claudeCode} не поддерживается Anthropic"));
+        else if (hasRawGeo && IsUnsupportedCountry(rawGeo))
+            regionIssues.Add(L10n.T($"IP 库归属 {rawGeo} 不受 Anthropic 支持", $"GeoDB region {rawGeo} is unsupported by Anthropic", $"Регион GeoDB {rawGeo} не поддерживается Anthropic"));
+        if (claudeStatusCode == 403)
+            regionIssues.Add(L10n.T("claude.ai 返回 HTTP 403", "claude.ai returned HTTP 403", "claude.ai вернул HTTP 403"));
+        if (!string.IsNullOrWhiteSpace(mitmWarning))
+            regionIssues.Add(L10n.T("检测到可疑 TLS 拦截证书", "Suspicious TLS interception detected", "Обнаружен перехват TLS"));
+        string line1Body = regionIssues.Count > 0
+            ? string.Join(L10n.T("；", "; ", "; "), regionIssues)
+            : L10n.T($"{claudeCode} 支持地区，连通与 TLS 正常", $"{claudeCode} supported, reachable & TLS clean", $"{claudeCode} поддерживается, доступ и TLS в норме");
+        string line1 = L10n.T($"① 地区与连通：{line1Body}", $"1. Region & Reachability: {line1Body}", $"1. Регион и доступность: {line1Body}");
+
+        // 2. Native Geo Consistency
+        string line2Body = hasRawGeo
+            ? (geoMismatch
+                ? L10n.T($"广播/非原生 IP（Claude 识别 {claudeCode} ≠ IP 库 {rawGeo}）",
+                    $"Non-native / broadcast IP (Claude {claudeCode} ≠ GeoDB {rawGeo})",
+                    $"Ненативный IP (Claude {claudeCode} ≠ GeoDB {rawGeo})")
+                : L10n.T($"原生一致（Claude {claudeCode} / IP 库 {rawGeo}）",
+                    $"Native match (Claude {claudeCode} / GeoDB {rawGeo})",
+                    $"Совпадает (Claude {claudeCode} / GeoDB {rawGeo})"))
+            : L10n.T($"仅观测到 Claude 地区 {claudeCode}（IP 库暂未返回归属）",
+                $"Observed Claude {claudeCode} only (GeoDB country unavailable)",
+                $"Только регион Claude {claudeCode} (данные GeoDB недоступны)");
+        string line2 = L10n.T($"② 原生属性：{line2Body}", $"2. Native Geo Consistency: {line2Body}", $"2. Нативность геолокации: {line2Body}");
+
+        // 3. Network Type & ASN
+        string netTypeLabel = intel?.NetworkType switch
+        {
+            "Residential" => L10n.T("住宅", "Residential", "Резидентный"),
+            "Business" => L10n.T("商宽/企业", "Business", "Бизнес"),
+            "Wireless" => L10n.T("移动网络", "Wireless", "Мобильный"),
+            "Hosting" => L10n.T("托管机房", "Hosting", "Хостинг"),
+            _ => ""
+        };
+        var netParts = new List<string> { DisplayTier(effectiveTier) };
+        if (netTypeLabel.Length > 0) netParts.Add(netTypeLabel);
+        string asnTrim = (asn ?? "").Trim();
+        string orgTrim = (org ?? "").Trim();
+        if (asnTrim.Length > 0 && orgTrim.Length > 0) netParts.Add($"{asnTrim} · {orgTrim}");
+        else if (asnTrim.Length > 0) netParts.Add(asnTrim);
+        else if (orgTrim.Length > 0) netParts.Add(orgTrim);
+        string line3Body = string.Join(" / ", netParts);
+        string line3 = L10n.T($"③ 网络类型：{line3Body}", $"3. Network Type & ASN: {line3Body}", $"3. Тип сети и ASN: {line3Body}");
+
+        // 4. IP Purity & Abuse History
+        string line4Body;
+        if (intel is { HasProfile: true })
+        {
+            var flags = new List<string>();
+            if (intel.Tor == true) flags.Add("Tor");
+            if (intel.Compromised == true) flags.Add(L10n.T("失陷", "Compromised", "Компрометация"));
+            if (intel.Scraper == true) flags.Add(L10n.T("爬虫", "Scraper", "Скрапер"));
+            if (intel.Vpn == true) flags.Add("VPN");
+            if (intel.Proxy == true) flags.Add(L10n.T("公开代理", "Proxy", "Прокси"));
+
+            var purityParts = new List<string>();
+            purityParts.Add(flags.Count > 0
+                ? L10n.T($"命中标记：{string.Join("、", flags)}", $"Flags: {string.Join(", ", flags)}", $"Метки: {string.Join(", ", flags)}")
+                : L10n.T("无高危/代理标记", "No high-risk or proxy flags", "Без опасных меток"));
+            if (intel.RiskScore is int risk)
+                purityParts.Add(L10n.T($"风险分 {risk}/100", $"Risk {risk}/100", $"Риск {risk}/100"));
+            if (intel.AbuseCount is long abuse)
+                purityParts.Add(L10n.T($"滥用记录 {abuse} 次", $"Abuse reports: {abuse}", $"Жалобы: {abuse}"));
+            line4Body = string.Join(L10n.T("，", ", ", ", "), purityParts);
+        }
+        else
+        {
+            line4Body = L10n.T("暂未获取到第三方 IP 纯净度画像", "Third-party IP purity profile unavailable", "Профиль чистоты IP недоступен");
+        }
+        string line4 = L10n.T($"④ IP 纯净度：{line4Body}", $"4. IP Purity & Abuse History: {line4Body}", $"4. Чистота IP и жалобы: {line4Body}");
+
+        // 5. Exit Stability
+        string line5Body;
+        if (!string.IsNullOrWhiteSpace(geoVelocityAlert))
+            line5Body = geoVelocityAlert.Trim();
+        else if (ipStabilityWarning)
+            line5Body = !string.IsNullOrWhiteSpace(ipStabilitySummary)
+                ? ipStabilitySummary.Trim()
+                : L10n.T("近期出口 IP 变动频繁", "Frequent recent exit IP changes", "Частая смена IP выхода");
+        else
+            line5Body = !string.IsNullOrWhiteSpace(ipStabilitySummary)
+                ? ipStabilitySummary.Trim()
+                : L10n.T("出口稳定，未见高频地区跳变", "Stable exit; no rapid geo hopping detected", "Выход стабилен, скачков регионов нет");
+        string line5 = L10n.T($"⑤ 出口稳定性：{line5Body}", $"5. Exit Stability: {line5Body}", $"5. Стабильность выхода: {line5Body}");
+
+        return string.Join('\n', header, line1, line2, line3, line4, line5);
+    }
+
+    private static string CanonicalCountry(string? country)
+    {
+        string code = NormalizeCountry(country);
+        return code == "UK" ? "GB" : code;
+    }
+
+    private static bool SameCountry(string? a, string? b)
+    {
+        string ca = CanonicalCountry(a);
+        string cb = CanonicalCountry(b);
+        return ca.Length == 2 && ca == cb;
+    }
+
     private static string NormalizeCountry(string? country)
     {
         if (string.IsNullOrWhiteSpace(country)) return "";

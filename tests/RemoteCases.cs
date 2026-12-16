@@ -146,13 +146,58 @@ internal static class RemoteCases
              "detections":{"hosting":false,"proxy":false,"tor":false,"vpn":false},"attack_history":null}
             """;
         var loc1 = await geoDetails.ResolveLocation(IPAddress.Parse("1.1.1.1"), "TW", client, default);
-        Assert(loc1 == "台湾 · 新竹市" && geoDetails.LastLocation == "台湾 · 新竹市" && handler.Queries == 8,
-            "ResolveLocation fetches and formats city");
+        Assert(loc1 == "台湾 · 新竹市" && geoDetails.LastLocation == "台湾 · 新竹市" && handler.Queries == 8
+            && geoDetails.LastIntel.HasProfile && geoDetails.LastIntel.RawGeoCountryCode == "TW"
+            && geoDetails.LastIntel.NetworkType == "Residential" && geoDetails.LastIntel.AbuseCount == 0
+            && geoDetails.LastIntel.Hosting == false,
+            "ResolveLocation fetches and formats city + ExitIntelSnapshot");
         var loc2 = await geoDetails.ResolveLocation(IPAddress.Parse("1.1.1.1"), "TW", client, default);
-        Assert(loc2 == "台湾 · 新竹市" && handler.Queries == 8, "ResolveLocation caches per IP");
+        Assert(loc2 == "台湾 · 新竹市" && handler.Queries == 8
+            && geoDetails.LastIntel.RawGeoCountryCode == "TW" && geoDetails.LastIntel.NetworkType == "Residential",
+            "ResolveLocation caches per IP including ExitIntelSnapshot");
         var locFallback = await geoDetails.ResolveLocation(IPAddress.Parse("9.9.9.9"), "TW", client, default);
-        Assert(locFallback == "台湾" && geoDetails.LastLocation == "台湾" && handler.Queries == 8,
-            "ResolveLocation falls back to country code on fetch failure");
+        Assert(locFallback == "台湾" && geoDetails.LastLocation == "台湾" && handler.Queries == 8
+            && !geoDetails.LastIntel.HasProfile && geoDetails.LastIntel.RawGeoCountryCode == ""
+            && geoDetails.LastAsn == "" && geoDetails.LastOrg == "",
+            "ResolveLocation falls back to country code and resets stale intel/ASN on new-IP fetch failure");
+
+        // Broadcast / non-native IP: RawGeoCountryCode must NOT be overwritten by fallbackCountryCode
+        handler.Ip = "8.8.8.8";
+        handler.Profile = """
+            {"network":{"asn":"AS15169","provider":"Google LLC","type":"hosting"},
+             "location":{"country_code":"US","country_name":"United States","city_name":"Mountain View"},
+             "detections":{"hosting":true,"proxy":false,"vpn":true,"tor":false,"compromised":false,"scraper":true,"risk":62},
+             "attack_history":{"total":2}}
+            """;
+        var broadcastLoc = await geoDetails.ResolveLocation(IPAddress.Parse("8.8.8.8"), "JP", client, default);
+        Assert(broadcastLoc == "美国 · 山景城" && geoDetails.LastIntel.RawGeoCountryCode == "US"
+            && geoDetails.LastIntel.NetworkType == "Hosting" && geoDetails.LastIntel.Hosting == true
+            && geoDetails.LastIntel.Vpn == true && geoDetails.LastIntel.Scraper == true
+            && geoDetails.LastIntel.RiskScore == 62 && geoDetails.LastIntel.AbuseCount == 2
+            && geoDetails.LastIntel.HasProfile,
+            "ResolveLocation preserves RawGeoCountryCode distinct from fallbackCountryCode and parses all intel fields");
+
+        // Missing location in proxycheck must leave RawGeoCountryCode empty (not populated from fallbackCountryCode)
+        handler.Ip = "8.8.4.4";
+        handler.Profile = """
+            {"network":{"asn":"AS3462","provider":"Chunghwa Telecom","type":"Business"},
+             "location":{},
+             "detections":{"hosting":false,"proxy":false,"vpn":false,"tor":false,"risk":150},
+             "attack_history":{"ssh":3,"http":2}}
+            """;
+        var noLoc = await geoDetails.ResolveLocation(IPAddress.Parse("8.8.4.4"), "TW", client, default);
+        Assert(noLoc == "台湾" && geoDetails.LastIntel.RawGeoCountryCode == ""
+            && geoDetails.LastIntel.NetworkType == "Business" && geoDetails.LastIntel.RiskScore is null
+            && geoDetails.LastIntel.AbuseCount == 5 && geoDetails.LastIntel.HasProfile,
+            "Empty location leaves RawGeoCountryCode empty, rejects out-of-range risk, sums attack_history");
+
+        // UK country_name fallback normalization in ExtractExitIntel
+        using (var ukDoc = System.Text.Json.JsonDocument.Parse("""{"location":{"country_name":"United Kingdom"},"network":{"type":"Wireless"}}"""))
+        {
+            var ukIntel = RemoteChecks.ExtractExitIntel(ukDoc.RootElement);
+            Assert(ukIntel.RawGeoCountryCode == "GB" && ukIntel.NetworkType == "Wireless" && ukIntel.HasProfile,
+                "ExtractExitIntel resolves country_name United Kingdom -> GB");
+        }
         foreach (var (status, expected) in new[] { (403, "拒绝"), (429, "频率"), (502, "网关"), (302, "未跟随") })
         {
             handler.Code = status;

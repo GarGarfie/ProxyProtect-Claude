@@ -8,6 +8,7 @@ using System.Net;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -37,6 +38,17 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush WarnBorder = CreateFrozenBrush(240, 208, 154);
     private static readonly SolidColorBrush ErrorBorder = CreateFrozenBrush(242, 184, 178);
     private static readonly SolidColorBrush HighlightBorderBrush = CreateFrozenBrush(212, 96, 74);
+    private static readonly SolidColorBrush SuitOptimalBorder = CreateFrozenBrush(188, 229, 216);
+    private static readonly SolidColorBrush SuitGoodFill = CreateFrozenBrush(230, 243, 247);
+    private static readonly SolidColorBrush SuitGoodBorder = CreateFrozenBrush(195, 224, 234);
+    private static readonly SolidColorBrush SuitGoodInk = CreateFrozenBrush(14, 90, 111);
+    private static readonly SolidColorBrush SuitCautionBorder = CreateFrozenBrush(238, 210, 165);
+    private static readonly SolidColorBrush SuitUnsuitableFill = CreateFrozenBrush(253, 236, 233);
+    private static readonly SolidColorBrush SuitUnsuitableBorder = CreateFrozenBrush(243, 195, 188);
+    private static readonly SolidColorBrush SuitUnsuitableInk = CreateFrozenBrush(180, 67, 50);
+    private static readonly SolidColorBrush SuitUnknownFill = CreateFrozenBrush(238, 243, 245);
+    private static readonly SolidColorBrush SuitUnknownBorder = CreateFrozenBrush(218, 227, 231);
+    private static readonly SolidColorBrush SuitUnknownInk = CreateFrozenBrush(90, 112, 124);
     private enum BadgeTone { Ok, Error, Warn, Info, Muted }
     private sealed record ConnRowItem(string Subject, string Family, string Endpoint, string TcpState, string Verdict, string Fill, string Ink);
     private sealed record DropRowItem(string Time, string Subject, string Protocol, string Target, string Reason);
@@ -1255,6 +1267,35 @@ public partial class MainWindow : Window
         {
             NodeLocation.Text = "";
             NodeLocation.Visibility = Visibility.Collapsed;
+        }
+        if (!live)
+        {
+            NodeSuitabilityBadge.Visibility = Visibility.Collapsed;
+            NodeSuitabilityBadge.ToolTip = null;
+            NodeSuitabilityText.Text = "";
+        }
+        else
+        {
+            string badgeText = !string.IsNullOrWhiteSpace(_state.SuitabilityBadge)
+                ? _state.SuitabilityBadge
+                : L10n.T("正在评估节点…", "Evaluating node…", "Оценка узла…");
+            var (suitFill, suitBorder, suitInk) = _state.SuitabilityLevel switch
+            {
+                NodeSuitabilityLevel.Optimal => (OkFill, SuitOptimalBorder, OkInk),
+                NodeSuitabilityLevel.Good => (SuitGoodFill, SuitGoodBorder, SuitGoodInk),
+                NodeSuitabilityLevel.Caution => (WarnFill, SuitCautionBorder, WarnInk),
+                NodeSuitabilityLevel.Unsuitable => (SuitUnsuitableFill, SuitUnsuitableBorder, SuitUnsuitableInk),
+                _ => (SuitUnknownFill, SuitUnknownBorder, SuitUnknownInk)
+            };
+            NodeSuitabilityBadge.Background = suitFill;
+            NodeSuitabilityBadge.BorderBrush = suitBorder;
+            NodeSuitabilityText.Foreground = suitInk;
+            NodeSuitabilityText.Text = badgeText;
+            NodeSuitabilityBadge.ToolTip = !string.IsNullOrWhiteSpace(_state.SuitabilityDetail)
+                ? _state.SuitabilityDetail
+                : badgeText;
+            NodeSuitabilityBadge.Visibility = Visibility.Visible;
+            AutomationProperties.SetName(NodeSuitabilityBadge, badgeText);
         }
     }
 
@@ -3257,6 +3298,8 @@ public partial class MainWindow : Window
         _updating = true;
         _pendingUpdate = null;
         ApplyUpdate.Visibility = ReleaseNotes.Visibility = SidebarUpdatePanel.Visibility = Visibility.Collapsed;
+        UpdateProgress.IsIndeterminate = true;
+        UpdateProgress.Value = 0;
         UpdateProgress.Visibility = Visibility.Visible;
         UpdateStatus.Text = L10n.T("正在检查更新…", "Checking for updates…", "Проверка обновлений…");
         UpdateActions();
@@ -3288,6 +3331,8 @@ public partial class MainWindow : Window
         {
             _updating = false;
             UpdateProgress.Visibility = Visibility.Collapsed;
+            UpdateProgress.IsIndeterminate = true;
+            UpdateProgress.Value = 0;
             if (!_exiting) UpdateActions();
         }
     }
@@ -3303,6 +3348,10 @@ public partial class MainWindow : Window
             L10n.T("自动更新", "Auto Update", "Автообновление"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
         _updating = true;
+        UpdateProgress.Minimum = 0;
+        UpdateProgress.Maximum = 100;
+        UpdateProgress.Value = 0;
+        UpdateProgress.IsIndeterminate = true;
         UpdateProgress.Visibility = Visibility.Visible;
         UpdateStatus.Text = L10n.T("正在准备下载更新…", "Preparing update download…", "Подготовка к загрузке обновления…");
         if (SidebarUpdatePanel.Visibility == Visibility.Visible) SidebarUpdateButton.Content = L10n.T("更新中…", "Updating…", "Обновл…");
@@ -3310,7 +3359,22 @@ public partial class MainWindow : Window
         try
         {
             var prepared = await _controller.PrepareUpdateAsync(update,
-                status => Dispatcher.InvokeAsync(() => { if (!_exiting) UpdateStatus.Text = status; }));
+                (UpdateProgress p) => Dispatcher.InvokeAsync(() =>
+                {
+                    if (_exiting) return;
+                    UpdateStatus.Text = p.Status;
+                    if (p.Percent is double pct)
+                    {
+                        UpdateProgress.IsIndeterminate = false;
+                        UpdateProgress.Minimum = 0;
+                        UpdateProgress.Maximum = 100;
+                        UpdateProgress.Value = Math.Clamp(pct, 0, 100);
+                    }
+                    else
+                    {
+                        UpdateProgress.IsIndeterminate = true;
+                    }
+                }));
             if (_exiting) return;
             _controller.LaunchUpdate(prepared);
             _exiting = true;
@@ -3338,6 +3402,8 @@ public partial class MainWindow : Window
             {
                 _updating = false;
                 UpdateProgress.Visibility = Visibility.Collapsed;
+                UpdateProgress.IsIndeterminate = true;
+                UpdateProgress.Value = 0;
                 SidebarUpdateButton.Content = L10n.T("更新", "Update", "Обновить");
                 UpdateActions();
             }
@@ -3846,6 +3912,9 @@ public partial class MainWindow : Window
                 AsnTier = ExitPolicy.TierResidentialIsp,
                 Asn = 64512,
                 AsnOrg = "Example Telecommunications Inc.",
+                SuitabilityLevel = NodeSuitabilityLevel.Optimal,
+                SuitabilityBadge = L10n.T("适合使用 · 原生住宅", "Recommended · Native Residential", "Подходит · Нативный резидентный"),
+                SuitabilityDetail = L10n.T("Claude 节点适用度评估：适合使用 · 原生住宅", "Claude Node Suitability: Recommended · Native Residential", "Пригодность узла для Claude: Подходит · Нативный резидентный"),
                 ClaudeCodeAllowed = 4,
                 ClaudeCodeInvalid = 1,
                 ChildLeakCount = 2,

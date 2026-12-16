@@ -1080,7 +1080,11 @@ public sealed partial class DesktopController : IDisposable
         return await AppUpdater.CheckAsync(tunnelPort, localProxy?.Port, linked.Token);
     }
 
-    public async Task<PreparedUpdate> PrepareUpdateAsync(UpdateCheckResult update, Action<string>? progress = null,
+    public Task<PreparedUpdate> PrepareUpdateAsync(UpdateCheckResult update, Action<string>? progress = null,
+        CancellationToken token = default) =>
+        PrepareUpdateAsync(update, progress is null ? null : (Action<UpdateProgress>)(p => progress(p.Status)), token);
+
+    public async Task<PreparedUpdate> PrepareUpdateAsync(UpdateCheckResult update, Action<UpdateProgress>? progress,
         CancellationToken token = default)
     {
         if (ClaudePackage.Running() || ClaudePackage.CodeRunning(ClaudeCode.ParseExtraPaths(Settings.ClaudeCodePaths)))

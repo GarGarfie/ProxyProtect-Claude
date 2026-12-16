@@ -36,6 +36,32 @@ internal static class ClaudePackage
         finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(buffer); }
     }
 
+    internal static string[] InstalledMsixDirectories()
+    {
+        uint count = 0, chars = 0;
+        if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, 0, ref chars, 0) != 122 ||
+            count is < 1 or > 64 || chars is < 1 or > 32768)
+            return [];
+        var names = Marshal.AllocHGlobal(checked((int)count * IntPtr.Size));
+        var buffer = Marshal.AllocHGlobal(checked((int)chars * 2));
+        try
+        {
+            if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, names, ref chars, buffer) != 0 || count == 0)
+                return [];
+            string winApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+            var dirs = new List<string>((int)count);
+            for (int i = 0; i < (int)count; i++)
+            {
+                string? full = Marshal.PtrToStringUni(Marshal.ReadIntPtr(names, i * IntPtr.Size));
+                if (!string.IsNullOrEmpty(full) && !full.Contains('\\') && !full.Contains('/') && !full.Contains("..", StringComparison.Ordinal))
+                    dirs.Add(Path.Combine(winApps, full));
+            }
+            return [.. dirs];
+        }
+        catch { return []; }
+        finally { Marshal.FreeHGlobal(names); Marshal.FreeHGlobal(buffer); }
+    }
+
     private static string? CurrentNonMsix()
     {
         try

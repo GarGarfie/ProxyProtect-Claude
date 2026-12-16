@@ -967,7 +967,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         Check(emitted.Count == 0 && routeEnv.RouteCalls == 1,
             "backoff ticks must emit ZERO Switching updates and make ZERO retry calls");
 
-        // Advance to 5000ms: silent retry #1 -> fails -> 10s backoff, ZERO Switching emitted via update callback
+        // Advance to 5000ms: silent retry #1 -> fails -> 15s backoff, ZERO Switching emitted via update callback
         now += 1000;
         var retry1 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
         Check(retry1.State == GuardState.Blocked && retry1.Reason == "路由表校验失败（模拟）" &&
@@ -975,35 +975,49 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
             "silent retry #1 on same failing rev must emit ZERO Switching flaps");
         emitted.Clear();
 
-        // At +5000ms (still inside 10s backoff): zero retry, zero Switching
-        now += 5000;
-        var midBackoff = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(midBackoff.State == GuardState.Blocked && routeEnv.RouteCalls == 2 && emitted.Count == 0,
-            "10s progressive backoff was not honored");
+        // At +14500ms (still inside 15s backoff): zero retry, zero Switching
+        now += 14500;
+        var midBackoff15 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(midBackoff15.State == GuardState.Blocked && routeEnv.RouteCalls == 2 && emitted.Count == 0,
+            "15s progressive backoff was not honored");
 
-        // At +10000ms: silent retry #2 -> fails -> 15s cap, ZERO Switching
-        now += 5000;
+        // At +15000ms: silent retry #2 -> fails -> 30s backoff, ZERO Switching
+        now += 500;
         var retry2 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
         Check(retry2.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && !emitted.Contains(GuardState.Switching),
             "silent retry #2 on same failing rev must emit ZERO Switching flaps");
+        emitted.Clear();
 
-        // At +14500ms (inside 15s cap): still Blocked, zero retry
-        now += 14500;
-        var nearCap = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
-        Check(nearCap.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && emitted.Count == 0,
-            "15s progressive backoff cap was not honored");
+        // At +29500ms (still inside 30s backoff): zero retry, zero Switching
+        now += 29500;
+        var midBackoff30 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(midBackoff30.State == GuardState.Blocked && routeEnv.RouteCalls == 3 && emitted.Count == 0,
+            "30s progressive backoff was not honored");
 
-        // At +15000ms: silent retry #3 -> fails -> remains capped at 15s
+        // At +30000ms: silent retry #3 -> fails -> 60s cap, ZERO Switching
         now += 500;
         var retry3 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
         Check(retry3.State == GuardState.Blocked && routeEnv.RouteCalls == 4 && !emitted.Contains(GuardState.Switching),
-            "silent retry #3 failed or flapped");
-        now += 15000;
+            "silent retry #3 on same failing rev must emit ZERO Switching flaps");
+        emitted.Clear();
+
+        // At +59500ms (inside 60s cap): still Blocked, zero retry
+        now += 59500;
+        var nearCap = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(nearCap.State == GuardState.Blocked && routeEnv.RouteCalls == 4 && emitted.Count == 0,
+            "60s progressive backoff cap was not honored");
+
+        // At +60000ms: silent retry #4 -> fails -> remains capped at 60s
+        now += 500;
         var retry4 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
         Check(retry4.State == GuardState.Blocked && routeEnv.RouteCalls == 5 && !emitted.Contains(GuardState.Switching),
-            "backoff exceeded 15s cap");
+            "silent retry #4 failed or flapped");
+        now += 60000;
+        var retry5 = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
+        Check(retry5.State == GuardState.Blocked && routeEnv.RouteCalls == 6 && !emitted.Contains(GuardState.Switching),
+            "backoff exceeded 60s cap");
 
-        // Switching to a different working node during active 15s backoff clears backoff immediately (no clock advance!)
+        // Switching to a different working node during active 60s backoff clears backoff immediately (no clock advance!)
         routeEnv.RouteFailure = null;
         routeEnv.Node = "B";
         var switched = await routeSession.Step(new(), false, true, false, CaptureUpdate, default);
@@ -1331,6 +1345,444 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
             "IdentityOk recovery must reach Protected after adoption");
     }
     Console.WriteLine("PASS MSIX cold-chain signature fallback predicate and Session IdentityOk mismatch backoff");
+
+    // v1.1.5: Game/anti-cheat zero-OpenProcess scoping, prefer_ipv4 VPN DNS, exit location events, update progress
+    {
+        // (1) ProcessHygiene.BuildScopedProcessTree never opens handles to unrelated game/anti-cheat processes
+        var desktopExe = @"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
+        var codeExe = @"C:\Tools\claude-cli.exe";
+        var unrelatedOnly = new List<ProcessHygiene.RawProcessEntry>
+        {
+            new(1001, 4, "NBA2K25.exe"),
+            new(1002, 1001, "EasyAntiCheat_EOS.exe"),
+            new(1003, 4, "steam.exe"),
+            new(1004, 4, "chrome.exe")
+        };
+        var queriedNoClaude = new List<int>();
+        var emptyTree = ProcessHygiene.BuildScopedProcessTree(
+            unrelatedOnly, desktopExe, [codeExe],
+            pid => { queriedNoClaude.Add(pid); return null; },
+            pid => { queriedNoClaude.Add(pid); return null; });
+        Check(emptyTree.Count == 0 && queriedNoClaude.Count == 0,
+            "BuildScopedProcessTree must return empty with ZERO resolver calls when no Claude process exists");
+
+        var t0 = new DateTime(2026, 4, 1, 12, 0, 0, DateTimeKind.Utc);
+        var mixedEntries = new List<ProcessHygiene.RawProcessEntry>(unrelatedOnly)
+        {
+            new(2000, 4, "Claude.exe"),
+            new(2001, 2000, "node.exe"),
+            new(2002, 2001, "python.exe"),
+            new(2003, 2000, "reused-pid.exe"),
+            new(3000, 4, "claude-cli.exe"),
+            new(3001, 3000, "spoofed-child.exe")
+        };
+        var imageMap = new Dictionary<int, string>
+        {
+            [2000] = desktopExe,
+            [2001] = @"C:\Program Files\nodejs\node.exe",
+            [2002] = @"C:\Python312\python.exe",
+            [2003] = @"C:\Temp\reused-pid.exe",
+            [3000] = @"C:\Untrusted\claude-cli.exe",
+            [3001] = @"C:\Untrusted\spoofed-child.exe"
+        };
+        var startMap = new Dictionary<int, DateTime>
+        {
+            [2000] = t0,
+            [2001] = t0.AddSeconds(1),
+            [2002] = t0.AddSeconds(2),
+            [2003] = t0.AddSeconds(-10), // predates parent by > 2s -> PID reuse guard
+            [3000] = t0,
+            [3001] = t0.AddSeconds(1)
+        };
+        var queriedMixed = new HashSet<int>();
+        var scopedTree = ProcessHygiene.BuildScopedProcessTree(
+            mixedEntries, desktopExe, [codeExe],
+            pid => { queriedMixed.Add(pid); return imageMap.TryGetValue(pid, out var p) ? p : null; },
+            pid => { queriedMixed.Add(pid); return startMap.TryGetValue(pid, out var s) ? s : null; });
+        var scopedPids = scopedTree.Select(n => n.Pid).OrderBy(x => x).ToArray();
+        Check(scopedPids.SequenceEqual([2000, 2001, 2002]),
+            $"BuildScopedProcessTree returned unexpected PIDs: [{string.Join(",", scopedPids)}]");
+        foreach (int untouched in new[] { 1001, 1002, 1003, 1004, 3001 })
+            Check(!queriedMixed.Contains(untouched),
+                $"BuildScopedProcessTree must NOT call OpenProcess/resolver on unrelated/unverified PID {untouched}");
+
+        // (1b) ProcessHygiene.BuildRelevantSnapshots skips non-Claude crashpad_handler & NEVER opens parent game/launcher processes
+        var relImages = new Dictionary<int, string>
+        {
+            [4000] = @"C:\Program Files (x86)\Steam\steam.exe",
+            [4001] = @"C:\Program Files (x86)\Steam\bin\crashpad_handler.exe",
+            [4010] = @"C:\Program Files\2K\NBA2K25.exe",
+            [4011] = @"C:\Program Files\2K\crashpad-handler.exe",
+            [5000] = desktopExe,
+            [5001] = @"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\chrome-native-host.exe"
+        };
+        var relStarts = new Dictionary<int, DateTime>
+        {
+            [4000] = t0, [4001] = t0, [4010] = t0, [4011] = t0, [5000] = t0, [5001] = t0.AddSeconds(1)
+        };
+        var relParents = new Dictionary<int, int>
+        {
+            [4001] = 4000, [4011] = 4010, [5000] = 900, [5001] = 5000
+        };
+        var relImageQueries = new HashSet<int>();
+        var relDeepQueries = new HashSet<int>();
+        var relevantSnaps = ProcessHygiene.BuildRelevantSnapshots(
+            [
+                (4000, "steam"),
+                (4001, "crashpad_handler"),
+                (4010, "NBA2K25"),
+                (4011, "crashpad-handler"),
+                (5000, "Claude"),
+                (5001, "chrome-native-host")
+            ],
+            desktopExe,
+            pid => { relImageQueries.Add(pid); return relImages.TryGetValue(pid, out var p) ? p : null; },
+            pid => { relDeepQueries.Add(pid); return relStarts.TryGetValue(pid, out var s) ? s : null; },
+            pid => { relDeepQueries.Add(pid); return ""; },
+            pid => { relDeepQueries.Add(pid); return relParents.TryGetValue(pid, out var p) ? p : null; });
+        var relevantPids = relevantSnaps.Select(s => s.Pid).OrderBy(x => x).ToArray();
+        Check(relevantPids.SequenceEqual([5000, 5001]),
+            $"BuildRelevantSnapshots must capture only verified Claude root/helpers: [{string.Join(",", relevantPids)}]");
+        Check(!relImageQueries.Contains(4000) && !relImageQueries.Contains(4010) && !relImageQueries.Contains(900),
+            "BuildRelevantSnapshots must NEVER open parent game/launcher/explorer processes");
+        Check(!relDeepQueries.Contains(4000) && !relDeepQueries.Contains(4001) &&
+              !relDeepQueries.Contains(4010) && !relDeepQueries.Contains(4011),
+            "BuildRelevantSnapshots must NOT query start/cmdline/ppid on non-Claude crashpad_handler or its parent");
+
+        // (2) TrafficMonitor Toolhelp32 candidate pre-filter (including pre-protection empty claudePath & MSIX helpers)
+        var preProtectCandidates = TrafficMonitor.BuildCandidateExeNames("");
+        var preProtectPids = new Dictionary<int, string>
+        {
+            [100] = "NBA2K25.exe",
+            [101] = "EasyAntiCheat_EOS.exe",
+            [102] = "steam.exe",
+            [103] = "chrome.exe",
+            [210] = "chrome-native-host.exe",
+            [211] = "github-mcp-server.exe",
+            [212] = "crashpad-handler.exe",
+            [213] = "crashpad_handler.exe",
+            [214] = "claude-make-data-folder.exe",
+            [215] = "cowork-svc.exe",
+            [216] = "Update.exe",
+            [217] = "claude-ssh-agent.exe"
+        };
+        foreach (int gamePid in new[] { 100, 101, 102, 103 })
+            Check(!TrafficMonitor.ShouldInspectPid(gamePid, 0, preProtectPids, preProtectCandidates),
+                $"Pre-protection ShouldInspectPid must skip unrelated PID {gamePid}");
+        foreach (int helperPid in new[] { 210, 211, 212, 213, 214, 215, 216, 217 })
+            Check(TrafficMonitor.ShouldInspectPid(helperPid, 0, preProtectPids, preProtectCandidates),
+                $"Pre-protection ShouldInspectPid must fail-closed inspect known Claude helper PID {helperPid}");
+        _ = ClaudePackage.InstalledMsixDirectories(); // must never throw non-elevated
+
+        var candidates = TrafficMonitor.BuildCandidateExeNames(
+            desktopExe,
+            allowedClaudeCode: [codeExe],
+            blockedClaudeCode: [@"C:\Bad\claude-bad.exe"],
+            packageHelperNames: ["custom-helper.exe"]);
+        var pidNames = new Dictionary<int, string>
+        {
+            [100] = "NBA2K25.exe",
+            [101] = "EasyAntiCheat_EOS.exe",
+            [102] = "steam.exe",
+            [200] = "Claude.exe",
+            [201] = "sing-box.exe",
+            [202] = "claude-cli.exe",
+            [203] = "claude-bad.exe",
+            [204] = "custom-helper.exe",
+            [300] = "reused-game.exe"
+        };
+        Check(!TrafficMonitor.ShouldInspectPid(100, 201, pidNames, candidates) &&
+              !TrafficMonitor.ShouldInspectPid(101, 201, pidNames, candidates) &&
+              !TrafficMonitor.ShouldInspectPid(102, 201, pidNames, candidates),
+            "TrafficMonitor.ShouldInspectPid must skip unrelated game/anti-cheat processes");
+        foreach (int candPid in new[] { 200, 201, 202, 203, 204 })
+            Check(TrafficMonitor.ShouldInspectPid(candPid, 201, pidNames, candidates),
+                $"TrafficMonitor.ShouldInspectPid must inspect candidate PID {candPid}");
+        Check(TrafficMonitor.ShouldInspectPid(300, workerPid: 300, pidNames, candidates),
+            "TrafficMonitor.ShouldInspectPid must ALWAYS inspect active workerPid for PID-reuse detection");
+        Check(TrafficMonitor.ShouldInspectPid(999, 201, pidNames, candidates),
+            "TrafficMonitor.ShouldInspectPid must fail-closed (inspect) for raced PID absent from snapshot");
+        Check(TrafficMonitor.ShouldInspectPid(100, 201, null, candidates),
+            "TrafficMonitor.ShouldInspectPid must fail-closed (inspect) when Toolhelp32 snapshot is unavailable");
+
+        // (3) VpnInterface sing-box DNS prefers IPv4
+        var vpnSnap = new ProxySnapshot
+        {
+            Mode = "VPN",
+            Node = "utun0",
+            Port = 0,
+            ApiPort = 0,
+            Revision = "vpn-rev",
+            Outbound = new JsonObject { ["type"] = "direct", ["bind_interface"] = "utun0" },
+            UpstreamMode = "interface",
+            AdapterName = "utun0"
+        };
+        var vpnCfg = Tunnel.Configuration(vpnSnap, null, 34567, "");
+        Check(vpnCfg["dns"]?["strategy"]?.ToString() == "prefer_ipv4" &&
+              vpnCfg["route"]?["default_domain_resolver"]?.ToString() == "doh-cf",
+            "VpnInterface sing-box config must set dns.strategy = prefer_ipv4 with default_domain_resolver = doh-cf");
+
+        // (4) Recent Events localized exit location & Storage country extraction compatibility
+        try
+        {
+            L10n.SetLanguage(AppLanguage.Zh);
+            Check(LocationFormatter.CityName("Ankara") == "安卡拉" &&
+                  LocationFormatter.CityName("Izmir") == "伊兹密尔" &&
+                  LocationFormatter.CityName("İzmir") == "伊兹密尔" &&
+                  LocationFormatter.CityName("Antalya") == "安塔利亚" &&
+                  LocationFormatter.CityName("Helsinki") == "赫尔辛基" &&
+                  LocationFormatter.CityName("Prague") == "布拉格" &&
+                  LocationFormatter.CityName("Moscow") == "莫斯科" &&
+                  LocationFormatter.CityName("Nuremberg") == "纽伦堡" &&
+                  LocationFormatter.CityName("Falkenstein") == "法尔肯施泰因",
+                "LocationFormatter Zh city map missing expected entries");
+            L10n.SetLanguage(AppLanguage.Ru);
+            Check(LocationFormatter.CityName("Ankara") == "Анкара" &&
+                  LocationFormatter.CityName("Helsinki") == "Хельсинки" &&
+                  LocationFormatter.CityName("Prague") == "Прага" &&
+                  LocationFormatter.CityName("Moscow") == "Москва",
+                "LocationFormatter Ru city map missing expected entries");
+
+            L10n.SetLanguage(AppLanguage.Zh);
+            var trTracker = new ExitTracker();
+            var trLogs = new List<(string Status, string Reason)>();
+            var trDash = new Dashboard(GuardState.Protected, "ok", "Rule", "Node-TR", "1.1.1.1", "TR",
+                DateTime.Now, true, true, true, false) { NodeKey = "node-tr", Location = "土耳其 · 安卡拉" };
+            trTracker.Observe(trDash, (s, r) => trLogs.Add((s, r)));
+            Check(trLogs.Count == 1 &&
+                  trLogs[0].Status == "出口记录" &&
+                  trLogs[0].Reason == "出口 1.1.1.1  TR  土耳其 · 安卡拉",
+                $"ExitTracker localized exit event mismatch: {trLogs.FirstOrDefault().Reason}");
+            Check(ExitTracker.RecordedIp(new LogEntry(DateTime.Now, trLogs[0].Status, trLogs[0].Reason)) == "1.1.1.1",
+                "ExitTracker.RecordedIp must parse IP from localized exit record");
+
+            Check(Storage.TryExtractCountryCode("出口 1.1.1.1  TR  土耳其 · 安卡拉") == "TR" &&
+                  Storage.TryExtractCountryCode("出口 1.1.1.1  TR(土耳其)") == "TR" &&
+                  Storage.TryExtractCountryCode("出口 1.1.1.1  TR（土耳其）") == "TR" &&
+                  Storage.TryExtractCountryCode("出口 1.1.1.1  TR·土耳其") == "TR" &&
+                  Storage.TryExtractCountryCode("Exit 1.1.1.1  US  United States · San Jose") == "US" &&
+                  Storage.TryExtractCountryCode("出口 1.1.1.1  USA  United States") is null,
+                "Storage.TryExtractCountryCode failed on expected country token formats");
+
+            var exitStoreDir = Directory.CreateTempSubdirectory("rp-exitloc-test-");
+            try
+            {
+                var exitStore = new Storage(exitStoreDir.FullName);
+                exitStore.Append(trLogs[0].Status, trLogs[0].Reason);
+                var countries = exitStore.RecentExitCountries(7);
+                Check(countries.Count == 1 && countries[0].Country == "TR",
+                    "Storage.RecentExitCountries failed to parse new localized exit record");
+            }
+            finally { try { exitStoreDir.Delete(recursive: true); } catch { } }
+
+            // (5) UpdateProgress record & AppUpdater.FormatDownloadProgress in Zh/En/Ru
+            var pIndet = new UpdateProgress("loading");
+            var pDet = new UpdateProgress("downloading", 52.5);
+            Check(pIndet.Percent is null && pDet.Percent == 52.5 && pDet.Status == "downloading",
+                "UpdateProgress record fields mismatch");
+
+            long total41 = (long)Math.Round(41.2 * 1024 * 1024);
+            long recv21 = (long)Math.Round(21.4 * 1024 * 1024);
+            double speedMb = 2.5 * 1024 * 1024;
+            double speedKb = 512.0 * 1024;
+
+            L10n.SetLanguage(AppLanguage.Zh);
+            string zhMb = AppUpdater.FormatDownloadProgress(recv21, total41, speedMb);
+            string zhKb = AppUpdater.FormatDownloadProgress(recv21, total41, speedKb);
+            string zhUnk = AppUpdater.FormatDownloadProgress(recv21, null, speedMb);
+            string zhZero = AppUpdater.FormatDownloadProgress(recv21, total41, 0);
+            Check(zhMb.Contains("52%", StringComparison.Ordinal) &&
+                  zhMb.Contains("21.4 / 41.2 MB", StringComparison.Ordinal) &&
+                  zhMb.Contains("2.5 MB/s", StringComparison.Ordinal),
+                $"Zh MB/s progress format mismatch: {zhMb}");
+            Check(zhKb.Contains("512.0 KB/s", StringComparison.Ordinal),
+                $"Zh KB/s progress format mismatch: {zhKb}");
+            Check(zhUnk.Contains("21.4 MB", StringComparison.Ordinal) &&
+                  zhUnk.Contains("2.5 MB/s", StringComparison.Ordinal) &&
+                  !zhUnk.Contains('%'),
+                $"Zh unknown-total progress format mismatch: {zhUnk}");
+            Check(!zhZero.Contains("MB/s", StringComparison.Ordinal) && !zhZero.Contains("KB/s", StringComparison.Ordinal),
+                $"Zh zero-speed progress should omit speed unit: {zhZero}");
+
+            L10n.SetLanguage(AppLanguage.En);
+            string enMb = AppUpdater.FormatDownloadProgress(recv21, total41, speedMb);
+            Check(enMb.Contains("Downloading update (52%, 21.4 / 41.2 MB, 2.5 MB/s)", StringComparison.Ordinal),
+                $"En MB/s progress format mismatch: {enMb}");
+
+            L10n.SetLanguage(AppLanguage.Ru);
+            string ruMb = AppUpdater.FormatDownloadProgress(recv21, total41, speedMb);
+            Check(ruMb.Contains("Загрузка обновления (52%, 21.4 / 41.2 MB, 2.5 MB/s)", StringComparison.Ordinal),
+                $"Ru MB/s progress format mismatch: {ruMb}");
+
+            // (5b) DownloadSpeedEstimator: no 1ms initial/final burst spike; safe NaN/Infinity/negative handling
+            var est = new AppUpdater.DownloadSpeedEstimator();
+            Check(est.Sample(1, 81920, completed: false) == 0,
+                "Initial 1ms buffered chunk must NOT produce a fake speed spike");
+            double steady1 = est.Sample(200, 524288, completed: false); // 512 KB in 200ms = 2.5 MB/s
+            Check(Math.Abs(steady1 - 2.5 * 1024 * 1024) < 1.0,
+                $"Expected steady 2.5 MB/s after >=150ms window, got {steady1}");
+            double steady2 = est.Sample(400, 1048576, completed: false); // +512 KB in 200ms = 2.5 MB/s
+            Check(Math.Abs(steady2 - 2.5 * 1024 * 1024) < 1.0,
+                $"Expected EMA steady 2.5 MB/s, got {steady2}");
+            double finalSpike = est.Sample(401, 1130496, completed: true); // +80 KB in 1ms final chunk
+            Check(Math.Abs(finalSpike - 2.5 * 1024 * 1024) < 1.0,
+                $"Final 1ms completion chunk must NOT spike smoothed speed: {finalSpike}");
+
+            var fastEst = new AppUpdater.DownloadSpeedEstimator();
+            double fastDone = fastEst.Sample(80, 409600, completed: true); // 400 KiB in 80ms = 5,120,000 B/s
+            Check(Math.Abs(fastDone - 5_120_000.0) < 1.0,
+                $"Completed download >=50ms should compute overall speed, got {fastDone}");
+            var tinyEst = new AppUpdater.DownloadSpeedEstimator();
+            Check(tinyEst.Sample(10, 4096, completed: true) == 0,
+                "Instant <50ms completed download should suppress noisy speed burst");
+
+            L10n.SetLanguage(AppLanguage.En);
+            foreach (double badBps in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, -1024.0 })
+            {
+                string badFmt = AppUpdater.FormatDownloadProgress(recv21, total41, badBps);
+                Check(!badFmt.Contains("NaN", StringComparison.Ordinal) &&
+                      !badFmt.Contains("Infinity", StringComparison.Ordinal) &&
+                      !badFmt.Contains("MB/s", StringComparison.Ordinal) &&
+                      !badFmt.Contains("KB/s", StringComparison.Ordinal),
+                    $"Invalid bps ({badBps}) leaked into progress string: {badFmt}");
+            }
+
+            // (6) Node Suitability multi-factor evaluation & LocationFormatter.ResolveCountryCode
+            Check(LocationFormatter.ResolveCountryCode("uk") == "GB" &&
+                  LocationFormatter.ResolveCountryCode("us") == "US" &&
+                  LocationFormatter.ResolveCountryCode("XX") == "" &&
+                  LocationFormatter.ResolveCountryCode("T1") == "" &&
+                  LocationFormatter.ResolveCountryCode(null, "Japan") == "JP" &&
+                  LocationFormatter.ResolveCountryCode(null, "Türkiye") == "TR" &&
+                  LocationFormatter.ResolveCountryCode(null, "United Kingdom") == "GB" &&
+                  LocationFormatter.ResolveCountryCode("XX", "Germany") == "DE" &&
+                  LocationFormatter.ResolveCountryCode("", "") == "",
+                "LocationFormatter.ResolveCountryCode normalization mismatch");
+
+            L10n.SetLanguage(AppLanguage.Zh);
+            // Unknown (querying / missing IP or country)
+            var sUnkIp = ExitPolicy.EvaluateSuitability("", "US", "", "", 0, "", null, "", false);
+            var sUnkCc = ExitPolicy.EvaluateSuitability("1.1.1.1", "", "", "", 0, "", null, "", false);
+            Check(sUnkIp.Level == NodeSuitabilityLevel.Unknown && sUnkIp.BadgeText == "正在评估节点…" &&
+                  sUnkCc.Level == NodeSuitabilityLevel.Unknown && sUnkCc.DetailTooltip.Length > 0,
+                $"Unknown suitability mismatch: {sUnkIp.BadgeText}");
+
+            // Unsuitable (Red): unsupported region (Claude or RawGeo), 403, MITM, Tor/Compromised, abuse>=5 / risk>=85
+            var sUnsupClaude = ExitPolicy.EvaluateSuitability("1.1.1.1", "HK", "AS3462", "ISP", 200, "", null, "", false);
+            Check(sUnsupClaude.Level == NodeSuitabilityLevel.Unsuitable && sUnsupClaude.BadgeText == "不建议使用 · 地区受限",
+                $"Unsupported claude country mismatch: {sUnsupClaude.BadgeText}");
+            var sUnsupRawGeo = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "HK", NetworkType: "Residential", HasProfile: true), "", false);
+            Check(sUnsupRawGeo.Level == NodeSuitabilityLevel.Unsuitable && sUnsupRawGeo.BadgeText == "不建议使用 · 地区受限",
+                $"Unsupported RawGeo country (US vs HK) must be Unsuitable: {sUnsupRawGeo.BadgeText}");
+            var s403 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 403, "", null, "", false);
+            Check(s403.Level == NodeSuitabilityLevel.Unsuitable && s403.BadgeText == "不建议使用 · 403 访问受限",
+                $"HTTP 403 suitability mismatch: {s403.BadgeText}");
+            var sMitm = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "Suspicious TLS", null, "", false);
+            Check(sMitm.Level == NodeSuitabilityLevel.Unsuitable && sMitm.BadgeText == "不建议使用 · TLS 证书异常",
+                $"MITM suitability mismatch: {sMitm.BadgeText}");
+            var sTor = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", Tor: true, HasProfile: true), "", false);
+            var sComp = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", Compromised: true, HasProfile: true), "", false);
+            Check(sTor.Level == NodeSuitabilityLevel.Unsuitable && sTor.BadgeText == "不建议使用 · 高危风险 IP" &&
+                  sComp.Level == NodeSuitabilityLevel.Unsuitable && sComp.BadgeText == "不建议使用 · 高危风险 IP",
+                $"Tor/Compromised suitability mismatch: {sTor.BadgeText} / {sComp.BadgeText}");
+            var sAbuse5 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", AbuseCount: 5, HasProfile: true), "", false);
+            var sRisk85 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", RiskScore: 85, HasProfile: true), "", false);
+            Check(sAbuse5.Level == NodeSuitabilityLevel.Unsuitable && sAbuse5.BadgeText == "不建议使用 · 不良记录较多" &&
+                  sRisk85.Level == NodeSuitabilityLevel.Unsuitable && sRisk85.BadgeText == "不建议使用 · 不良记录较多",
+                $"High abuse/risk suitability mismatch: {sAbuse5.BadgeText} / {sRisk85.BadgeText}");
+
+            // Caution (Amber): broadcast geo-mismatch, M247 high-risk DC, abuse 1..4 / risk 50..84 / scraper, proxy/vpn, unstable exit
+            var sBroadcast = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "JP", NetworkType: "Residential", HasProfile: true), "", false);
+            Check(sBroadcast.Level == NodeSuitabilityLevel.Caution && sBroadcast.BadgeText == "谨慎使用 · 广播/非原生 IP",
+                $"Broadcast geo-mismatch suitability mismatch: {sBroadcast.BadgeText}");
+            var sM247 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS9009", "M247 Europe S.R.L.", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Hosting", Hosting: true, HasProfile: true), "", false);
+            Check(sM247.Level == NodeSuitabilityLevel.Caution && sM247.BadgeText == "谨慎使用 · 共享机房",
+                $"M247 high-risk DC suitability mismatch: {sM247.BadgeText}");
+            var sAbuse2 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", AbuseCount: 2, HasProfile: true), "", false);
+            var sRisk60 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", RiskScore: 60, HasProfile: true), "", false);
+            var sScraper = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", Scraper: true, HasProfile: true), "", false);
+            Check(sAbuse2.Level == NodeSuitabilityLevel.Caution && sAbuse2.BadgeText == "谨慎使用 · 纯净度存疑" &&
+                  sRisk60.Level == NodeSuitabilityLevel.Caution && sRisk60.BadgeText == "谨慎使用 · 纯净度存疑" &&
+                  sScraper.Level == NodeSuitabilityLevel.Caution && sScraper.BadgeText == "谨慎使用 · 纯净度存疑",
+                $"Mixed purity suitability mismatch: {sAbuse2.BadgeText}");
+            var sVpn = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", Vpn: true, HasProfile: true), "", false);
+            var sProxy = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", Proxy: true, HasProfile: true), "", false);
+            Check(sVpn.Level == NodeSuitabilityLevel.Caution && sVpn.BadgeText == "谨慎使用 · 公开代理标记" &&
+                  sProxy.Level == NodeSuitabilityLevel.Caution && sProxy.BadgeText == "谨慎使用 · 公开代理标记",
+                $"Flagged VPN/Proxy suitability mismatch: {sVpn.BadgeText}");
+            var sUnstable = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", true, "48h内切换5个IP");
+            Check(sUnstable.Level == NodeSuitabilityLevel.Caution && sUnstable.BadgeText == "谨慎使用 · 出口频繁变动",
+                $"Unstable exit suitability mismatch: {sUnstable.BadgeText}");
+
+            // Optimal (Green): native residential, UK/GB equivalence, native business, wireless, fallback ISP
+            var sNativeRes = ExitPolicy.EvaluateSuitability("1.1.1.1", "GB", "AS2856", "British Telecom", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "UK", NetworkType: "Residential", Hosting: false, AbuseCount: 0, HasProfile: true), "", false);
+            Check(sNativeRes.Level == NodeSuitabilityLevel.Optimal && sNativeRes.BadgeText == "适合使用 · 原生住宅" &&
+                  sNativeRes.EffectiveAsnTier == ExitPolicy.TierResidentialIsp &&
+                  sNativeRes.DetailTooltip.Contains("①") && sNativeRes.DetailTooltip.Contains("⑤"),
+                $"Native residential (GB/UK) suitability mismatch: {sNativeRes.BadgeText}");
+            var sNativeBiz = ExitPolicy.EvaluateSuitability("1.1.1.1", "JP", "AS2516", "KDDI", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "JP", NetworkType: "Business", HasProfile: true), "", false);
+            var sWireless = ExitPolicy.EvaluateSuitability("1.1.1.1", "JP", "AS9605", "NTT Docomo", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "JP", NetworkType: "Wireless", HasProfile: true), "", false);
+            var sFallbackIsp = ExitPolicy.EvaluateSuitability("1.1.1.1", "TW", "AS3462", "Chunghwa Telecom", 200, "", null, "", false);
+            Check(sNativeBiz.Level == NodeSuitabilityLevel.Optimal && sNativeBiz.BadgeText == "适合使用 · 原生商宽" &&
+                  sWireless.Level == NodeSuitabilityLevel.Optimal && sWireless.BadgeText == "适合使用 · 原生移动网络" &&
+                  sFallbackIsp.Level == NodeSuitabilityLevel.Optimal && sFallbackIsp.BadgeText == "适合使用 · 住宅/ISP",
+                $"Optimal ISP variants mismatch: {sNativeBiz.BadgeText} / {sWireless.BadgeText} / {sFallbackIsp.BadgeText}");
+
+            // Good (Teal): Hosting overriding unlisted/unknown ASN, Commercial Cloud, Standard Node
+            var sHostingOverride = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS49999", "Unknown Net Ltd", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Hosting", Hosting: true, AbuseCount: 0, HasProfile: true), "", false);
+            Check(sHostingOverride.Level == NodeSuitabilityLevel.Good && sHostingOverride.BadgeText == "可以使用 · 纯净机房" &&
+                  sHostingOverride.EffectiveAsnTier == ExitPolicy.TierCommercialDatacenter,
+                $"Hosting override on unlisted ASN mismatch: {sHostingOverride.BadgeText} / {sHostingOverride.EffectiveAsnTier}");
+            var sCloud = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "", null, "", false);
+            var sStd = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "", "", 200, "", null, "", false);
+            Check(sCloud.Level == NodeSuitabilityLevel.Good && sCloud.BadgeText == "可以使用 · 商业机房" &&
+                  sStd.Level == NodeSuitabilityLevel.Good && sStd.BadgeText == "可以使用 · 常规节点",
+                $"Good datacenter/standard variants mismatch: {sCloud.BadgeText} / {sStd.BadgeText}");
+
+            // En & Ru localization check
+            L10n.SetLanguage(AppLanguage.En);
+            var enOpt = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS7922", "Comcast", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", false);
+            var enCau = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS7922", "Comcast", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "DE", NetworkType: "Residential", HasProfile: true), "", false);
+            var enUns = ExitPolicy.EvaluateSuitability("1.1.1.1", "HK", "AS7922", "Comcast", 200, "", null, "", false);
+            Check(enOpt.BadgeText == "Recommended · Native Residential" && enOpt.DetailTooltip.Contains("Claude Node Suitability:") &&
+                  enCau.BadgeText == "Use with Caution · Non-Native / Broadcast" &&
+                  enUns.BadgeText == "Not Recommended · Unsupported Region",
+                $"En suitability localization mismatch: {enOpt.BadgeText} / {enCau.BadgeText} / {enUns.BadgeText}");
+
+            L10n.SetLanguage(AppLanguage.Ru);
+            var ruOpt = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS7922", "Comcast", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", false);
+            var ruGood = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
+                new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Hosting", Hosting: true, HasProfile: true), "", false);
+            Check(ruOpt.BadgeText == "Подходит · Нативный резидентный" && ruOpt.DetailTooltip.Contains("Оценка узла для Claude:") &&
+                  ruGood.BadgeText == "Допустимо · Чистый ДЦ",
+                $"Ru suitability localization mismatch: {ruOpt.BadgeText} / {ruGood.BadgeText}");
+        }
+        finally
+        {
+            L10n.SetLanguage(AppLanguage.Zh);
+        }
+    }
+    Console.WriteLine("PASS v1.1.5 game/anti-cheat process scoping, prefer_ipv4 VPN DNS, localized exit events and update progress");
 }
 NotificationIconCases.Run();
 Console.WriteLine("PASS notification icon ICO frames, desktop wiring and embedded PE manifest resources");

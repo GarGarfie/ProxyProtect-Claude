@@ -220,6 +220,20 @@ internal sealed class Storage
         return list;
     }
 
+    internal static string? TryExtractCountryCode(string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return null;
+        var parts = reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 3 || parts[0] is not ("出口" or "Exit" or "Выход"))
+            return null;
+        string token = parts[2];
+        if (token.Length < 2 || !char.IsAsciiLetter(token[0]) || !char.IsAsciiLetter(token[1]))
+            return null;
+        if (token.Length > 2 && token[2] is not ('(' or '（' or '·' or ',' or '-' or '/'))
+            return null;
+        return token[..2].ToUpperInvariant();
+    }
+
     internal IReadOnlyList<(DateTime Time, string Country)> RecentExitCountries(int days = 7)
     {
         long since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 30)).Ticks;
@@ -231,13 +245,8 @@ internal sealed class Storage
         var list = new List<(DateTime Time, string Country)>();
         while (rows.Read())
         {
-            string reason = rows.GetString(1);
-            var parts = reason.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length >= 3 && parts[0] is "出口" or "Exit" or "Выход" && parts[2].Length == 2 &&
-                char.IsAsciiLetter(parts[2][0]) && char.IsAsciiLetter(parts[2][1]))
-            {
-                list.Add((new DateTime(rows.GetInt64(0), DateTimeKind.Utc), parts[2].ToUpperInvariant()));
-            }
+            if (TryExtractCountryCode(rows.GetString(1)) is { } code)
+                list.Add((new DateTime(rows.GetInt64(0), DateTimeKind.Utc), code));
         }
         return list;
     }

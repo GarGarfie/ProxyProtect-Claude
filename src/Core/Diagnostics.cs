@@ -59,22 +59,55 @@ public sealed partial class DesktopController
                 if (incomingAlert.Length > 0 && !value.Alert.Contains(incomingAlert, StringComparison.Ordinal))
                     value = value with { Alert = value.Alert.Length > 0 ? value.Alert + " " + incomingAlert : incomingAlert };
                 string ipStabilityAlert = "";
-                if (value.TunnelOk && value.Ip.Length > 0)
+                if (value.TunnelOk)
                 {
                     var (asn, org) = session.LastExitNetwork();
-                    var (recentCountries, recentIps) = CachedExitHistory();
-                    var verdict = ExitPolicy.Evaluate(value.Ip, value.Country, asn, org,
-                        Settings.AllowedCountries, Settings.LockedExitIp, recentCountries);
-                    string asnTier = verdict.AsnTier != ExitPolicy.TierUnknown ? verdict.AsnTier : value.AsnTier;
-                    var alerts = new List<string>();
-                    if (value.Alert.Length > 0) alerts.Add(value.Alert);
-                    if (verdict.Violation && !Settings.AutoBlockUnsafeExit && !alerts.Contains(verdict.Reason))
-                        alerts.Add(verdict.Reason);
-                    if (verdict.GeoVelocityAlert.Length > 0 && !alerts.Contains(verdict.GeoVelocityAlert))
-                        alerts.Add(verdict.GeoVelocityAlert);
-                    var stability = ExitPolicy.EvaluateIpStability(value.Ip, recentIps);
-                    if (stability.Warning) ipStabilityAlert = stability.Summary;
-                    value = value with { AsnTier = asnTier, Alert = string.Join(" ", alerts) };
+                    var intel = session.LastExitIntel();
+                    int claudeStatus = session.LastClaudeStatus();
+                    string asnTier = value.AsnTier;
+                    string geoVelocityAlert = "";
+                    bool ipStabilityWarning = false;
+                    string ipStabilitySummary = "";
+                    if (value.Ip.Length > 0)
+                    {
+                        var (recentCountries, recentIps) = CachedExitHistory();
+                        var verdict = ExitPolicy.Evaluate(value.Ip, value.Country, asn, org,
+                            Settings.AllowedCountries, Settings.LockedExitIp, recentCountries);
+                        if (verdict.AsnTier != ExitPolicy.TierUnknown) asnTier = verdict.AsnTier;
+                        geoVelocityAlert = verdict.GeoVelocityAlert;
+                        var alerts = new List<string>();
+                        if (value.Alert.Length > 0) alerts.Add(value.Alert);
+                        if (verdict.Violation && !Settings.AutoBlockUnsafeExit && !alerts.Contains(verdict.Reason))
+                            alerts.Add(verdict.Reason);
+                        if (verdict.GeoVelocityAlert.Length > 0 && !alerts.Contains(verdict.GeoVelocityAlert))
+                            alerts.Add(verdict.GeoVelocityAlert);
+                        var stability = ExitPolicy.EvaluateIpStability(value.Ip, recentIps);
+                        ipStabilityWarning = stability.Warning;
+                        ipStabilitySummary = stability.Summary;
+                        if (stability.Warning) ipStabilityAlert = stability.Summary;
+                        value = value with { Alert = string.Join(" ", alerts) };
+                    }
+                    var suitability = ExitPolicy.EvaluateSuitability(
+                        value.Ip, value.Country, asn, org, claudeStatus, value.MitmWarning,
+                        intel, geoVelocityAlert, ipStabilityWarning, ipStabilitySummary);
+                    if (suitability.EffectiveAsnTier != ExitPolicy.TierUnknown)
+                        asnTier = suitability.EffectiveAsnTier;
+                    value = value with
+                    {
+                        AsnTier = asnTier,
+                        SuitabilityLevel = suitability.Level,
+                        SuitabilityBadge = suitability.BadgeText,
+                        SuitabilityDetail = suitability.DetailTooltip
+                    };
+                }
+                else
+                {
+                    value = value with
+                    {
+                        SuitabilityLevel = NodeSuitabilityLevel.Unknown,
+                        SuitabilityBadge = "",
+                        SuitabilityDetail = ""
+                    };
                 }
                 if (Current.DesktopPolicyActive != value.DesktopPolicyActive)
                     lock (auditCacheSync) desktopPolicyExpires = 0;
