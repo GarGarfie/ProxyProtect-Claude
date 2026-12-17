@@ -35,11 +35,11 @@
 
 ## Quick start
 
-> **Version note** Custom installation folders and protection for third-party apps and command-line tools are currently available only in builds from `main`. The v1.1.7 downloads do not include these features.
+> **v1.1.7 refresh** The updated installer adds a choice of installation folder and optional protection for third-party apps and command-line tools. Earlier v1.1.7 installations will not prompt for a same-version update. Quit Claude Desktop and Claude Code, then download the installer again and run it over your existing installation.
 
 1. **Install or run portable**
    - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.7-win-x64.exe`. The wizard installs the guard service and registers the app in Windows **Settings → Apps** for removal.
-   - **Development builds** let you choose the default folder (`C:\Program Files\ProxyProtect-Claude`) or a new, dedicated folder on a fixed local drive, such as `D:\ProxyProtect-Claude`. Upgrades default to the current folder.
+   - **Installation folder** — Keep the default (`C:\Program Files\ProxyProtect-Claude`) or choose a new, dedicated folder on a fixed local drive, such as `D:\ProxyProtect-Claude`. Upgrades default to the current folder.
    - **Portable:** Extract `ProxyProtect-Claude-1.1.7-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
 2. **Auto-detect or choose a proxy:** On first launch, the app probes running proxies automatically. You can also click **Auto-Detect Proxy** on the **Proxy** tab or choose one of the 5 modes manually.
 3. **Verify status and launch:** Once the dashboard shows green **Protected**, click **Launch Claude**, **Claude Code**, or **Safe Browser** in the top-right bar. Note: without the service installed, the app only provides diagnostics and does not block direct traffic.
