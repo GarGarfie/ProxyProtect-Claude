@@ -36,13 +36,11 @@
     <!-- Dashboard -->
     <sys:String x:Key="S_OpenProxySettings">Настройки прокси</sys:String>
     <sys:String x:Key="S_OpenSettings">Открыть настройки</sys:String>
-    <sys:String x:Key="S_ViewGuide">Инструкция проверки</sys:String>
-    <sys:String x:Key="S_GuideShort">Инструкция</sys:String>
     <sys:String x:Key="S_ServiceTitle">Фоновая служба защиты</sys:String>
     <sys:String x:Key="S_NotInstalled">Не установлена</sys:String>
     <sys:String x:Key="S_InstallServiceOneClick">Установить службу</sys:String>
     <sys:String x:Key="S_ServiceSettings">Настройки службы</sys:String>
-    <sys:String x:Key="S_ServiceSetupDesc">Портативная версия по умолчанию не устанавливает системную службу. Установите её для включения правил Windows WFP и доступа Claude через туннель.</sys:String>
+    <sys:String x:Key="S_ServiceSetupDesc">Служба защиты автоматически проверяет цифровую подпись Anthropic у Claude Desktop. Если Claude Desktop ещё не установлен, служба обнаружит и проверит его после установки.</sys:String>
     <sys:String x:Key="S_CleanOrphans">Очистить процессы</sys:String>
     <sys:String x:Key="S_ViewDetails">Подробнее</sys:String>
     <sys:String x:Key="S_ConnectionDetails">Параметры подключения</sys:String>
@@ -135,7 +133,7 @@
     <sys:String x:Key="S_FilterPending">Ожидают</sys:String>
     <sys:String x:Key="S_EmptyFilter">Нет проверок по выбранному фильтру.</sys:String>
     <sys:String x:Key="S_TroubleshootTitle">Шаги устранения проблем</sys:String>
-    <sys:String x:Key="S_TroubleshootSteps">1. Запустите прокси-клиент с системным прокси или TUN и выберите рабочий узел.&#10;2. Сохраните конфигурацию в разделе «Прокси» и запустите быструю проверку совместимости.&#10;3. Прочитайте инструкцию, установите службу защиты, закройте портативную версию из трея и запустите установленную.&#10;4. Оранжевый статус предназначен только для тестового захвата трафика. Подтвердите версию перед ежедневной работой.</sys:String>
+    <sys:String x:Key="S_TroubleshootSteps">1. Подключите прокси или VPN. В разделе «Прокси» выберите и сохраните нужную конфигурацию.&#10;2. В настройках проверьте совместимость и убедитесь, что служба защиты установлена и запущена.&#10;3. Если вы только что установили службу из портативной версии, закройте её через системный трей и запустите установленную версию из меню «Пуск».&#10;4. Нажмите «Проверка». Если Claude Desktop не прошёл проверку, убедитесь, что у вас официальная версия от Anthropic.</sys:String>
 
     <!-- Log Page -->
     <sys:String x:Key="S_RecentEvents">Последние события</sys:String>
@@ -146,7 +144,7 @@
     <!-- Settings Page -->
     <sys:String x:Key="S_LangAuto">Авто (система)</sys:String>
     <sys:String x:Key="S_LangHint">Язык применяется мгновенно без перезапуска окна и не прерывает активный защитный туннель.</sys:String>
-    <sys:String x:Key="S_ServiceCardNote">Для установки постоянных сетевых правил WFP требуются права администратора. После установки закройте портативную версию из трея и запустите приложение из установленного каталога.</sys:String>
+    <sys:String x:Key="S_ServiceCardNote">Для установки нужны права администратора. Служба устанавливает постоянные сетевые ограничения для Claude и выделенного прокси для всех пользователей. Она автоматически проверяет цифровую подпись Anthropic у Claude Desktop и берёт проверенные версии под защиту. После установки закройте портативную версию через трей и запустите установленную версию из меню «Пуск».</sys:String>
     <sys:String x:Key="S_CheckCompat">Совместимость</sys:String>
     <sys:String x:Key="S_InstallService">Установить службу</sys:String>
     <sys:String x:Key="S_UninstallService">Удалить службу</sys:String>

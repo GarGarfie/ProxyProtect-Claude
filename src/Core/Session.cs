@@ -41,7 +41,7 @@ internal interface ITunnel : IDisposable
     string MitmWarning => "";
     int LastClaudeStatusCode => 0;
     Task Start(JsonObject config, CancellationToken token);
-    Task<bool> Probe(CancellationToken token);
+    Task<ProbeResult> Probe(CancellationToken token, bool confirm = false);
     Task<(string Ip, string Country)> Lookup();
 }
 
@@ -90,10 +90,13 @@ internal sealed class Session : IDisposable
     private readonly Selection selection = new();
     private ITunnel? tunnel;
     private int port = PickPort();
+    // Claude retains this port in its launch arguments across a temporary block.
+    // Dashboard.TunnelPort is deliberately zero when the listener is not live.
+    internal int DesktopLaunchPort => Volatile.Read(ref port);
     private bool repickPort;
     private Reply? baseline;
     private Task<(string Ip, string Country)>? location;
-    private Task<bool>? probe;
+    private Task<ProbeResult>? probe;
     private Task<IReadOnlyList<ClaudeCodeBinary>>? codeScanTask;
     private string? codeScanKey, codeScanTaskKey;
     private IReadOnlyList<ClaudeCodeBinary> discoveredCode = [];
@@ -112,6 +115,7 @@ internal sealed class Session : IDisposable
     private const int MaxAutoRetryFailures = 3;
     private string? policyLatchedRev, policyLatchedKey, policyLatchedReason;
     private string? lastFailedRev, lastFailureReason;
+    private GuardIssue lastFailureIssue;
     private int consecutiveFailures;
     private int networkChangedPending;
     private string? networkChangedReason;
@@ -119,7 +123,7 @@ internal sealed class Session : IDisposable
     private long lastStepUnbiasedMs;
     private int desktopPolicyAttemptedPort;
     private bool desktopPolicyApplied, desktopPolicyActive;
-    private int consecutiveProbeFailures;
+    private ProbeResult previousProbe;
     private sealed class PolicyViolationError(string message) : Exception(message);
     internal ChannelView View() => enabled
         ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel,
@@ -234,7 +238,7 @@ internal sealed class Session : IDisposable
         workerLocalIps = [];
         location = null;
         probe = null;
-        consecutiveProbeFailures = 0;
+        previousProbe = ProbeResult.Ok;
         selection.Reset();
     }
 
@@ -277,7 +281,7 @@ internal sealed class Session : IDisposable
         ClaudeCodeRunning = ClaudePackage.CodeRunning()
     };
 
-    private Dashboard Status(GuardState state, string reason, ProxySnapshot? candidate = null)
+    private Dashboard Status(GuardState state, string reason, ProxySnapshot? candidate = null, GuardIssue issue = GuardIssue.None)
     {
         if (location is { IsCompletedSuccessfully: true } && location.Result.Ip.Length > 0) lastExit = location.Result;
         var display = lastExit;
@@ -301,6 +305,7 @@ internal sealed class Session : IDisposable
             DateTime.Now, state != GuardState.Unknown, Live, baseline?.Approved == true && state != GuardState.Unknown,
             environment.ClaudeRunning())
         {
+            Issue = issue,
             Connection = string.IsNullOrEmpty(connection) ? L10n.T("未观测", "Not observed", "Не наблюдалось") : connection,
             Alert = http403Alert,
             Location = Live ? loc : "",
@@ -383,6 +388,7 @@ internal sealed class Session : IDisposable
     {
         lastFailedRev = null;
         lastFailureReason = null;
+        lastFailureIssue = GuardIssue.None;
         consecutiveFailures = 0;
         nextAttempt = 0;
     }
@@ -413,7 +419,17 @@ internal sealed class Session : IDisposable
             throw new PolicyViolationError(L10n.T("出口风控已自动熔断：", "Exit risk breaker triggered: ", "Сработала автоблокировка выхода: ") + verdict.Reason);
     }
 
-    private void VerifyConnections(bool closing, Settings settings)
+    private static string ProbeDetail(ProbeResult result) => result switch
+    {
+        ProbeResult.Timeout => L10n.T("请求超时", "request timed out", "время ожидания истекло"),
+        ProbeResult.Transport => L10n.T("连接失败或中断", "connection failed or was interrupted", "сбой или обрыв соединения"),
+        ProbeResult.Tls => L10n.T("TLS 验证失败", "TLS verification failed", "ошибка проверки TLS"),
+        ProbeResult.ProxyAuthentication => L10n.T("代理要求身份验证", "proxy authentication required", "прокси требует авторизации"),
+        ProbeResult.ListenerLost => L10n.T("专用代理已退出或端口归属变化", "proxy stopped or port owner changed", "прокси остановлен или порт сменил владельца"),
+        _ => L10n.T("未获得有效响应", "no valid response", "нет корректного ответа")
+    };
+
+    private TrafficSample ReadConnections(bool closing, Settings settings)
     {
         IEnumerable<string> allowedCode = settings.ProtectClaudeCode
             ? discoveredCode.Where(b => b.SignatureValid).Select(b => b.Path)
@@ -426,11 +442,14 @@ internal sealed class Session : IDisposable
             closing ? "direct" : upstreamMode, closing ? null : workerLocalIps);
         connection = observed.Summary;
         if (!observed.Available) throw new AdapterError(L10n.T("当前无法核实进程连接，暂停放行。", "Unable to verify process connections; traffic paused.", "Не удалось проверить соединения процессов; доступ приостановлен."));
+        return observed;
+    }
+
+    private void VerifyActiveConnections(Settings settings)
+    {
+        var observed = ReadConnections(false, settings);
         if (observed.Unsafe)
-            throw new AdapterError(observed.Summary + (closing
-                ? L10n.T("等待清理后复查。", " Waiting for cleanup before recheck.", " Ожидание очистки перед повторной проверкой.")
-                : L10n.T("已请求阻断。", " Block requested.", " Запрошена блокировка.")));
-        if (closing) previousPid = 0;
+            throw new AdapterError(observed.Summary + L10n.T("已请求阻断。", " Block requested.", " Запрошена блокировка."), GuardIssue.OffTunnel);
     }
 
     public async Task<Dashboard> Halt(string reason, bool manual = false)
@@ -566,9 +585,9 @@ internal sealed class Session : IDisposable
                 await Deny(extraPaths, settings.BootGuard);
                 return Status(guard.Connected && IdentityOk ? GuardState.Blocked : GuardState.Unknown,
                     L10n.T(
-                        "当前 Claude 版本尚未通过抓包验证。请参考安装包中的验证指南。",
-                        "Current Claude version has not passed packet verification yet. See the verification guide.",
-                        "Текущая версия Claude ещё не прошла проверку трафика. См. руководство по проверке."), snap);
+                        "保护服务未能核验 Claude Desktop。请确认已安装 Anthropic 官方版本，并检查后台保护服务。",
+                        "The guard service could not verify Claude Desktop. Check that you installed the official Anthropic build and that the service is running.",
+                        "Службе защиты не удалось проверить Claude Desktop. Убедитесь, что установлена официальная версия Anthropic и служба запущена."), snap, GuardIssue.AppVerification);
             }
             var rev = snap.Revision + "|" + bind;
             var policyKey = PolicyKey(settings);
@@ -585,7 +604,7 @@ internal sealed class Session : IDisposable
                 else
                 {
                     if (enabled) await Deny(extraPaths, settings.BootGuard);
-                    return Status(GuardState.Blocked, policyLatchedReason, snap);
+                    return Status(GuardState.Blocked, policyLatchedReason, snap, GuardIssue.ExitPolicy);
                 }
             }
             if (!selection.Observe(rev))
@@ -603,11 +622,25 @@ internal sealed class Session : IDisposable
                 if (!selfTest && !netChanged && clock() < nextAttempt)
                     return Status(GuardState.Blocked,
                         lastFailureReason ?? L10n.T("上次连接失败，稍后自动重试。", "Previous connection failed; retrying automatically shortly.", "Предыдущая попытка не удалась; повтор автоматически."),
-                        snap);
+                        snap, lastFailureIssue);
+                // The guard is already blocking. Waiting for old sockets to drain is
+                // a local observation, not a failed attempt to create a new tunnel.
+                var closing = ReadConnections(true, settings);
+                if (closing.Unsafe)
+                {
+                    lastFailedRev = rev;
+                    lastFailureIssue = GuardIssue.PendingConnections;
+                    lastFailureReason = closing.Summary + L10n.T(
+                        "等待旧连接关闭，将自动复查。",
+                        " Waiting for old connections to close. Rechecking automatically.",
+                        " Ожидание закрытия старых соединений. Проверка повторится автоматически.");
+                    nextAttempt = clock() + 1000;
+                    return Status(GuardState.Blocked, lastFailureReason, snap, lastFailureIssue);
+                }
+                previousPid = 0;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(10000);
                 var ct = timeout.Token;
-                VerifyConnections(true, settings);
                 if (selfTest || lastFailedRev != rev)
                     update(Status(GuardState.Switching, L10n.T("正在验证专用通道。", "Verifying dedicated tunnel.", "Проверка выделенного туннеля."), snap));
                 upstreamMode = snap.UpstreamMode;
@@ -682,7 +715,12 @@ internal sealed class Session : IDisposable
                 tunnel = environment.CreateTunnel(port);
                 await tunnel.Start(Tunnel.Configuration(snap, upstream, port, bind), ct);
                 repickPort = false;
-                if (!await tunnel.Probe(ct)) throw new AdapterError(L10n.T("专用通道未通过 HTTPS 连通性检测。", "Dedicated tunnel failed HTTPS connectivity check.", "Выделенный туннель не прошёл проверку HTTPS."));
+                var startupProbe = await tunnel.Probe(ct);
+                if (startupProbe != ProbeResult.Ok)
+                    throw new AdapterError(L10n.T(
+                        $"专用通道未通过 HTTPS 连通性检测。{ProbeDetail(startupProbe)}。",
+                        $"Dedicated tunnel failed the HTTPS check ({ProbeDetail(startupProbe)}).",
+                        $"Туннель не прошёл проверку HTTPS ({ProbeDetail(startupProbe)})."), GuardIssue.HttpsProbe);
                 if (settings.AutoBlockUnsafeExit && tunnel.LastClaudeStatusCode == 403)
                     throw new PolicyViolationError(L10n.T("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。", "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.", "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
                 if (settings.AutoBlockUnsafeExit)
@@ -706,12 +744,12 @@ internal sealed class Session : IDisposable
                 if (latest.Revision != snap.Revision || environment.Verify(settings, latest) != bind || !IdentityOk)
                     throw new AdapterError(L10n.T("检测期间节点或应用发生变化，正在重新确认。", "Node or application state changed during verification; rechecking.", "Узел или состояние приложения изменились во время проверки; перепроверка."));
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
-                VerifyConnections(false, settings);
+                VerifyActiveConnections(settings);
                 SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
                 enabled = true;
                 ClearFailureBackoff();
-                consecutiveProbeFailures = 0;
-                Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
+                previousProbe = ProbeResult.Ok;
+                Volatile.Write(ref nextProbe, clock() + 30000);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
                 if (!settings.AutoBlockUnsafeExit)
                     location = tunnel.Lookup();
@@ -739,44 +777,43 @@ internal sealed class Session : IDisposable
                 };
                 if (!Live || !upstreamValid) throw new AdapterError(L10n.T("专用代理已退出或端口归属异常。", "Dedicated proxy exited or port ownership changed.", "Выделенный прокси завершился или сменился владелец порта."));
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
-                VerifyConnections(false, settings);
+                VerifyActiveConnections(settings);
                 CheckExitPolicy(settings);
-                if (netChanged)
+                // An address change on a retained tunnel must not discard a pending
+                // result or erase a failure before the confirmation probe.
+                if (probe?.IsCompleted == true)
                 {
-                    probe = tunnel!.Probe(CancellationToken.None);
-                    Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
-                    location = tunnel.Lookup();
+                    var result = await probe;
+                    probe = null;
+                    if (result == ProbeResult.Ok)
+                    {
+                        previousProbe = ProbeResult.Ok;
+                        CheckExitPolicy(settings);
+                    }
+                    else if (previousProbe != ProbeResult.Ok)
+                    {
+                        throw new AdapterError(L10n.T(
+                            $"专用通道连通性检测失败。首次{ProbeDetail(previousProbe)}，复查{ProbeDetail(result)}。",
+                            $"Dedicated tunnel HTTPS checks failed ({ProbeDetail(previousProbe)}, then {ProbeDetail(result)}).",
+                            $"Сбой проверок HTTPS через туннель ({ProbeDetail(previousProbe)}, затем {ProbeDetail(result)})."), GuardIssue.HttpsProbe);
+                    }
+                    else
+                    {
+                        previousProbe = result;
+                        Volatile.Write(ref nextProbe, clock() + 5000);
+                    }
                 }
-                else
+                if (probe is null && (netChanged || selfTest || clock() >= Volatile.Read(ref nextProbe)))
                 {
-                    if (probe?.IsCompleted == true)
-                    {
-                        bool probeOk = await probe;
-                        probe = null;
-                        if (probeOk)
-                        {
-                            consecutiveProbeFailures = 0;
-                            CheckExitPolicy(settings);
-                        }
-                        else if (++consecutiveProbeFailures >= 2)
-                        {
-                            throw new AdapterError(L10n.T("专用通道连通性检测失败。", "Dedicated tunnel connectivity check failed.", "Сбой проверки подключения выделенного туннеля."));
-                        }
-                        else
-                        {
-                            Volatile.Write(ref nextProbe, Environment.TickCount64 + 5000);
-                        }
-                    }
-                    if (probe is null && (selfTest || Environment.TickCount64 >= Volatile.Read(ref nextProbe)))
-                    {
-                        probe = tunnel!.Probe(CancellationToken.None);
-                        Volatile.Write(ref nextProbe, Environment.TickCount64 + 30000);
-                        if (location?.IsCompleted != false) location = tunnel.Lookup();
-                    }
-                    else if (location is null)
-                    {
-                        location = tunnel!.Lookup();
-                    }
+                    bool confirm = previousProbe is ProbeResult.Timeout or ProbeResult.Transport;
+                    probe = tunnel!.Probe(CancellationToken.None, confirm);
+                    Volatile.Write(ref nextProbe, clock() + 30000);
+                    if (netChanged || (previousProbe == ProbeResult.Ok && location?.IsCompleted != false))
+                        location = tunnel.Lookup();
+                }
+                else if (location is null)
+                {
+                    location = tunnel!.Lookup();
                 }
                 CheckExitPolicy(settings);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
@@ -785,7 +822,7 @@ internal sealed class Session : IDisposable
 
             return baseline.Approved
                 ? Status(GuardState.Protected, L10n.T("当前节点、专用通道与系统规则已通过检查。", "Active node, dedicated tunnel, and WFP rules verified.", "Узел, выделенный туннель и правила WFP проверены."), snap)
-                : Status(GuardState.Audit, L10n.T("隔离测试中，实际流量路径尚未通过抓包验证。", "Isolation test mode; live packet verification pending.", "Режим теста изоляции; проверка трафика ещё не завершена."), snap);
+                : Status(GuardState.Audit, L10n.T("保护服务处于隔离测试模式，完整保护尚未确认。", "The service is in isolated test mode. Full protection is unconfirmed.", "Служба в режиме изолированного тестирования. Полная защита не подтверждена."), snap);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -800,10 +837,11 @@ internal sealed class Session : IDisposable
             policyLatchedReason = ex.Message;
             var confirmed = await Deny(extraPaths, settings.BootGuard);
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, ex.Message +
-                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap);
+                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap, GuardIssue.ExitPolicy);
         }
         catch (Exception ex)
         {
+            var issue = ex is AdapterError error ? error.Issue : GuardIssue.None;
             var baseMessage = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
             var confirmed = await Deny(extraPaths, settings.BootGuard);
             string message = baseMessage;
@@ -819,20 +857,21 @@ internal sealed class Session : IDisposable
                 if (consecutiveFailures >= MaxAutoRetryFailures)
                 {
                     message += L10n.T(
-                        "（已暂停自动重试以避免影响其他应用；网络变化后将自动重连，也可点击「本机快检」重试）",
-                        " (Auto-retry paused to avoid network churn; reconnects on network change or via Quick Check)",
-                        " (Автоповтор приостановлен во избежание сетевых помех; переподключится при смене сети или через «Проверку»)");
+                        "（已暂停自动重试。网络变化后会自动重连，也可在「网络检测」中点击「刷新保护状态」。）",
+                        " (Auto-retry paused. A network change will trigger a retry. You can also choose Refresh State in Diagnostics.)",
+                        " (Автоповтор приостановлен до изменения сети. Для повтора нажмите «Обновить статус» в разделе «Диагностика».)");
                 }
                 selection.Observe(currentRev);
                 lastFailedRev = currentRev;
                 lastFailureReason = message;
+                lastFailureIssue = issue;
             }
             else
             {
                 nextAttempt = clock() + 5000L;
             }
             return Status(confirmed ? GuardState.Blocked : GuardState.Unknown, message +
-                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap);
+                (!confirmed ? L10n.T(" 未确认系统阻断。", " System block unconfirmed.", " Системная блокировка не подтверждена.") : ""), currentSnap, issue);
         }
     }
 

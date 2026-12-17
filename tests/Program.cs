@@ -32,6 +32,8 @@ AdapterCases.Run();
 Console.WriteLine("PASS v2rayN and Mihomo selections, DIRECT and ambiguous nodes, unsafe config, system proxy");
 await TrafficCases.Run();
 Console.WriteLine("PASS process IPv4/IPv6 snapshots, stale streams and Windows event evidence");
+await RecoveryCases.Run();
+Console.WriteLine("PASS periodic HTTPS recheck, automatic TCP drain recovery and stable blocked-state launch audit");
 await RemoteCases.Run();
 Console.WriteLine("PASS offline fixtures for address families, service status, latency, reputation and refusal");
 await DiagnosticCases.Run();
@@ -1994,6 +1996,7 @@ sealed class SimulatedGuard : IGuardChannel
 sealed class SimulatedEnvironment : SessionEnvironment
 {
     public bool SampleAvailable = true, UnsafeSample;
+    public TrafficSample? Traffic;
     public int LastSamplePid;
     public string LastUpstreamMode = "direct";
     public IReadOnlyCollection<IPAddress>? LastWorkerLocalIps;
@@ -2004,7 +2007,7 @@ sealed class SimulatedEnvironment : SessionEnvironment
         LastSamplePid = pid;
         LastUpstreamMode = upstreamMode;
         LastWorkerLocalIps = workerLocalIps;
-        return new(SampleAvailable, UnsafeSample, "未观测", "未观测");
+        return Traffic ?? new(SampleAvailable, UnsafeSample, "未观测", "未观测");
     }
     public string? Package = "current";
     public string Node = "A";
@@ -2072,7 +2075,14 @@ sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string I
         Healthy = true;
         return Task.CompletedTask;
     }
-    public Task<bool> Probe(CancellationToken token) { ProbeCalls++; return Task.FromResult(Healthy && (probe is null || probe())); }
+    public int Confirmations { get; private set; }
+    public ProbeResult Failure { get; set; } = ProbeResult.Transport;
+    public Task<ProbeResult> Probe(CancellationToken token, bool confirm = false)
+    {
+        ProbeCalls++;
+        if (confirm) Confirmations++;
+        return Task.FromResult(Healthy && (probe is null || probe()) ? ProbeResult.Ok : Failure);
+    }
     public Task<(string Ip, string Country)> Lookup() =>
         Task.FromResult(lookup is not null ? lookup() : ("", ""));
     public void Dispose() { Healthy = false; if (markExitedOnDispose) Exited = true; }

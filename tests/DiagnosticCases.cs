@@ -493,7 +493,8 @@ internal static class DiagnosticCases
         public bool Healthy { get; private set; }
         public int Pid => 321;
         public Task Start(System.Text.Json.Nodes.JsonObject config, CancellationToken token) { Healthy = true; return Task.CompletedTask; }
-        public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
+        public Task<ProbeResult> Probe(CancellationToken token, bool confirm = false) =>
+            Task.FromResult(Healthy ? ProbeResult.Ok : ProbeResult.ListenerLost);
         public Task<(string Ip, string Country)> Lookup() => Task.FromResult(lookup());
         public void Dispose() => Healthy = false;
     }

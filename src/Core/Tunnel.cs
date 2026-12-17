@@ -9,6 +9,8 @@ using System.Text.Json.Nodes;
 
 namespace RouteProtect.Core;
 
+internal enum ProbeResult { Ok, Timeout, Transport, Tls, ProxyAuthentication, ListenerLost, Failed }
+
 internal sealed class Tunnel(int port) : ITunnel
 {
     private Process? core;
@@ -249,21 +251,39 @@ internal sealed class Tunnel(int port) : ITunnel
         response.Headers.TryGetValues("cf-mitigated", out var values) &&
         values.Contains("challenge", StringComparer.OrdinalIgnoreCase);
 
-    public async Task<bool> Probe(CancellationToken token)
+    internal static ProbeResult ClassifyProbeFailure(Exception error) => error switch
+    {
+        OperationCanceledException or TimeoutException => ProbeResult.Timeout,
+        HttpRequestException { StatusCode: HttpStatusCode.ProxyAuthenticationRequired } => ProbeResult.ProxyAuthentication,
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => ProbeResult.Tls,
+        HttpRequestException or IOException or SocketException => ProbeResult.Transport,
+        _ => ProbeResult.Failed
+    };
+
+    public async Task<ProbeResult> Probe(CancellationToken token, bool confirm = false)
     {
         try
         {
             using var both = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, token);
             using var client = ViaTunnel(CaptureTlsIssuer);
-            using var request = new HttpRequestMessage(HttpMethod.Head, "https://claude.ai/");
+            // Recheck a transient HEAD failure with a fresh connection to the same
+            // HTTPS origin. Only the response headers are needed in either case.
+            if (confirm) client.Timeout = TimeSpan.FromSeconds(8);
+            using var request = new HttpRequestMessage(confirm ? HttpMethod.Get : HttpMethod.Head, "https://claude.ai/");
             using var result = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, both.Token);
             lastClaudeStatusCode = result.StatusCode == HttpStatusCode.Forbidden && IsCloudflareChallenge(result)
                 ? 0
                 : (int)result.StatusCode;
             // A TLS-authenticated HTTP error still establishes the tunnel. It is not an account check.
-            return Healthy && result.StatusCode != HttpStatusCode.ProxyAuthenticationRequired;
+            if (!Healthy) return ProbeResult.ListenerLost;
+            return result.StatusCode == HttpStatusCode.ProxyAuthenticationRequired
+                ? ProbeResult.ProxyAuthentication : ProbeResult.Ok;
         }
-        catch { return false; }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            return Healthy ? ClassifyProbeFailure(error) : ProbeResult.ListenerLost;
+        }
     }
 
     internal static bool TryParseCloudflareTrace(string? body, out IPAddress? ip, out string country)

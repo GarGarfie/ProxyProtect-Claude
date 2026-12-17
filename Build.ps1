@@ -71,11 +71,10 @@ try {
     foreach ($name in 'ppc.exe','ppc.dll','ppc.deps.json','ppc.runtimeconfig.json') {
         Copy-Item -LiteralPath (Join-Path $cli $name) -Destination "$stage\app"
     }
-    Copy-Item -LiteralPath 'tools\Install.ps1','tools\Set-Verification.ps1','tools\Uninstall.ps1','tools\ProxyProtect-Claude.Common.ps1','README.md','README.en.md','LICENSE','docs\ThirdParty.md' -Destination $stage
-    Copy-Item -LiteralPath 'docs\Verification.md' -Destination "$stage\app"
+    Copy-Item -LiteralPath 'tools\Install.ps1','tools\Set-Verification.ps1','tools\Uninstall.ps1','tools\ProxyProtect-Claude.Common.ps1','README.md','README.en.md','README.ru.md','LICENSE','docs\ThirdParty.md' -Destination $stage
     Copy-Item -LiteralPath 'licenses' -Destination "$stage\app\licenses" -Recurse
     New-Item -ItemType Directory -Path "$stage\docs" | Out-Null
-    Copy-Item -LiteralPath 'docs\Verification.md','docs\ThirdParty.md','docs\dashboard.png' -Destination "$stage\docs"
+    Copy-Item -LiteralPath 'docs\ThirdParty.md','docs\dashboard.png' -Destination "$stage\docs"
     New-Item -ItemType Directory -Path $out -Force | Out-Null
     if ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath "$folder.zip")) {
         $folder += '-' + (Get-Date -Format 'yyyyMMdd-HHmmss')

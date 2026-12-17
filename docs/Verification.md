@@ -1,6 +1,8 @@
-# ProxyProtect-Claude 完整实机抓包与防漏验收指南
+# ProxyProtect-Claude 可选的隔离环境测试与抓包验收
 
-适用于 Windows 10（1903+）与 Windows 11 x64 隔离环境或受控主机实测验收。**出于安全边界原则，每台主机新安装后默认处于 `Pending`（待确认）阻断态，需由本机管理员结合自身网络环境复核并针对本机 `Claude.exe` SHA-256 本地签署 `Verified`。** 管理员安装会对这台机器上所有账户的 Claude Desktop（MSIX 整个包内全部 `.exe`，含宿主机 `cowork-svc.exe` 与 `github-mcp-server.exe`，或经 `Anthropic, PBC` 签名的官方独立/Squirrel 安装含 `Update.exe`）以及全渠道已发现的 Claude Code（`claude.exe`，含 `Claude-Data` 内置副本）施加持久网络限制。安装前建议先建立系统还原点或虚拟机快照，请勿使用重要私人会话进行首次测试。
+常规安装默认使用 `signed` 模式。保护服务自动检查 Claude Desktop 的 Anthropic 数字签名，检测到符合要求的安装或更新后会自动接管。日常使用无需手动抓包或登记文件哈希。
+
+以下步骤供需要在 Windows 10（1903+）或 Windows 11 x64 隔离环境中测试的管理员使用。切换验证模式会影响本机所有用户，请使用测试账号并提前备份环境。
 
 ---
 
@@ -22,9 +24,8 @@ Unblock-File -LiteralPath .\Install.ps1, .\Set-Verification.ps1, .\Uninstall.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1
 ~~~
 
-2. **基线预检（`Pending` 阻断态）**：
-   - 完全退出 Claude Desktop、Claude Code 与便携版托盘程序，再运行 `Install.ps1`（会在 `C:\Program Files\ProxyProtect-Claude` 部署受控文件并创建依赖 `BFE` 的 `ProxyProtectClaude` LocalSystem 服务，不修改 Windows 默认防火墙策略）。
-   - 从开始菜单打开已安装的 `ProxyProtect-Claude.exe`，在「代理管理」选择并保存您的代理/VPN 模式（5 选 1：`v2rayN`、`Clash / Mihomo 家族`、`sing-box 通用内核`、`通用本地代理` 或 `通用 VPN 虚拟网卡`）。此时仪表盘应保持阻断态（`Pending`），手动从普通快捷方式启动 Claude 应无法外联。
+2. **隔离环境基线预检**
+   安装完成后，退出 Claude Desktop、Claude Code 和托盘中的 ProxyProtect-Claude。仅在本次测试需要 `Pending` 阻断状态时，才从完整发行包目录以管理员身份运行 `.\Set-Verification.ps1 -Mode Pending`。从开始菜单启动已安装的程序，在「代理管理」保存配置，确认阻断仍有效后开始测试。恢复默认模式时，请先退出上述程序，再运行 `.\Set-Verification.ps1 -Mode Signed`。
 3. **自动出口 IP、地区与 ASN 核验（默认常开，无需勾选）**：
    - 当专用通道就绪时，程序会自动经专用通道多源核验出口 IP 与国家（`claude.ai/cdn-cgi/trace` → `api.country.is` → `1.1.1.1/cdn-cgi/trace`），并对每个新出口 IP 查询一次地区/城市与 ASN 分层，直接显示在仪表盘「当前节点」与「连接详情」下方（无需在「设置」中手动勾选开启）。
 4. **切换至隔离测试模式（`Test`）**：

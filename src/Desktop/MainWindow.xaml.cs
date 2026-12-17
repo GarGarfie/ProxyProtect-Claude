@@ -248,6 +248,9 @@ public partial class MainWindow : Window
             string title = L10n.T("退出 ProxyProtect-Claude", "Exit ProxyProtect-Claude", "Выход из ProxyProtect-Claude");
             if (MessageBox.Show(prompt, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
+            // Releasing the service lease can take seconds. Remove the shell icon
+            // immediately and restore it if the user cancels after a failed release.
+            if (_tray is not null) _tray.Visible = false;
             if (!keepBlocked && _controller is not null)
             {
                 ExitReleaseResult res;
@@ -262,13 +265,13 @@ public partial class MainWindow : Window
                     title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                     return;
             }
-            _exiting = true;
-            Application.Current.Shutdown();
+            ShutdownClient();
         }
         finally
         {
             if (!_exiting)
             {
+                if (_tray is { Visible: false }) _tray.Visible = true;
                 _confirming = false;
                 UpdateActions();
             }
@@ -322,12 +325,20 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        _claudeHighlightTimer.Stop();
+        // WPF can clear Application.MainWindow before App.OnExit runs.
+        Cleanup();
         base.OnClosed(e);
+    }
+
+    private void ShutdownClient()
+    {
+        Cleanup();
+        Application.Current.Shutdown();
     }
 
     public void Cleanup()
     {
+        if (_exiting) return;
         _exiting = true;
         _notice.Stop();
         _autoUpdateTimer.Stop();
@@ -766,6 +777,10 @@ public partial class MainWindow : Window
             : L10n.T("正在检查保护服务和专用通道。", "Checking protection service and dedicated tunnel.", "Проверка службы защиты и выделенного туннеля."));
         RouteAction.Content = current switch
         {
+            GuardState.Blocked when next.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel
+                => L10n.T("查看进程连接", "View connections", "Соединения"),
+            GuardState.Blocked when next.Issue == GuardIssue.HttpsProbe => L10n.T("立即重试", "Retry now", "Повторить"),
+            GuardState.Blocked when next.Issue == GuardIssue.AppVerification => L10n.T("查看服务设置", "Service settings", "Настройки службы"),
             GuardState.Blocked when next.ProcessOk => L10n.T("检查代理设置", "Check Proxy Settings", "Настройки прокси"),
             GuardState.Unknown when !next.RulesOk => L10n.T("设置保护服务", "Set Up Service", "Настроить службу"),
             _ => L10n.T("查看检测详情", "View Diagnostics", "Диагностика")
@@ -810,6 +825,7 @@ public partial class MainWindow : Window
         ServiceRunningBadge.Visibility = next.RulesOk ? Visibility.Visible : Visibility.Collapsed;
         bool showHygiene = !string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0;
         HygieneAlertBar.Visibility = showHygiene ? Visibility.Visible : Visibility.Collapsed;
+        CleanOrphansButton.Visibility = next.OrphanCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         HygieneAlertText.Text = !string.IsNullOrWhiteSpace(next.HygieneAlert)
             ? next.HygieneAlert
             : next.OrphanCount > 0
@@ -876,14 +892,14 @@ public partial class MainWindow : Window
                 L10n.T("专用通道尚未通过验证或已关闭。", "Dedicated proxy tunnel is unverified or stopped.", "Выделенный туннель не подтверждён или остановлен.")),
             Result(next.ProcessOk
                     ? (next.ClaudeInstalled
-                        ? L10n.T("版本验收已通过", "Version Verified", "Версия подтверждена")
+                        ? L10n.T("应用核验通过", "App verified", "Приложение проверено")
                         : L10n.T("预保护已就绪", "Pre-Protection Ready", "Предзащита активна"))
-                    : L10n.T("版本验收待确认", "Verification Pending", "Не подтверждена"),
+                    : L10n.T("应用待核验", "App verification pending", "Ожидается проверка приложения"),
                 next.ProcessOk,
                 next.ClaudeInstalled
-                    ? L10n.T("当前 Claude 版本的验收记录有效。", "Capture verification record is valid for this Claude version.", "Запись верификации актуальна для текущей версии Claude.")
+                    ? L10n.T("保护服务已核验当前 Claude Desktop。", "The guard service verified this installation of Claude Desktop.", "Служба защиты проверила установленную версию Claude Desktop.")
                     : L10n.T("未安装 Claude Desktop；已激活预保护与自动接管，当前正常保护 Claude Code。", "Claude Desktop not installed; pre-protection & auto-adopt active alongside Claude Code protection.", "Claude Desktop не установлен; предзащита и автозахват активны вместе с защитой Claude Code."),
-                L10n.T("未确认当前 Claude 版本的抓包验收记录。", "Capture verification record is missing for this Claude version.", "Верификация для текущей версии Claude не подтверждена."))
+                L10n.T("保护服务尚未确认当前应用的身份。", "The guard service has not verified the application yet.", "Служба защиты ещё не подтвердила подлинность приложения."))
         };
         if (CheckSummary.ItemsSource is not Item[] last || !last.SequenceEqual(summary))
             CheckSummary.ItemsSource = CheckDetails.ItemsSource = summary;
@@ -1108,7 +1124,9 @@ public partial class MainWindow : Window
                 "Установленная фоновая служба защиты не обнаружена.");
         CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
         RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
-        RouteAction.IsEnabled = !(_busy && !Block.IsEnabled);
+        RouteAction.IsEnabled = _state.Issue == GuardIssue.HttpsProbe
+            ? _controller is not null && !_busy && !_blocking && !_exiting && !_confirming
+            : !(_busy && !Block.IsEnabled);
     }
 
     private void UpdateHeroGuide(GuardState current, Dashboard next)
@@ -1120,7 +1138,6 @@ public partial class MainWindow : Window
             HeroGuideBar.Visibility = Visibility.Collapsed;
             return;
         }
-        string reason = next.Reason ?? "";
         if (current == GuardState.Audit)
         {
             HeroGuideBar.Background = WarnFill;
@@ -1131,33 +1148,55 @@ public partial class MainWindow : Window
                 "Currently in Unverified Audit mode (Orange)",
                 "Активен тестовый режим без верификации (оранжевый)");
             HeroGuideText.Text = L10n.T(
-                "原因：当前安装的 Claude Desktop 版本尚未完成本机抓包验收（常见于首次安装服务，或 Claude Desktop 自动更新到新版本）。橙色状态仅供隔离环境抓包测试使用；请点击下方「查看验证指南」完成验收后再正常使用。",
-                "Why: This Claude Desktop version has not passed local capture verification yet (common after first install or a Claude Desktop auto-update). Orange mode is for isolated testing only; follow Verification Guide below before daily use.",
-                "Причина: установленная версия Claude Desktop ещё не прошла локальную верификацию (обычно после первой установки или автообновления Claude Desktop). Оранжевый режим предназначен только для изолированного тестирования; выполните «Инструкцию проверки» ниже.");
+                "保护服务处于隔离测试模式，暂未确认完整保护。请仅使用测试账号。日常使用请恢复默认的自动签名核验模式。",
+                "The service is in isolated test mode. Full protection is unconfirmed. Use a test account only and restore automatic signature verification before normal use.",
+                "Служба работает в режиме изолированного тестирования. Полная защита не подтверждена. Используйте только тестовую учётную запись. Для обычной работы верните автоматическую проверку подписи.");
             HeroGuideProxyBtn.Visibility = Visibility.Collapsed;
             HeroGuideSettingsBtn.Visibility = Visibility.Visible;
-            HeroGuideDocBtn.Visibility = Visibility.Visible;
         }
         else
         {
-            bool exitPolicyBlock = reason.Contains("禁区", StringComparison.Ordinal) ||
-                reason.Contains("不支持", StringComparison.Ordinal) ||
-                reason.Contains("白名单", StringComparison.Ordinal) ||
-                reason.Contains("锁定", StringComparison.Ordinal) ||
-                reason.Contains("出口", StringComparison.Ordinal) ||
-                reason.Contains("熔断", StringComparison.Ordinal) ||
-                reason.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("allowlist", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("locked", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("exit", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("неподдерживаем", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("запрещ", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("зафиксирован", StringComparison.OrdinalIgnoreCase) ||
-                reason.Contains("выход", StringComparison.OrdinalIgnoreCase);
             HeroGuideBar.Background = ErrorFill;
             HeroGuideBar.BorderBrush = ErrorBorder;
             HeroGuideHint.Foreground = ErrorInk;
-            if (exitPolicyBlock)
+            HeroGuideProxyBtn.Visibility = Visibility.Visible;
+            HeroGuideSettingsBtn.Visibility = Visibility.Collapsed;
+            if (next.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel)
+            {
+                bool waiting = next.Issue == GuardIssue.PendingConnections;
+                HeroGuideHint.Text = waiting
+                    ? L10n.T("正在等待旧连接关闭", "Waiting for old connections to close", "Ожидание закрытия старых соединений")
+                    : L10n.T("检测到通道外连接", "Connection outside the tunnel", "Соединение вне туннеля");
+                HeroGuideText.Text = waiting
+                    ? L10n.T(
+                        "Claude 仍有旧连接。程序会自动复查，待连接关闭并重新验证通道后恢复联网。若长时间没有变化，请保存工作并退出 Claude。",
+                        "Claude still has open connections. Network access resumes once they close and the tunnel passes verification. If this persists, save your work and quit Claude.",
+                        "Остались открытые соединения. Доступ возобновится после их закрытия и проверки туннеля. Если ожидание затянется, сохраните работу и закройте Claude.")
+                    : L10n.T(
+                        "请在进程连接列表中核对目标地址和端口。通道重新通过验证前，Claude 将保持阻断。",
+                        "Review the destinations and ports in the connection list. Claude stays blocked until the tunnel passes verification.",
+                        "Проверьте адреса и порты в списке соединений. Claude останется заблокированным до успешной проверки туннеля.");
+                HeroGuideProxyBtn.Visibility = Visibility.Collapsed;
+            }
+            else if (next.Issue == GuardIssue.HttpsProbe)
+            {
+                HeroGuideHint.Text = L10n.T("专用通道的 HTTPS 检测失败", "Tunnel HTTPS check failed", "Ошибка проверки HTTPS через туннель");
+                HeroGuideText.Text = L10n.T(
+                    "无法通过专用通道确认与 claude.ai 的 HTTPS 连接。请检查所选代理或 VPN 的网络状态，恢复后可点击「立即重试」。",
+                    "The HTTPS check for claude.ai failed through the dedicated tunnel. Check the selected proxy or VPN, then choose Retry now.",
+                    "Не удалось проверить HTTPS-соединение с claude.ai через туннель. Проверьте выбранный прокси или VPN, затем нажмите «Повторить».");
+            }
+            else if (next.Issue == GuardIssue.AppVerification)
+            {
+                HeroGuideHint.Text = L10n.T("应用身份尚未确认", "App identity unconfirmed", "Подлинность приложения не подтверждена");
+                HeroGuideText.Text = L10n.T(
+                    "默认情况下，服务会自动核验 Claude Desktop 的 Anthropic 数字签名。若近期更新了 Claude，请等更新结束后重新检查。若仍未通过，请检查安装来源和服务状态。",
+                    "By default, the service checks the Anthropic signature on Claude Desktop automatically. Wait for any update to finish, then check again. If verification still fails, check the installation source and service status.",
+                    "По умолчанию служба автоматически проверяет подпись Anthropic у Claude Desktop. Дождитесь окончания обновления и повторите проверку. Если ошибка осталась, проверьте источник установки и состояние службы.");
+                HeroGuideProxyBtn.Visibility = Visibility.Collapsed;
+                HeroGuideSettingsBtn.Visibility = Visibility.Visible;
+            }
+            else if (next.Issue == GuardIssue.ExitPolicy)
             {
                 HeroGuideHint.Text = L10n.T(
                     "出口风控已触发自动熔断阻断（红色）",
@@ -1167,9 +1206,7 @@ public partial class MainWindow : Window
                     "原因：当前代理出口地区进入不支持区域，或偏离您设置的允许国家/锁定出口 IP 策略，WFP 已自动阻断 Claude 联网以保护账号安全。请在代理客户端切换到合规的住宅/ISP 节点，或在「设置 → 出口风控与自动熔断」中调整规则。",
                     "Why: Your proxy exit entered an unsupported region or violated your allowed-country / locked-IP policy, so WFP automatically blocked Claude. Switch to a supported residential/ISP node in your proxy client, or update rules in Settings → Exit Risk & Circuit Breaker.",
                     "Причина: выходной IP попал в неподдерживаемый регион или нарушил список стран / фиксированный IP, поэтому WFP заблокировал Claude. Переключитесь на подходящий резидентный/ISP-узел или измените правила в «Настройки → Контроль выхода».");
-                HeroGuideProxyBtn.Visibility = Visibility.Visible;
                 HeroGuideSettingsBtn.Visibility = Visibility.Visible;
-                HeroGuideDocBtn.Visibility = Visibility.Collapsed;
             }
             else
             {
@@ -1181,9 +1218,6 @@ public partial class MainWindow : Window
                     "原因：未能连接到代理客户端配置的节点、本地代理端口或 VPN 虚拟网卡，WFP 已自动切断 Claude 出网以防止宿主机直连泄露。请检查代理客户端是否运行并选中可用节点，或在「代理管理」中核对配置文件/端口设置。",
                     "Why: Unable to reach the configured proxy node, local proxy port, or VPN adapter, so WFP keeps Claude blocked to prevent host-IP leaks. Check that your proxy client is running with a working node, or verify your config in Proxy Settings.",
                     "Причина: не удалось подключиться к узлу прокси, локальному порту или VPN-адаптеру, поэтому WFP блокирует Claude для защиты от утечки реального IP. Проверьте работу прокси-клиента и активный узел в «Настройках прокси».");
-                HeroGuideProxyBtn.Visibility = Visibility.Visible;
-                HeroGuideSettingsBtn.Visibility = Visibility.Collapsed;
-                HeroGuideDocBtn.Visibility = Visibility.Collapsed;
             }
         }
         HeroGuideBar.Visibility = Visibility.Visible;
@@ -1303,6 +1337,12 @@ public partial class MainWindow : Window
     private void RouteClicked(object sender, RoutedEventArgs e)
     {
         if (!_state.RulesOk) SettingsNav.IsChecked = true;
+        else if (Verified(_state) == GuardState.Blocked && _state.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel)
+            JumpToHomeCard(CompStatusCard, highlight: true);
+        else if (Verified(_state) == GuardState.Blocked && _state.Issue == GuardIssue.HttpsProbe)
+            RefreshProtectionClicked(sender, e);
+        else if (Verified(_state) == GuardState.Blocked && _state.Issue == GuardIssue.AppVerification)
+            JumpToServiceSettingsClicked(sender, e);
         else if (Verified(_state) == GuardState.Blocked && _state.ProcessOk) ProxyNav.IsChecked = true;
         else OpenChecks(sender, e);
     }
@@ -1329,28 +1369,30 @@ public partial class MainWindow : Window
     private void LaunchCodeClicked(object sender, RoutedEventArgs e) => RequestLaunchCode();
     private void LaunchBrowserClicked(object sender, RoutedEventArgs e) => RequestLaunchBrowser();
 
+    private bool ConfirmAuditLaunch(string question)
+    {
+        Restore();
+        _confirming = true;
+        UpdateActions();
+        try
+        {
+            string notice = L10n.T(
+                "保护服务处于隔离测试模式，完整保护尚未确认。请仅在隔离环境中使用测试账号，避免打开真实会话或敏感数据。",
+                "The guard service is in isolated test mode. Full protection is unconfirmed. Use a test account in an isolated environment and avoid live sessions or sensitive data.",
+                "Служба защиты работает в тестовом режиме. Полная защита не подтверждена. Используйте тестовую учётную запись в изолированной среде и не открывайте рабочие сеансы или конфиденциальные данные.");
+            return MessageBox.Show(this, notice + "\n\n" + question,
+                L10n.T("仅供隔离测试", "Isolated test only", "Только для изолированного теста"),
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
+        finally { _confirming = false; UpdateActions(); }
+    }
+
     private void RequestLaunch()
     {
         if (_controller is null || !Launch.IsEnabled || _confirming) return;
         var initial = Verified(_state);
-        if (initial == GuardState.Audit)
-        {
-            Restore();
-            _confirming = true;
-            UpdateActions();
-            try
-            {
-                var decision = MessageBox.Show(this,
-                    L10n.T(
-                        "本机尚未通过抓包验证，无法保证 Claude 的所有连接都经过专用代理。\n\n仅限隔离测试环境。请使用测试账号，不要使用真实会话或敏感数据。\n\n确认已准备好隔离环境并启动 Claude 测试？",
-                        "This machine has not passed capture verification yet; not all Claude traffic can be guaranteed through the dedicated proxy.\n\nIsolated test environment only. Use a test account and avoid real sessions.\n\nLaunch Claude for testing?",
-                        "Верификация захвата трафика ещё не пройдена; нельзя гарантировать, что весь трафик Claude идёт через туннель.\n\nТолько для изолированного теста. Используйте тестовый аккаунт.\n\nЗапустить Claude для теста?"),
-                    L10n.T("仅供隔离测试 · 保护未验证", "Isolated Test Only · Unverified", "Тестовый режим · Не подтверждено"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-                if (decision != MessageBoxResult.Yes) return;
-            }
-            finally { _confirming = false; UpdateActions(); }
-        }
+        if (initial == GuardState.Audit && !ConfirmAuditLaunch(L10n.T(
+            "启动 Claude Desktop 测试？", "Launch Claude Desktop for testing?", "Запустить Claude Desktop для тестирования?"))) return;
         var latest = _controller.Current;
         if (_exiting || !Launch.IsEnabled || initial != Verified(latest) || !latest.ClaudeInstalled || latest.ClaudeRunning)
         {
@@ -1364,24 +1406,8 @@ public partial class MainWindow : Window
     {
         if (_controller is null || !LaunchCode.IsEnabled || _confirming || !Saved.ProtectClaudeCode) return;
         var initial = Verified(_state);
-        if (initial == GuardState.Audit)
-        {
-            Restore();
-            _confirming = true;
-            UpdateActions();
-            try
-            {
-                var decision = MessageBox.Show(this,
-                    L10n.T(
-                        "本机尚未通过抓包验证，无法保证所有连接都经过专用代理。\n\n仅限隔离测试环境。请使用测试账号，不要使用真实会话或敏感数据。\n\n确认已准备好隔离环境并启动 Claude Code 测试？",
-                        "This machine has not passed capture verification yet.\n\nIsolated test environment only. Use a test account and avoid real sessions.\n\nLaunch Claude Code for testing?",
-                        "Верификация захвата трафика ещё не пройдена.\n\nТолько для изолированного теста. Используйте тестовый аккаунт.\n\nЗапустить Claude Code для теста?"),
-                    L10n.T("仅供隔离测试 · 保护未验证", "Isolated Test Only · Unverified", "Тестовый режим · Не подтверждено"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-                if (decision != MessageBoxResult.Yes) return;
-            }
-            finally { _confirming = false; UpdateActions(); }
-        }
+        if (initial == GuardState.Audit && !ConfirmAuditLaunch(L10n.T(
+            "启动 Claude Code 测试？", "Launch Claude Code for testing?", "Запустить Claude Code для тестирования?"))) return;
         var latest = _controller.Current;
         if (_exiting || !LaunchCode.IsEnabled || !Saved.ProtectClaudeCode || initial != Verified(latest))
         {
@@ -1395,24 +1421,8 @@ public partial class MainWindow : Window
     {
         if (_controller is null || !LaunchBrowser.IsEnabled || _confirming) return;
         var initial = Verified(_state);
-        if (initial == GuardState.Audit)
-        {
-            Restore();
-            _confirming = true;
-            UpdateActions();
-            try
-            {
-                var decision = MessageBox.Show(this,
-                    L10n.T(
-                        "本机尚未通过抓包验证，无法保证所有连接都经过专用代理。\n\n仅限隔离测试环境。请使用测试账号，不要使用真实会话或敏感数据。\n\n确认已准备好隔离环境并打开安全登录浏览器？",
-                        "This machine has not passed capture verification yet.\n\nIsolated test environment only. Use a test account and avoid real sessions.\n\nOpen Safe Login Browser for testing?",
-                        "Верификация захвата трафика ещё не пройдена.\n\nТолько для изолированного теста. Используйте тестовый аккаунт.\n\nОткрыть безопасный браузер для теста?"),
-                    L10n.T("仅供隔离测试 · 保护未验证", "Isolated Test Only · Unverified", "Тестовый режим · Не подтверждено"),
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-                if (decision != MessageBoxResult.Yes) return;
-            }
-            finally { _confirming = false; UpdateActions(); }
-        }
+        if (initial == GuardState.Audit && !ConfirmAuditLaunch(L10n.T(
+            "打开安全登录浏览器进行测试？", "Open the secure sign-in browser for testing?", "Открыть защищённый браузер для тестового входа?"))) return;
         var latest = _controller.Current;
         if (_exiting || !LaunchBrowser.IsEnabled || initial != Verified(latest))
         {
@@ -2599,9 +2609,9 @@ public partial class MainWindow : Window
         var controller = _controller;
         if (MessageBox.Show(this,
             L10n.T(
-                "安装需要管理员权限，将给本机所有用户的 Claude 软件包和专用代理添加持久联网限制。即使退出程序，这些规则仍会保留。\n\n安装后请从已安装目录启动并按说明完成抓包验证。未验证前，Claude 可能无法联网。\n\n确认安装保护服务？",
-                "Installing requires administrator privileges and adds persistent firewall rules for Claude packages and the dedicated proxy across all users. These rules persist even after exiting.\n\nLaunch from the installed directory and complete verification afterward. Before verification, Claude may remain blocked.\n\nInstall the guard service?",
-                "Установка требует прав администратора и добавляет постоянные правила брандмауэра для Claude и выделенного прокси для всех пользователей. Правила сохраняются даже после выхода.\n\nПосле установки запустите программу из каталога установки и завершите проверку.\n\nУстановить службу защиты?"),
+                "安装需要管理员权限。服务会为本机所有用户的 Claude 和专用代理添加持久网络限制。退出程序时是否保留规则取决于你的退出设置。\n\n服务会自动核验 Claude Desktop 的 Anthropic 数字签名，并在核验通过后接管保护。安装后，请从托盘退出便携版，再从开始菜单启动已安装的程序。\n\n确认安装保护服务？",
+                "Installation requires administrator rights. The service applies persistent network restrictions to Claude and the dedicated proxy for all users. Your exit settings determine whether the rules stay active when you quit.\n\nThe service automatically checks the Anthropic digital signature on Claude Desktop and protects verified builds. After installation, exit the portable app from the system tray and open the installed app from the Start menu.\n\nInstall the guard service?",
+                "Для установки нужны права администратора. Служба установит постоянные сетевые ограничения для Claude и выделенного прокси для всех пользователей. Действие правил после выхода зависит от настроек.\n\nСлужба автоматически проверит цифровую подпись Anthropic у Claude Desktop и возьмёт проверенную версию под защиту. После установки закройте портативную версию через трей и запустите установленную версию из меню «Пуск».\n\nУстановить службу защиты?"),
             L10n.T("安装保护服务", "Install Guard Service", "Установка службы защиты"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
             Run(async () =>
             {
@@ -2635,8 +2645,7 @@ public partial class MainWindow : Window
             var (started, message) = controller.StartUninstallService();
             if (started)
             {
-                _exiting = true;
-                Application.Current.Shutdown();
+                ShutdownClient();
                 return;
             }
             RefreshServiceInstalledState();
@@ -2650,22 +2659,6 @@ public partial class MainWindow : Window
                 UpdateActions();
             }
         }
-    }
-
-    private void GuideClicked(object sender, RoutedEventArgs e)
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "Verification.md");
-        if (!File.Exists(path))
-        {
-            Notify(L10n.T("未找到 Verification.md，请从完整发布包中查看验证指南。", "Verification.md not found. View the verification guide from the full release package.", "Файл Verification.md не найден. Откройте руководство из полного релиза."));
-            return;
-        }
-        try
-        {
-            using var reader = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe"))
-                { UseShellExecute = false, ArgumentList = { path } });
-        }
-        catch (Exception) { Notify(L10n.T("无法打开记事本。请在程序目录查看 Verification.md。", "Unable to open Notepad. Check Verification.md in the application directory.", "Не удалось открыть Блокнот. Найдите Verification.md в каталоге программы.")); }
     }
 
     private void Browse(object sender, RoutedEventArgs e)
@@ -3378,8 +3371,7 @@ public partial class MainWindow : Window
                 }));
             if (_exiting) return;
             _controller.LaunchUpdate(prepared);
-            _exiting = true;
-            Application.Current.Shutdown();
+            ShutdownClient();
         }
         catch (InvalidOperationException ex)
         {
@@ -3899,7 +3891,7 @@ public partial class MainWindow : Window
             Update(_state with
             {
                 State = GuardState.Protected,
-                Reason = L10n.T("当前由专用代理通道保护，已确认阻断规则与版本验收。", "Protected via dedicated proxy tunnel; firewall rules and build verification confirmed.", "Защищено выделенным прокси-туннелем; правила WFP и проверка сборки подтверждены."),
+                Reason = L10n.T("专用通道已就绪，应用和保护规则已通过核验。", "The tunnel is ready. The app and guard rules have been verified.", "Туннель готов. Приложение и правила защиты проверены."),
                 Mode = "",
                 Node = "Demo-Residential-Node",
                 Country = "JP",
@@ -3943,7 +3935,7 @@ public partial class MainWindow : Window
             Update(_state with
             {
                 State = GuardState.Audit,
-                Reason = L10n.T("当前 Claude Desktop 版本尚未完成抓包验收，仅限隔离测试。", "Current Claude Desktop build is not yet capture-verified; isolated testing only.", "Текущая сборка Claude Desktop ещё не прошла проверку трафика; только изолированный тест."),
+                Reason = L10n.T("保护服务处于隔离测试模式，完整保护尚未确认。", "The service is in isolated test mode. Full protection is unconfirmed.", "Служба в режиме изолированного тестирования. Полная защита не подтверждена."),
                 RulesOk = true,
                 TunnelOk = true,
                 ProcessOk = false,

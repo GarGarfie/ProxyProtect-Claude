@@ -7,7 +7,10 @@ using YamlDotNet.Core.Events;
 namespace RouteProtect.Core;
 
 // Only explicitly constructed messages are safe to display. Parser exceptions may contain credentials.
-internal sealed class AdapterError(string message) : InvalidOperationException(message);
+internal sealed class AdapterError(string message, GuardIssue issue = GuardIssue.None) : InvalidOperationException(message)
+{
+    internal GuardIssue Issue { get; } = issue;
+}
 
 internal static class ConfigReader
 {

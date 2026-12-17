@@ -36,13 +36,11 @@
     <!-- Dashboard -->
     <sys:String x:Key="S_OpenProxySettings">Proxy Settings</sys:String>
     <sys:String x:Key="S_OpenSettings">Open Settings</sys:String>
-    <sys:String x:Key="S_ViewGuide">Verification Guide</sys:String>
-    <sys:String x:Key="S_GuideShort">Guide</sys:String>
     <sys:String x:Key="S_ServiceTitle">Background Protection Service</sys:String>
     <sys:String x:Key="S_NotInstalled">Not Installed</sys:String>
     <sys:String x:Key="S_InstallServiceOneClick">Install Service</sys:String>
     <sys:String x:Key="S_ServiceSettings">Service Settings</sys:String>
-    <sys:String x:Key="S_ServiceSetupDesc">Portable builds do not pre-install the system service. Install it to enable persistent Windows WFP anti-leak rules and allow Claude through the tunnel.</sys:String>
+    <sys:String x:Key="S_ServiceSetupDesc">The guard service automatically checks the Anthropic digital signature on Claude Desktop. If Claude Desktop is not installed yet, the service will detect and verify it after installation.</sys:String>
     <sys:String x:Key="S_CleanOrphans">Clean Orphans</sys:String>
     <sys:String x:Key="S_ViewDetails">Details</sys:String>
     <sys:String x:Key="S_ConnectionDetails">Connection Details</sys:String>
@@ -135,7 +133,7 @@
     <sys:String x:Key="S_FilterPending">Pending</sys:String>
     <sys:String x:Key="S_EmptyFilter">No checks match the current filter.</sys:String>
     <sys:String x:Key="S_TroubleshootTitle">Troubleshooting Steps</sys:String>
-    <sys:String x:Key="S_TroubleshootSteps">1. Start your proxy client with System Proxy or TUN enabled and select a working node.&#10;2. Save the active config in Proxy settings, then run Local Quick Check to verify compatibility.&#10;3. Read the Verification Guide, install the protection service, exit the portable build, and launch from the installed folder.&#10;4. Orange Audit state is for isolated capture testing only. Complete verification before daily use.</sys:String>
+    <sys:String x:Key="S_TroubleshootSteps">1. Connect your proxy or VPN, then select and save its configuration in Proxy settings.&#10;2. In Settings, check compatibility and confirm that the guard service is installed and running.&#10;3. If you just installed the service from the portable app, exit it from the system tray and open the installed app from the Start menu.&#10;4. Run Quick Check. If Claude Desktop verification fails, make sure you installed the official Anthropic build.</sys:String>
 
     <!-- Log Page -->
     <sys:String x:Key="S_RecentEvents">Recent Events</sys:String>
@@ -146,7 +144,7 @@
     <!-- Settings Page -->
     <sys:String x:Key="S_LangAuto">Auto (System)</sys:String>
     <sys:String x:Key="S_LangHint">Language switches immediately with no window restart and zero interruption to the active protection tunnel.</sys:String>
-    <sys:String x:Key="S_ServiceCardNote">Requires administrator privileges to install persistent WFP network rules for all users' Claude packages and the dedicated worker. After installing, exit the portable build from the tray and launch from the installed folder.</sys:String>
+    <sys:String x:Key="S_ServiceCardNote">Installation requires administrator rights. The service applies persistent network restrictions to Claude and the dedicated proxy for all users. It automatically verifies the Anthropic digital signature on Claude Desktop and protects verified builds. After installation, exit the portable app from the system tray and open the installed app from the Start menu.</sys:String>
     <sys:String x:Key="S_CheckCompat">Check Compatibility</sys:String>
     <sys:String x:Key="S_InstallService">Install Service</sys:String>
     <sys:String x:Key="S_UninstallService">Uninstall Service</sys:String>

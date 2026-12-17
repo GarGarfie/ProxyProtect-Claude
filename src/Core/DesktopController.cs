@@ -6,6 +6,7 @@ public sealed partial class DesktopController : IDisposable
 {
     private readonly Storage store;
     private readonly Session session;
+    private readonly Func<int, HygieneReport> auditDesktop;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly CancellationTokenSource stop = new();
@@ -40,10 +41,12 @@ public sealed partial class DesktopController : IDisposable
     public IReadOnlyList<LogEntry> Logs => store.Read();
     public event Action<Dashboard>? Changed;
     public DesktopController() : this(new Storage(), autoDetectOnFirstRun: true, syncLanguageOnInit: true) { }
-    internal DesktopController(Storage storage, bool autoDetectOnFirstRun = false, bool syncLanguageOnInit = false, Session? session = null)
+    internal DesktopController(Storage storage, bool autoDetectOnFirstRun = false, bool syncLanguageOnInit = false,
+        Session? session = null, Func<int, HygieneReport>? auditDesktop = null)
     {
         store = storage;
         this.session = session ?? new Session();
+        this.auditDesktop = auditDesktop ?? (port => ProcessHygiene.AuditDesktop(ClaudePackage.Current(), port));
         var saved = store.Load();
         Settings = saved.Settings;
         manual = saved.Manual;
@@ -430,7 +433,7 @@ public sealed partial class DesktopController : IDisposable
             view.UpstreamMode, view.WorkerLocalIps, view.AdapterName,
             allowEmptyClaudePath: Current.RulesOk || view.Pid > 0);
         var ev = session.EventsSnapshot();
-        var hygiene = CachedHygiene(view.Port);
+        var hygiene = CachedHygiene();
         var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));
         var cowork = CachedCoworkVm(options.Tun);
         var envPollution = CachedEnvPollution();
@@ -623,30 +626,25 @@ public sealed partial class DesktopController : IDisposable
         return snapshot;
     }
 
-    private HygieneReport CachedHygiene(int expectedPort)
+    private HygieneReport CachedHygiene()
     {
+        int expectedPort = session.DesktopLaunchPort;
         HygieneReport snapshot;
         bool stale;
         lock (hygieneSync)
         {
-            snapshot = hygieneCache;
-            stale = hygienePort != expectedPort || Environment.TickCount64 >= hygieneExpires;
+            bool samePort = hygienePort == expectedPort;
+            snapshot = samePort ? hygieneCache : new(false, false, 0, 0, "");
+            stale = !samePort || Environment.TickCount64 >= hygieneExpires;
         }
         if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref hygieneRefreshing, 1, 0) == 0)
         {
-            int capturedPort = expectedPort;
             _ = Task.Run(() =>
             {
                 try
                 {
                     if (stop.IsCancellationRequested) return;
-                    var fresh = ProcessHygiene.AuditDesktop(ClaudePackage.Current(), capturedPort);
-                    lock (hygieneSync)
-                    {
-                        hygieneCache = fresh;
-                        hygienePort = capturedPort;
-                        hygieneExpires = Environment.TickCount64 + 5000;
-                    }
+                    RefreshHygiene(expectedPort);
                 }
                 catch { }
                 finally { Volatile.Write(ref hygieneRefreshing, 0); }
@@ -655,13 +653,16 @@ public sealed partial class DesktopController : IDisposable
         return snapshot;
     }
 
-    public HygieneReport AuditDesktopHygiene()
+    public HygieneReport AuditDesktopHygiene() => RefreshHygiene(session.DesktopLaunchPort);
+
+    private HygieneReport RefreshHygiene(int expectedPort)
     {
-        var fresh = ProcessHygiene.AuditDesktop(ClaudePackage.Current(), Current.TunnelPort);
+        var fresh = auditDesktop(expectedPort);
         lock (hygieneSync)
         {
+            if (session.DesktopLaunchPort != expectedPort) return fresh;
             hygieneCache = fresh;
-            hygienePort = Current.TunnelPort;
+            hygienePort = expectedPort;
             hygieneExpires = Environment.TickCount64 + 5000;
         }
         return fresh;

@@ -111,7 +111,7 @@ public sealed partial class DesktopController
                 }
                 if (Current.DesktopPolicyActive != value.DesktopPolicyActive)
                     lock (auditCacheSync) desktopPolicyExpires = 0;
-                var hygiene = CachedHygiene(value.TunnelPort);
+                var hygiene = CachedHygiene();
                 string hygieneAlert = (hygiene.AnyRunning && !hygiene.AllProtected) || hygiene.OrphanCount > 0
                     ? hygiene.Summary
                     : "";

@@ -299,7 +299,6 @@
                                         <WrapPanel Margin="0,6,0,0">
                                             <Button x:Name="HeroGuideProxyBtn" Style="{StaticResource Link}" Content="{DynamicResource S_OpenProxySettings}" Click="ProxyClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
                                             <Button x:Name="HeroGuideSettingsBtn" Style="{StaticResource Link}" Content="{DynamicResource S_OpenSettings}" Click="SettingsClicked" Padding="0,2" MinHeight="24" Margin="0,0,14,0"/>
-                                            <Button x:Name="HeroGuideDocBtn" Style="{StaticResource Link}" Content="{DynamicResource S_ViewGuide}" Click="GuideClicked" Padding="0,2" MinHeight="24"/>
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>
@@ -310,7 +309,6 @@
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
                                     <Button x:Name="HomeInstallService" Style="{StaticResource Primary}" Content="{DynamicResource S_InstallServiceOneClick}" Click="InstallClicked" Padding="13,6" MinHeight="34" ToolTipService.ShowOnDisabled="True"/>
                                     <Button Content="{DynamicResource S_ServiceSettings}" Click="JumpToServiceSettingsClicked" Padding="12,6" MinHeight="34" Margin="8,0,0,0"/>
-                                    <Button Style="{StaticResource Link}" Content="{DynamicResource S_GuideShort}" Click="GuideClicked" Padding="8,6" MinHeight="34" Margin="4,0,0,0"/>
                                 </StackPanel>
                                 <StackPanel VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal">
@@ -854,7 +852,6 @@
                                 <WrapPanel>
                                     <Button Content="{DynamicResource S_OpenSettings}" Click="SettingsClicked" Margin="0,0,10,0"/>
                                     <Button Content="{DynamicResource S_NavProxy}" Click="ProxyClicked" Margin="0,0,10,0"/>
-                                    <Button Content="{DynamicResource S_ViewGuide}" Click="GuideClicked"/>
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -920,7 +917,6 @@
                                     <Button x:Name="Compatibility" Content="{DynamicResource S_CheckCompat}" Tag="08" Click="RunChecks" Margin="0,0,10,6"/>
                                     <Button x:Name="Install" Content="{DynamicResource S_InstallService}" Click="InstallClicked" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
                                     <Button x:Name="UninstallService" Content="{DynamicResource S_UninstallService}" Click="UninstallClicked" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
-                                    <Button Content="{DynamicResource S_ViewGuide}" Click="GuideClicked" Margin="0,0,0,6"/>
                                 </WrapPanel>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,10,0,14"/>
                                 <CheckBox x:Name="BootGuardCheck" Content="{DynamicResource S_BootGuardCheck}" Click="SettingsOptionToggled"/>

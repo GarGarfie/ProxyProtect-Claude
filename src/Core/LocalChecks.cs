@@ -176,12 +176,10 @@ internal static class LocalChecks
                     : L10n.T("未安装保护服务，安装时需要管理员授权。", "Guard service is not installed (administrator elevation required).", "Служба защиты не установлена (требуются права администратора)."));
             if (ClaudePackage.Running()) facts.Add(L10n.T("安装前请退出 Claude。", "Quit Claude before installing.", "Закройте Claude перед установкой."));
         }
-        else if (path != "")
-            facts.Add(state.ProcessOk
-                ? L10n.T("当前版本已验收。", "Current Claude version verified.", "Текущая версия Claude подтверждена.")
-                : L10n.T("当前版本尚未验收。", "Current Claude version not yet verified.", "Текущая версия Claude ещё не подтверждена."));
         else if (!state.ProcessOk)
-            facts.Add(L10n.T("当前版本尚未验收。", "Current Claude version not yet verified.", "Текущая версия Claude ещё не подтверждена."));
+            facts.Add(L10n.T("保护服务尚未确认应用身份。", "The service has not verified the app yet.", "Служба ещё не подтвердила подлинность приложения."));
+        else if (path != "")
+            facts.Add(L10n.T("保护服务已核验 Claude Desktop。", "The service verified Claude Desktop.", "Служба проверила Claude Desktop."));
         int validCode = codeBinaries.Count(b => b.SignatureValid);
         int invalidCode = codeBinaries.Count - validCode;
         if (validCode > 0 || invalidCode > 0)
@@ -270,7 +268,7 @@ internal static class LocalChecks
                     case "04":
                         finding = new(id, state.State == GuardState.Protected ? "通过" : state.RulesOk ? "提醒" : "未知",
                             L10n.T(
-                                $"版本{(state.ProcessOk ? "已验收" : "未确认")}，规则{(state.RulesOk ? "已确认" : "未确认")}，通道{(state.TunnelOk ? "可用" : "未就绪")}。{state.Connection}",
+                                $"版本{(state.ProcessOk ? "已核验" : "未确认")}，规则{(state.RulesOk ? "已确认" : "未确认")}，通道{(state.TunnelOk ? "可用" : "未就绪")}。{state.Connection}",
                                 $"Build {(state.ProcessOk ? "verified" : "unverified")}, rules {(state.RulesOk ? "confirmed" : "unconfirmed")}, tunnel {(state.TunnelOk ? "ready" : "not ready")}. {state.Connection}",
                                 $"Версия {(state.ProcessOk ? "подтверждена" : "не подтверждена")}, правила {(state.RulesOk ? "активны" : "не подтверждены")}, туннель {(state.TunnelOk ? "готов" : "не готов")}. {state.Connection}"),
                             L10n.T("本机保护服务", "Local Guard Service", "Локальная служба защиты"));
@@ -279,10 +277,10 @@ internal static class LocalChecks
                     case "09": finding = ProxyCheck(settings,snapshot); break;
                     case "10": finding = Routes(settings,snapshot,view); break;
                     case "11":
-                        string verifySrc = L10n.T("本机验证记录", "Local Verification Record", "Локальный журнал проверок");
+                        string verifySrc = L10n.T("本机连接记录", "Local connection history", "Локальный журнал подключений");
                         if (previous == null || snapshot == null)
                             finding = new(id, "未知", previous == null
-                                ? L10n.T("尚无已验收并成功连接的历史环境。", "No previously verified baseline environment recorded yet.", "Базовый снимок проверенной среды ещё не записан.")
+                                ? L10n.T("尚无受保护连接的环境记录。", "No environment has been recorded for a protected connection yet.", "Данные о среде защищённого подключения пока отсутствуют.")
                                 : unavailable, verifySrc);
                         else
                         {

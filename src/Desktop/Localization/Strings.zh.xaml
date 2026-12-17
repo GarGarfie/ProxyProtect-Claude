@@ -36,13 +36,11 @@
     <!-- Dashboard -->
     <sys:String x:Key="S_OpenProxySettings">打开代理管理</sys:String>
     <sys:String x:Key="S_OpenSettings">打开设置</sys:String>
-    <sys:String x:Key="S_ViewGuide">查看验证指南</sys:String>
-    <sys:String x:Key="S_GuideShort">验证指南</sys:String>
     <sys:String x:Key="S_ServiceTitle">后台保护服务</sys:String>
     <sys:String x:Key="S_NotInstalled">未安装</sys:String>
     <sys:String x:Key="S_InstallServiceOneClick">一键安装保护服务</sys:String>
     <sys:String x:Key="S_ServiceSettings">保护服务设置</sys:String>
-    <sys:String x:Key="S_ServiceSetupDesc">新下载的便携版默认未安装系统保护服务，安装后方可启用 Windows WFP 强防漏规则并放行 Claude 联网。</sys:String>
+    <sys:String x:Key="S_ServiceSetupDesc">安装保护服务后，服务会自动核验 Claude Desktop 的 Anthropic 数字签名。尚未安装 Claude Desktop 时，服务会在检测到安装后自动接管。</sys:String>
     <sys:String x:Key="S_CleanOrphans">清理残留进程</sys:String>
     <sys:String x:Key="S_ViewDetails">查看详情</sys:String>
     <sys:String x:Key="S_ConnectionDetails">连接详情</sys:String>
@@ -135,7 +133,7 @@
     <sys:String x:Key="S_FilterPending">待检测</sys:String>
     <sys:String x:Key="S_EmptyFilter">当前筛选没有匹配项。</sys:String>
     <sys:String x:Key="S_TroubleshootTitle">排查步骤</sys:String>
-    <sys:String x:Key="S_TroubleshootSteps">1. 开启代理客户端与系统代理或 TUN，选中可用节点。&#10;2. 在代理管理中保存运行配置，执行本机快检，核对兼容性。&#10;3. 阅读验证指南，在隔离环境安装保护服务，退出便携版后从已安装目录启动。&#10;4. 橙色状态仅供抓包测试。完成验收后再确认保护状态。</sys:String>
+    <sys:String x:Key="S_TroubleshootSteps">1. 确认代理或 VPN 已连接，在「代理管理」中选择对应配置并保存。&#10;2. 在「设置」中检查兼容性，确认后台保护服务已安装并正在运行。&#10;3. 如果刚从便携版安装服务，请从托盘退出便携版，再从开始菜单启动已安装的程序。&#10;4. 点击「立即自检」。若 Claude Desktop 身份核验未通过，请检查是否安装了 Anthropic 官方版本。</sys:String>
 
     <!-- Log Page -->
     <sys:String x:Key="S_RecentEvents">最近事件</sys:String>
@@ -146,7 +144,7 @@
     <!-- Settings Page -->
     <sys:String x:Key="S_LangAuto">自动（跟随系统）</sys:String>
     <sys:String x:Key="S_LangHint">切换语言立即生效，无需重启窗口，也不会中断当前保护通道或检测状态。</sys:String>
-    <sys:String x:Key="S_ServiceCardNote">安装需管理员权限，对本机所有用户的 Claude 软件包和专用代理添加持久网络限制。安装后请从托盘退出便携版，再从已安装目录启动。版本未经抓包验证时仅供隔离测试。</sys:String>
+    <sys:String x:Key="S_ServiceCardNote">安装需要管理员权限。服务会为本机所有用户的 Claude 和专用代理设置持久网络限制，自动核验 Claude Desktop 的 Anthropic 数字签名并接管通过核验的版本。安装后，请从托盘退出便携版，再从开始菜单启动已安装的程序。</sys:String>
     <sys:String x:Key="S_CheckCompat">检查兼容性</sys:String>
     <sys:String x:Key="S_InstallService">安装保护服务</sys:String>
     <sys:String x:Key="S_UninstallService">卸载保护服务</sys:String>

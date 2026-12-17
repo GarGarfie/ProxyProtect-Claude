@@ -51,7 +51,8 @@ internal static class IsolationCheck
             }
             catch { socket.Dispose(); throw; }
         }
-        public Task<bool> Probe(CancellationToken token) => Task.FromResult(Healthy);
+        public Task<ProbeResult> Probe(CancellationToken token, bool confirm = false) =>
+            Task.FromResult(Healthy ? ProbeResult.Ok : ProbeResult.ListenerLost);
         public Task<(string Ip, string Country)> Lookup() => Task.FromResult(("", ""));
         public void Dispose()
         {
@@ -137,9 +138,9 @@ internal static class IsolationCheck
             await Scenario(true, timeout.Token);
             return new("01", "通过",
                 L10n.T(
-                    "代理退出与切换直连的模拟均关闭旧连接、拒绝新连接，模拟残留时未放行。仍需实机抓包。",
-                    "Simulated proxy exit and switch-to-direct both closed stale sockets, refused new ones, and blocked residual connections. Live packet capture is still recommended.",
-                    "Симуляция выхода прокси и перехода в direct закрыла старые соединения, отклонила новые и заблокировала остатки. Рекомендуется живая проверка трафика."),
+                    "本机模拟中，代理退出或切换直连后，旧连接已关闭，新连接被拒绝。仍有残留连接时保持阻断。",
+                    "In the local simulation, stopping the proxy or switching to direct mode closed existing connections and refused new ones. Access stayed blocked while old connections remained.",
+                    "В локальном тесте остановка прокси или переход на прямое подключение закрывали старые соединения и запрещали новые. До закрытия всех соединений блокировка сохранялась."),
                 L10n.T("本机回环模拟", "Local Loopback Simulation", "Локальная loopback-симуляция"));
         }
         catch (Exception) when (!token.IsCancellationRequested)

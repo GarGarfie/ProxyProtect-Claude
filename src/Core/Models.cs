@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 namespace RouteProtect.Core;
 
 public enum GuardState { Unknown, Blocked, Switching, Protected, Manual, Audit }
+public enum GuardIssue { None, PendingConnections, OffTunnel, HttpsProbe, ExitPolicy, AppVerification }
 public enum NodeSuitabilityLevel { Unknown = 0, Optimal = 1, Good = 2, Caution = 3, Unsuitable = 4 }
 
 public sealed record ExitIntelSnapshot(
@@ -27,6 +28,7 @@ public sealed record NodeSuitabilityReport(
 public sealed record Dashboard(GuardState State, string Reason, string Mode, string Node, string Ip,
     string Country, DateTime? CheckedAt, bool RulesOk, bool TunnelOk, bool ProcessOk, bool ClaudeRunning)
 {
+    public GuardIssue Issue { get; init; }
     public string Connection { get; init; } = "未观测";
     public string Alert { get; init; } = "";
     public string Location { get; init; } = "";
