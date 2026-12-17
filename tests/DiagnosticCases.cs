@@ -22,7 +22,16 @@ internal static class DiagnosticCases
             "check 25/26/27 catalog classification");
         Expect(CheckCatalog.Notice("local") == "" && CheckCatalog.Notice("deep").Contains("proxycheck.io") &&
             CheckCatalog.Notice("tunnel").Contains("claude.ai") && CheckCatalog.Notice("tunnel").Contains("stun.cloudflare.com") &&
-            CheckCatalog.Notice("tunnel").Contains("api6.ipify.org"), "consent scope");
+            CheckCatalog.Notice("tunnel").Contains("api6.ipify.org") && CheckCatalog.Notice("tunnel").Contains("直连") &&
+            CheckCatalog.Notice("deep").Contains("status.claude.com") && CheckCatalog.Notice("deep").Contains("claude.ai"), "consent scope");
+        foreach (var id in all)
+        {
+            var notice = CheckCatalog.Notice(id);
+            Expect((notice.Length > 0) == (id is "12" or "16" or "17" or "18"), $"wrong consent prompt for {id}");
+            Expect(CheckCatalog.DirectProbe(id) == (id is "25" or "27"), $"direct probe disclosure for {id}");
+        }
+        Expect(CheckCatalog.Notice("18").Contains("status.claude.com") && CheckCatalog.Notice("12").Contains("claude.ai"),
+            "official service confirmation missing");
         Expect(LocalChecks.TimezoneCheck("JP", TimeSpan.FromHours(9)).Level == "通过", "timezone match JP +9");
         Expect(LocalChecks.TimezoneCheck("US", TimeSpan.FromHours(8)).Level == "提醒", "timezone mismatch US +8");
         Expect(LocalChecks.TimezoneCheck("", TimeSpan.FromHours(8)).Level == "信息", "timezone unknown country");
@@ -106,6 +115,7 @@ internal static class DiagnosticCases
         Expect(nodeA.Length == 64 && nodeA != nodeB, "EnvironmentStamp.Node failed for VpnInterface");
         var stamp = new EnvironmentStamp("one","server","a","mode");
         Expect(stamp.Changes(stamp) == "" && stamp.Changes(stamp with { Adapters = "b" }).Contains("网卡"),"network baseline");
+        TestEnvironmentChanges(vpnSnapA, vpnSnapB);
         var tracker = new ExitTracker();
         var state = new Dashboard(GuardState.Protected,"ok","Rule","secret label","1.1.1.1","US",DateTime.Now,true,true,true,true)
             { NodeKey = "alpha" };
@@ -346,6 +356,47 @@ internal static class DiagnosticCases
         await TestExitPolicyPreEnableAndLatchAsync();
         await TestCheck17ChallengeAndMitmAsync();
         TestProtectedBrowserPipeDetachment();
+    }
+
+    private static void TestEnvironmentChanges(ProxySnapshot a, ProxySnapshot b)
+    {
+        var options = new Settings { Client = "VpnInterface", ConfigPath = @"C:\private\profile.yaml", Group = "PRIVATE_fixture" };
+        var before = EnvironmentStamp.Capture(EnvironmentStamp.Node(a), a.Mode, options, a.Node);
+        var after = before with { Server = EnvironmentStamp.Node(b), NodeName = b.Node, CapturedAt = before.CapturedAt?.AddMinutes(1) };
+        var saved = JsonSerializer.Serialize(before);
+        Expect(!saved.Contains("PRIVATE_fixture") && !saved.Contains("profile.yaml") &&
+            JsonSerializer.Deserialize<EnvironmentStamp>(saved) == before, "safe baseline round trip failed");
+
+        var changed = LocalChecks.EnvironmentDiff(before, after, "").Stamp();
+        Expect(changed.Id == "11" && changed.Level == "提醒" && changed.Detail.Contains("节点") &&
+            changed.EnvironmentReport is { Rows: [var row] } report &&
+            report.PreviousAt == before.CapturedAt && report.CurrentAt == after.CapturedAt &&
+            row.Label == "节点" && row.Before == a.Node && row.After == b.Node &&
+            !JsonSerializer.Serialize(changed).Contains("WireGuard"), "node diff lost timestamps, names, or privacy");
+        Expect(LocalChecks.EnvironmentDiff(null, after, "").EnvironmentReport == null &&
+            LocalChecks.EnvironmentDiff(before, null, "missing").Detail == "missing" &&
+            LocalChecks.EnvironmentDiff(before, before with { CapturedAt = after.CapturedAt }, "") is
+                { Level: "通过", EnvironmentReport: null }, "missing or unchanged baseline produced a change report");
+
+        var legacy = JsonSerializer.Deserialize<EnvironmentStamp>(
+            """{"Version":"hash1","Server":"hash2","Adapters":"hash3","Mode":"Mihomo/Rule/TUN"}""")!;
+        var migration = legacy.Compare(after);
+        Expect(migration.PreviousAt == null && migration.Rows.Length == 4 && !JsonSerializer.Serialize(migration).Contains("hash") &&
+            migration.Rows.Single(x => x.Label == "节点").Before == "未记录", "legacy hashes appeared in comparison");
+        Expect(before.Compare(after with { NodeName = before.NodeName }).Rows.Single().After.Contains("连接参数"),
+            "changed connection behind the same node name was not explained");
+        var sensitive = EnvironmentStamp.Capture(before.Server, a.Mode, options, "https://user:pw@private.example/sub?token=test");
+        Expect(sensitive.NodeName == null, "subscription URL was persisted as a node name");
+
+        var language = L10n.Current;
+        try
+        {
+            L10n.SetLanguage(AppLanguage.En);
+            Expect(before.Compare(after).Rows.Single().Label == "proxy node", "English environment report");
+            L10n.SetLanguage(AppLanguage.Ru);
+            Expect(before.Compare(after).Rows.Single().Label == "узел прокси", "Russian environment report");
+        }
+        finally { L10n.SetLanguage(language); }
     }
 
     private static async Task TestCheck17ChallengeAndMitmAsync()

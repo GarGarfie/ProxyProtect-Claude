@@ -15,11 +15,26 @@ public partial class MainWindow
     private string? _runningCheck;
 
     private sealed record CheckRow(string Id, string Name, string RawState, string State, string Detail, string Evidence,
-        string Action, string Fill, string Ink)
+        string Action, string Fill, string Ink, EnvironmentChangeReport? Comparison)
     {
         public string AccessibleAction => Action + " " + Name;
         public Visibility PendingVisibility => RawState == "待检测" ? Visibility.Visible : Visibility.Collapsed;
         public Visibility DetailVisibility => RawState == "待检测" ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility PlainDetail => Comparison is null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility ChangeDetail => Comparison is null ? Visibility.Collapsed : Visibility.Visible;
+        public string PreviousAt => Comparison?.PreviousAt is DateTime previous
+            ? previous.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+            : L10n.T("未记录", "Not recorded", "Нет записи");
+        public string CurrentAt => Comparison?.CurrentAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "";
+        public string NetworkNote => CheckCatalog.DirectProbe(Id)
+            ? L10n.T("直连探测可能向检测服务暴露本机公网 IP。",
+                "Direct probes may expose your public IP to the test services.",
+                "При прямой проверке сервисы могут узнать ваш публичный IP.")
+            : Id is "13" or "22"
+                ? L10n.T("将向 proxycheck.io 提交代理出口 IP 查询信誉。",
+                    "The proxy exit IP is sent to proxycheck.io for a reputation check.",
+                    "IP выхода прокси передаётся proxycheck.io для проверки репутации.")
+                : "";
 
         public static CheckRow From(Finding value)
         {
@@ -36,7 +51,7 @@ public partial class MainWindow
                 _ => ("#EDF2F5", "#526477")
             };
             string evidence = value.Source;
-            if (rawState == "待检测" && CheckCatalog.Notice(value.Id).Length > 0)
+            if (rawState == "待检测" && CheckCatalog.Remote(value.Id))
                 evidence = L10n.T("联网  ", "Network  ", "Сеть  ") + evidence;
             if (value.CheckedAt is DateTime check)
             {
@@ -62,7 +77,7 @@ public partial class MainWindow
                 ? L10n.T("检测", "Check", "Тест")
                 : L10n.T("重测", "Retest", "Повтор");
             return new(value.Id, value.Id + "   " + value.Name, rawState, displayState, detail, evidence,
-                action, fill, ink);
+                action, fill, ink, value.EnvironmentReport);
         }
     }
 
@@ -98,7 +113,7 @@ public partial class MainWindow
         if (_controller is null || _busy || _blocking || _exiting) return;
         string notice = CheckCatalog.Notice(selector);
         if (notice.Length > 0 && MessageBox.Show(this, notice,
-            L10n.T("确认本次联网检测", "Confirm Network Check", "Подтвердить сетевую проверку"),
+            L10n.T("确认访问 Claude 官方服务", "Confirm Claude service access", "Подтвердите доступ к сервисам Claude"),
             MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
         bool fromOtherPage = CheckNav.IsChecked != true;

@@ -115,7 +115,14 @@
     <!-- Diagnostics Page -->
     <sys:String x:Key="S_SelectCheckScope">Область диагностики</sys:String>
     <sys:String x:Key="S_CliSelfTest">Команды CLI</sys:String>
-    <sys:String x:Key="S_CheckScopeNote">Быстрая проверка проверяет локальные правила и изоляцию. Проверка туннеля и глубокая сетевая проверка требуют подтверждения и идут строго через выделенный туннель.</sys:String>
+    <sys:String x:Key="S_CheckScopeNote">Быстрая проверка выполняется локально. Для доступа к claude.ai и status.claude.com нужно подтверждение. Прямые запросы STUN и IPv6 могут раскрыть сервисам проверки ваш публичный IP.</sys:String>
+    <sys:String x:Key="S_AssessmentTitle">Оценка риска узла</sys:String>
+    <sys:String x:Key="S_BackToConnection">К подключению</sys:String>
+    <sys:String x:Key="S_AssessmentNote">Оценка относится к текущему подключению. Чем выше балл, тем выше риск. При 50–84 баллах нужна осторожность, от 85 баллов узел не рекомендуется. Балл не показывает вероятность блокировки аккаунта.</sys:String>
+    <sys:String x:Key="S_ChangeExpand">Показать изменения ▾</sys:String>
+    <sys:String x:Key="S_ChangeField">Изменение</sys:String>
+    <sys:String x:Key="S_ChangeBefore">Прошлая проверка</sys:String>
+    <sys:String x:Key="S_ChangeAfter">Текущая проверка</sys:String>
     <sys:String x:Key="S_CheckLocal">Быстрая проверка</sys:String>
     <sys:String x:Key="S_CheckTunnel">Проверка туннеля</sys:String>
     <sys:String x:Key="S_CheckDeep">Глубокая проверка</sys:String>

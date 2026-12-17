@@ -193,6 +193,28 @@ internal static class LocalChecks
             L10n.T("应用包、权限与本机控制器", "App Package, Permissions & Local Controller", "Пакет приложения, права и локальный контроллер"));
     }
 
+    internal static Finding EnvironmentDiff(EnvironmentStamp? previous, EnvironmentStamp? current, string unavailable)
+    {
+        string source = L10n.T("本机连接记录", "Local connection history", "Локальный журнал подключений");
+        if (previous == null || current == null)
+            return new("11", "未知", previous == null
+                ? L10n.T("尚无受保护连接的环境记录。", "No environment has been recorded for a protected connection yet.", "Данные о среде защищённого подключения пока отсутствуют.")
+                : unavailable, source);
+
+        var report = previous.Compare(current);
+        if (report.Rows.Length == 0)
+            return new("11", "通过", L10n.T("与上次验证通过的环境一致。", "Matches the previously verified environment baseline.", "Совпадает с последним проверенным снимком среды."), source);
+
+        string changes = EnvironmentStamp.ChangeLabels(report);
+        return new("11", "提醒", L10n.T(
+            $"{changes}有变化，建议重测保护状态与通道。",
+            $"{changes} changed. Recheck protection and the tunnel.",
+            $"Изменилось: {changes}. Проверьте защиту и туннель ещё раз."), source)
+        {
+            EnvironmentReport = report
+        };
+    }
+
     internal static async Task<List<Finding>> Inspect(string[] ids, Settings settings, Dashboard state, ChannelView view,
         EnvironmentStamp? previous, CancellationToken token)
     {
@@ -277,19 +299,9 @@ internal static class LocalChecks
                     case "09": finding = ProxyCheck(settings,snapshot); break;
                     case "10": finding = Routes(settings,snapshot,view); break;
                     case "11":
-                        string verifySrc = L10n.T("本机连接记录", "Local connection history", "Локальный журнал подключений");
-                        if (previous == null || snapshot == null)
-                            finding = new(id, "未知", previous == null
-                                ? L10n.T("尚无受保护连接的环境记录。", "No environment has been recorded for a protected connection yet.", "Данные о среде защищённого подключения пока отсутствуют.")
-                                : unavailable, verifySrc);
-                        else
-                        {
-                            var now = EnvironmentStamp.Capture(EnvironmentStamp.Node(snapshot),snapshot.Mode,settings);
-                            string changes = previous.Changes(now);
-                            finding = changes.Length == 0
-                                ? new(id, "通过", L10n.T("与上次验证通过的环境一致。", "Matches the previously verified environment baseline.", "Совпадает с последним проверенным снимком среды."), verifySrc)
-                                : new(id, "提醒", L10n.T($"{changes}有变化，建议重测保护状态与通道。", $"{changes} changed; re-verify protection status and tunnel.", $"Изменилось: {changes}; рекомендуется повторно проверить защиту и туннель."), verifySrc);
-                        }
+                        var current = previous == null || snapshot == null ? null
+                            : EnvironmentStamp.Capture(EnvironmentStamp.Node(snapshot), snapshot.Mode, settings, snapshot.Node);
+                        finding = EnvironmentDiff(previous, current, unavailable);
                         break;
                     case "24":
                         finding = TimezoneCheck(state.Country, TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow));

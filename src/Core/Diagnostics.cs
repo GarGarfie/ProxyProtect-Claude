@@ -43,7 +43,7 @@ public sealed partial class DesktopController
                 if (value.State == GuardState.Protected && (Current.State != value.State || Current.RouteKey != value.RouteKey))
                 {
                     prior = store.Recall();
-                    var stamp = EnvironmentStamp.Capture(value.NodeKey, value.Mode, Settings);
+                    var stamp = EnvironmentStamp.Capture(value.NodeKey, value.Mode, Settings, value.Node);
                     if (prior is { } before && before.Changes(stamp) is { Length: > 0 } changes)
                         store.Append(
                             L10n.T("环境变化", "Env Changed", "Смена среды"),
@@ -97,7 +97,8 @@ public sealed partial class DesktopController
                         AsnTier = asnTier,
                         SuitabilityLevel = suitability.Level,
                         SuitabilityBadge = suitability.BadgeText,
-                        SuitabilityDetail = suitability.DetailTooltip
+                        SuitabilityDetail = suitability.DetailTooltip,
+                        SuitabilityFactors = suitability.Factors
                     };
                 }
                 else
@@ -106,7 +107,8 @@ public sealed partial class DesktopController
                     {
                         SuitabilityLevel = NodeSuitabilityLevel.Unknown,
                         SuitabilityBadge = "",
-                        SuitabilityDetail = ""
+                        SuitabilityDetail = "",
+                        SuitabilityFactors = []
                     };
                 }
                 if (Current.DesktopPolicyActive != value.DesktopPolicyActive)

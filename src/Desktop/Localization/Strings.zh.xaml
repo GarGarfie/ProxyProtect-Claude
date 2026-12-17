@@ -115,7 +115,14 @@
     <!-- Diagnostics Page -->
     <sys:String x:Key="S_SelectCheckScope">选择检测范围</sys:String>
     <sys:String x:Key="S_CliSelfTest">命令行自检</sys:String>
-    <sys:String x:Key="S_CheckScopeNote">快检按保存的配置检查本机并运行隔离自测。通道检测和联网深检须经确认，仅使用专用代理。</sys:String>
+    <sys:String x:Key="S_CheckScopeNote">本机快检只检查本机。访问 claude.ai 或 status.claude.com 前会请求确认。STUN 和 IPv6 防漏检测会尝试直连，检测服务可能看到本机公网 IP。</sys:String>
+    <sys:String x:Key="S_AssessmentTitle">节点风险评估</sys:String>
+    <sys:String x:Key="S_BackToConnection">返回连接详情</sys:String>
+    <sys:String x:Key="S_AssessmentNote">结果来自当前连接。IP 风险分越高，风险越大。50–84 分提示谨慎使用，85 分及以上不建议使用。该分数不代表账号被封的概率。</sys:String>
+    <sys:String x:Key="S_ChangeExpand">查看明细 ▾</sys:String>
+    <sys:String x:Key="S_ChangeField">变化项</sys:String>
+    <sys:String x:Key="S_ChangeBefore">上次验证</sys:String>
+    <sys:String x:Key="S_ChangeAfter">本次检测</sys:String>
     <sys:String x:Key="S_CheckLocal">本机快检</sys:String>
     <sys:String x:Key="S_CheckTunnel">通道检测</sys:String>
     <sys:String x:Key="S_CheckDeep">联网深检</sys:String>

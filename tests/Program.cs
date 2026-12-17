@@ -1713,6 +1713,14 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", true, "48h内切换5个IP");
             Check(sUnstable.Level == NodeSuitabilityLevel.Caution && sUnstable.BadgeText == "谨慎使用 · 出口频繁变动",
                 $"Unstable exit suitability mismatch: {sUnstable.BadgeText}");
+            Check(sUnstable.Factors.Count == 5 && sUnstable.Factors[4].Detail.Contains("48h内切换5个IP") &&
+                  sUnstable.Factors.All(factor => sUnstable.DetailTooltip.Contains(factor.Detail)),
+                "assessment details disagree with the instability badge");
+            var maxRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
+                new ExitIntelSnapshot(RiskScore: 100, HasProfile: true), "", false);
+            Check(maxRisk.Level == NodeSuitabilityLevel.Unsuitable &&
+                  maxRisk.Factors[3].Detail.Contains("100/100（分数越高风险越大）"),
+                "risk score scale missing in node assessment");
 
             // Optimal (Green): native residential, UK/GB equivalence, native business, wireless, fallback ISP
             var sNativeRes = ExitPolicy.EvaluateSuitability("1.1.1.1", "GB", "AS2856", "British Telecom", 200, "",

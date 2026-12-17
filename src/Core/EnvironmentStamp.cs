@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace RouteProtect.Core;
 
@@ -9,6 +11,12 @@ namespace RouteProtect.Core;
 // the core PID and a per-run key, so it is unsuitable for comparisons across restarts.
 internal sealed record EnvironmentStamp(string Version, string Server, string Adapters, string Mode)
 {
+    // Display data is optional for older baselines. It never participates in change detection.
+    public DateTime? CapturedAt { get; init; }
+    public string? NodeName { get; init; }
+    public string? ClaudeVersion { get; init; }
+    public string? AdapterSummary { get; init; }
+
     private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public static string Node(ProxySnapshot snapshot)
     {
@@ -18,25 +26,83 @@ internal sealed record EnvironmentStamp(string Version, string Server, string Ad
         return Digest($"{outbound["type"]}|{outbound["server"]}|{outbound["server_port"]}|{snapshot.SelectionName}");
     }
 
-    public static EnvironmentStamp Capture(string server, string mode, Settings options)
+    // A custom proxy label or interface name can itself be a link, path or credential.
+    // Never copy the outbound configuration or the application's path into the display data.
+    private static string? DisplayName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 160 || name.Any(char.IsControl) ||
+            name.IndexOfAny(['/', '\\', '@', '?', '=', '&']) >= 0 ||
+            Regex.IsMatch(name, @"password|passwd|secret|token|api[-_ ]?key|bearer\s|sk-|[a-z0-9_-]{32,}",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            return null;
+        return name.Trim();
+    }
+
+    private static string? ReadClaudeVersion(string? path)
+    {
+        if (path == null) return null;
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(path);
+            return string.IsNullOrWhiteSpace(info.FileVersion) ? null
+                : $"{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}.{info.FilePrivatePart}";
+        }
+        catch (Exception) { return null; } // Display metadata must not prevent recording the baseline.
+    }
+
+    public static EnvironmentStamp Capture(string server, string mode, Settings options, string? nodeName = null)
     {
         var adapters = NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-            .Select(n => n.Id + "/" + string.Join(',', n.GetIPProperties().GatewayAddresses.Select(a => a.Address.ToString()).Order()))
-            .Order();
-        return new(Digest(ClaudePackage.Current() ?? "unknown"), server, Digest(string.Join('|', adapters)),
-            options.Client + "/" + mode + "/" + (options.Tun ? "TUN" : "System"));
+            .Select(n => (n.Id, Name: DisplayName(n.Name),
+                Gateways: string.Join(',', n.GetIPProperties().GatewayAddresses.Select(a => a.Address.ToString()).Order())))
+            .ToArray();
+        string identity = string.Join('|', adapters.Select(n => n.Id + "/" + n.Gateways).Order());
+        var labels = adapters.Select(n => n.Gateways.Length == 0 ? n.Name ?? "—" : $"{n.Name ?? "—"} · {n.Gateways}").Order();
+        string? package = ClaudePackage.Current();
+        return new(Digest(package ?? "unknown"), server, Digest(identity),
+            options.Client + "/" + mode + "/" + (options.Tun ? "TUN" : "System"))
+        {
+            CapturedAt = DateTime.UtcNow,
+            NodeName = DisplayName(nodeName),
+            ClaudeVersion = ReadClaudeVersion(package),
+            AdapterSummary = string.Join('\n', labels)
+        };
     }
 
-    public string Changes(EnvironmentStamp other)
+    public EnvironmentChangeReport Compare(EnvironmentStamp other)
     {
-        var list = new List<string>();
-        if (Version != other.Version) list.Add(L10n.T("Claude 版本", "Claude version", "версия Claude"));
-        if (Server != other.Server) list.Add(L10n.T("节点", "proxy node", "узел прокси"));
-        if (Mode != other.Mode) list.Add(L10n.T("代理模式", "proxy mode", "режим прокси"));
-        if (Adapters != other.Adapters) list.Add(L10n.T("网卡或网关", "network adapter/gateway", "сетевой адаптер/шлюз"));
-        return string.Join(L10n.T("、", ", ", ", "), list);
+        var rows = new List<EnvironmentChangeRow>();
+        string missing = L10n.T("未记录", "Not recorded", "Нет записи");
+        string unknown = L10n.T("未获取", "Unavailable", "Нет данных");
+        void Add(string label, string? before, string? after, string? sameLabelNote = null)
+        {
+            if (sameLabelNote != null && !string.IsNullOrEmpty(after) && before == after)
+                after += " · " + sameLabelNote;
+            rows.Add(new(label, before ?? missing, after ?? unknown));
+        }
+        if (Version != other.Version)
+            Add(L10n.T("Claude 版本", "Claude version", "версия Claude"), ClaudeVersion, other.ClaudeVersion,
+                L10n.T("安装位置或包标识已变", "Installation path or package changed", "Изменён путь или пакет"));
+        if (Server != other.Server)
+            Add(L10n.T("节点", "proxy node", "узел прокси"), NodeName, other.NodeName,
+                L10n.T("同名节点的连接参数已变", "Connection details changed under the same name", "При том же имени изменились параметры подключения"));
+        if (Mode != other.Mode)
+            Add(L10n.T("代理模式", "proxy mode", "режим прокси"), Mode.Replace("/", " · "), other.Mode.Replace("/", " · "));
+        if (Adapters != other.Adapters)
+        {
+            string none = L10n.T("无活动网卡", "No active adapters", "Нет активных адаптеров");
+            Add(L10n.T("网卡或网关", "network adapter/gateway", "сетевой адаптер/шлюз"),
+                AdapterSummary == "" ? none : AdapterSummary, other.AdapterSummary == "" ? none : other.AdapterSummary,
+                L10n.T("网卡标识已变", "Adapter identity changed", "Изменился идентификатор адаптера"));
+        }
+        return new(CapturedAt, other.CapturedAt ?? DateTime.UtcNow, rows.ToArray());
     }
+
+    public string Changes(EnvironmentStamp other) => ChangeLabels(Compare(other));
+
+    internal static string ChangeLabels(EnvironmentChangeReport report) =>
+        string.Join(L10n.T("、", ", ", ", "), report.Rows.Select(row => row.Label));
 }
 
 internal sealed class ExitTracker

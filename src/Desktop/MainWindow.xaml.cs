@@ -366,6 +366,7 @@ public partial class MainWindow : Window
             _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
         PageTitle.Text = _tabs[index].Content?.ToString();
         Report.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+        if (index != 2) AssessmentCard.Visibility = Visibility.Collapsed;
         SelfTest.Visibility = index == 2 ? Visibility.Collapsed : Visibility.Visible;
         if (index == 0)
         {
@@ -1333,7 +1334,32 @@ public partial class MainWindow : Window
             NodeSuitabilityBadge.Visibility = Visibility.Visible;
             AutomationProperties.SetName(NodeSuitabilityBadge, badgeText);
         }
+        if (AssessmentCard.Visibility == Visibility.Visible) RenderNodeAssessment(live);
     }
+
+    private void OpenNodeAssessment(object sender, RoutedEventArgs e)
+    {
+        CheckNav.IsChecked = true;
+        AssessmentCard.Visibility = Visibility.Visible;
+        RenderNodeAssessment(Verified(_state) is GuardState.Protected or GuardState.Audit);
+        Viewport.ScrollToHome();
+        AssessmentCard.Focus();
+    }
+
+    private void RenderNodeAssessment(bool live)
+    {
+        // Reuse the same live evaluation as the dashboard. Opening details never starts a network check.
+        AssessmentVerdict.Text = live ? NodeSuitabilityText.Text : L10n.T("未连接", "Disconnected", "Нет подключения");
+        AssessmentExit.Text = live
+            ? string.Join("  ·  ", new[] { _state.Node, _state.Ip, _state.Country }.Where(s => !string.IsNullOrWhiteSpace(s)))
+            : L10n.T("连接恢复后将重新评估。", "Assessment resumes on reconnect.", "Оценка возобновится после подключения.");
+        if (!live || _state.SuitabilityFactors.Count == 0)
+            AssessmentRows.ItemsSource = null;
+        else if (AssessmentRows.ItemsSource is not IReadOnlyList<NodeRiskFactor> old || !old.SequenceEqual(_state.SuitabilityFactors))
+            AssessmentRows.ItemsSource = _state.SuitabilityFactors;
+    }
+
+    private void BackToConnection(object sender, RoutedEventArgs e) => JumpToHomeCard(ConnectionDetailsCard, highlight: false);
 
     private void RouteClicked(object sender, RoutedEventArgs e)
     {
@@ -3880,7 +3906,37 @@ public partial class MainWindow : Window
             double.TryParse(tab[(at + 1)..], out scrollOffset);
             tab = tab[..at];
         }
-        if (tab == "4-harness")
+        if (tab is "0-risk" or "2-risk")
+        {
+            var risk = ExitPolicy.EvaluateSuitability("198.51.100.42", "JP", "AS64512", "Example ISP", 200, "",
+                new ExitIntelSnapshot("JP", "Residential", RiskScore: 15, AbuseCount: 0, HasProfile: true),
+                ExitPolicy.CheckGeoVelocity([(DateTime.UtcNow.AddMinutes(-45), "SG")], "JP"), false);
+            Update(_state with
+            {
+                State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 34567,
+                Node = "Tokyo 02", Ip = "198.51.100.42", Country = "JP", CheckedAt = DateTime.Now,
+                Reason = L10n.T("专用通道已就绪，应用和保护规则已通过核验。", "The tunnel is ready. The app and rules were verified.", "Туннель готов. Приложение и правила проверены."),
+                SuitabilityLevel = risk.Level, SuitabilityBadge = risk.BadgeText, SuitabilityDetail = risk.DetailTooltip,
+                SuitabilityFactors = risk.Factors
+            });
+            if (tab == "2-risk") NodeSuitabilityBadge.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        else if (tab == "2-changes")
+        {
+            CheckNav.IsChecked = true;
+            var now = DateTime.Now;
+            var change = new Finding("11", "提醒", L10n.T("节点有变化，建议重测保护状态与通道。",
+                "Proxy node changed. Recheck protection and the tunnel.", "Узел прокси изменился. Проверьте защиту и туннель ещё раз."),
+                L10n.T("本机连接记录", "Local connection history", "Локальный журнал подключений"))
+            {
+                CheckedAt = now, ExpiresAt = now.AddMinutes(5),
+                EnvironmentReport = new(now.AddMinutes(-45), now, [new(L10n.T("节点", "Proxy node", "Узел прокси"), "Singapore 01", "Tokyo 02")])
+            };
+            ResultList.ItemsSource = CheckCatalog.Empty.Select(item => CheckRow.From(item.Id == "11" ? change : item)).ToArray();
+            AttentionFilter.Content = L10n.T("需关注  1", "Attention  1", "Внимание  1");
+            PendingFilter.Content = L10n.T("待检测  20", "Pending  20", "Ожидают  20");
+        }
+        else if (tab == "4-harness")
         {
             _tabs[4].IsChecked = true;
             HarnessFilter.IsChecked = true;
@@ -4024,6 +4080,13 @@ public partial class MainWindow : Window
         Shell.Measure(size);
         Shell.Arrange(new Rect(size));
         Shell.UpdateLayout();
+        if (tab == "2-changes")
+        {
+            ExpandAdviceToggles(ResultList, "ChangeToggle");
+            Shell.UpdateLayout();
+            if (scrollOffset == 0 && ResultList.ItemContainerGenerator.ContainerFromIndex(10) is FrameworkElement row)
+                scrollOffset = row.TranslatePoint(new Point(0, 0), Viewport).Y - 12;
+        }
         if (string.Equals(tab, "0-expanded", StringComparison.OrdinalIgnoreCase))
         {
             ExpandAdviceToggles(ConnClaudeCodeList);
@@ -4044,15 +4107,15 @@ public partial class MainWindow : Window
         encoder.Save(output);
     }
 
-    private static void ExpandAdviceToggles(DependencyObject root)
+    private static void ExpandAdviceToggles(DependencyObject root, string toggleName = "AdviceToggle")
     {
         int count = VisualTreeHelper.GetChildrenCount(root);
         for (int i = 0; i < count; i++)
         {
             var child = VisualTreeHelper.GetChild(root, i);
-            if (child is System.Windows.Controls.Primitives.ToggleButton { Name: "AdviceToggle", Visibility: Visibility.Visible } toggle)
+            if (child is System.Windows.Controls.Primitives.ToggleButton { Visibility: Visibility.Visible } toggle && toggle.Name == toggleName)
                 toggle.IsChecked = true;
-            ExpandAdviceToggles(child);
+            ExpandAdviceToggles(child, toggleName);
         }
     }
 }

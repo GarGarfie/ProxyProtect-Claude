@@ -339,7 +339,7 @@
                                 <WrapPanel x:Name="ThirdPartyBadges" VerticalAlignment="Center"/>
                             </DockPanel>
                         </Border>
-                        <Border Style="{StaticResource Card}" Padding="22,14" Margin="0,0,0,12">
+                        <Border x:Name="ConnectionDetailsCard" Style="{StaticResource Card}" Padding="22,14" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Click="ProxyClicked" AutomationProperties.Name="{DynamicResource S_NavProxy}">
@@ -347,10 +347,14 @@
                                     </Button>
                                     <WrapPanel VerticalAlignment="Center">
                                         <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_ConnectionDetails}" VerticalAlignment="Center"/>
-                                        <Border x:Name="NodeSuitabilityBadge" Visibility="Collapsed" CornerRadius="6" BorderThickness="1" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                                        <Button x:Name="NodeSuitabilityBadge" Visibility="Collapsed" MinHeight="0" BorderThickness="1" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                                                Click="OpenNodeAssessment" AutomationProperties.HelpText="{DynamicResource S_AssessmentTitle}"
                                                 ToolTipService.InitialShowDelay="120" ToolTipService.ShowDuration="25000">
-                                            <TextBlock x:Name="NodeSuitabilityText" FontSize="12" FontWeight="SemiBold"/>
-                                        </Border>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock x:Name="NodeSuitabilityText" FontSize="12" FontWeight="SemiBold"/>
+                                                <Path Data="M 0,0 L 4,4 0,8" Stroke="{Binding Foreground, ElementName=NodeSuitabilityText}" StrokeThickness="1.4" StrokeLineJoin="Round" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
                                     </WrapPanel>
                                 </DockPanel>
                                 <Border x:Name="ExitAlert" Visibility="Collapsed" Background="#FFF3DA" CornerRadius="7" Margin="0,11,0,0" Padding="12,8">
@@ -752,6 +756,35 @@
 
                     <!-- Diagnostics -->
                     <StackPanel x:Name="CheckPage" Visibility="Collapsed">
+                        <Border x:Name="AssessmentCard" Style="{StaticResource Card}" Visibility="Collapsed" Focusable="True"
+                                AutomationProperties.Name="{DynamicResource S_AssessmentTitle}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_BackToConnection}" Click="BackToConnection"/>
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_AssessmentTitle}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <WrapPanel Margin="0,10,0,10">
+                                    <Border Background="{Binding Background, ElementName=NodeSuitabilityBadge}" CornerRadius="6" Padding="9,3" Margin="0,0,10,0">
+                                        <TextBlock x:Name="AssessmentVerdict" FontWeight="SemiBold" FontSize="12" Foreground="{Binding Foreground, ElementName=NodeSuitabilityText}"/>
+                                    </Border>
+                                    <TextBlock x:Name="AssessmentExit" Style="{StaticResource Note}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                </WrapPanel>
+                                <ItemsControl x:Name="AssessmentRows">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="0.31*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0"/>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Detail}" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_AssessmentNote}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <DockPanel>
@@ -837,9 +870,68 @@
                                                             <TextBlock Text="{Binding Evidence}" Style="{StaticResource Caption}" Visibility="{Binding PendingVisibility}" Margin="0,2,0,0"/>
                                                         </WrapPanel>
                                                         <StackPanel Visibility="{Binding DetailVisibility}">
-                                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Note}" Margin="0,3,0,0"/>
+                                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Note}" Margin="0,3,0,0" Visibility="{Binding PlainDetail}"/>
+                                                            <ToggleButton x:Name="ChangeToggle" Visibility="{Binding ChangeDetail}" Cursor="Hand" HorizontalAlignment="Left"
+                                                                          Margin="0,3,0,0" AutomationProperties.Name="{Binding Detail}" AutomationProperties.HelpText="{DynamicResource S_ChangeExpand}">
+                                                                <ToggleButton.Template>
+                                                                    <ControlTemplate TargetType="ToggleButton">
+                                                                        <Border x:Name="Hit" Background="Transparent" CornerRadius="4" Padding="0,2">
+                                                                            <TextBlock TextWrapping="Wrap" FontSize="13" Foreground="{StaticResource Accent}">
+                                                                                <Run Text="{Binding Detail, Mode=OneWay}"/>
+                                                                                <Run x:Name="ActionLabel" Text="{DynamicResource S_ChangeExpand}" FontWeight="SemiBold"/>
+                                                                            </TextBlock>
+                                                                        </Border>
+                                                                        <ControlTemplate.Triggers>
+                                                                            <Trigger Property="IsChecked" Value="True"><Setter TargetName="ActionLabel" Property="Text" Value="{DynamicResource S_GuideCollapse}"/></Trigger>
+                                                                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hit" Property="Background" Value="#EAF7F5"/></Trigger>
+                                                                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Hit" Property="Background" Value="#EAF7F5"/></Trigger>
+                                                                        </ControlTemplate.Triggers>
+                                                                    </ControlTemplate>
+                                                                </ToggleButton.Template>
+                                                            </ToggleButton>
                                                             <TextBlock Text="{Binding Evidence}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                                                            <Border Background="#F6F9FB" BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,9,0,0"
+                                                                    Visibility="{Binding IsChecked, ElementName=ChangeToggle, Converter={StaticResource BoolToVis}}">
+                                                                <StackPanel>
+                                                                    <Grid>
+                                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="0.7*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                                        <TextBlock Text="{DynamicResource S_ChangeField}" Style="{StaticResource Caption}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                                        <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                                                                            <TextBlock Text="{DynamicResource S_ChangeBefore}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                                            <TextBlock Text="{Binding PreviousAt}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                                                                        </StackPanel>
+                                                                        <StackPanel Grid.Column="2">
+                                                                            <TextBlock Text="{DynamicResource S_ChangeAfter}" FontWeight="SemiBold" Foreground="{StaticResource Accent}" TextWrapping="Wrap"/>
+                                                                            <TextBlock Text="{Binding CurrentAt}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                                                                        </StackPanel>
+                                                                    </Grid>
+                                                                    <ItemsControl ItemsSource="{Binding Comparison.Rows}">
+                                                                        <ItemsControl.ItemTemplate>
+                                                                            <DataTemplate>
+                                                                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,7,0,0" Margin="0,7,0,0">
+                                                                                    <Grid>
+                                                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="0.7*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap" Margin="0,0,6,0"/>
+                                                                                        <TextBlock Grid.Column="1" Text="{Binding Before}" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,0,8,0"/>
+                                                                                        <TextBlock Grid.Column="2" Text="{Binding After}" Style="{StaticResource Note}" Foreground="{StaticResource Accent}" TextWrapping="Wrap"/>
+                                                                                    </Grid>
+                                                                                </Border>
+                                                                            </DataTemplate>
+                                                                        </ItemsControl.ItemTemplate>
+                                                                    </ItemsControl>
+                                                                </StackPanel>
+                                                            </Border>
                                                         </StackPanel>
+                                                        <TextBlock Text="{Binding NetworkNote}" Foreground="#84490B" FontSize="12" TextWrapping="Wrap">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Margin" Value="0,3,0,0"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding NetworkNote}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
                                                     </StackPanel>
                                                     <Button Grid.Column="2" Padding="10,6" MinHeight="32" HorizontalAlignment="Right" VerticalAlignment="Top"
                                                             Foreground="{StaticResource Accent}" Content="{Binding Action}" Tag="{Binding Id}" Click="RunChecks"

@@ -1,7 +1,13 @@
 namespace RouteProtect.Core;
 
+public sealed record EnvironmentChangeRow(string Label, string Before, string After);
+public sealed record EnvironmentChangeReport(DateTime? PreviousAt, DateTime CurrentAt, EnvironmentChangeRow[] Rows);
+
 public sealed record Finding(string Id, string Level, string Detail, string Source)
 {
+    // Local UI only. The diagnostic pipe and exports should not include saved node labels.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public EnvironmentChangeReport? EnvironmentReport { get; init; }
     public string Name => CheckCatalog.Name(Id);
     public DateTime? CheckedAt { get; init; }
     public DateTime? ExpiresAt { get; init; }
@@ -46,7 +52,8 @@ public static class CheckCatalog
         ? L10n.T(check.Zh, check.En, check.Ru) : id;
 
     internal static int Lifetime(string id) => Checks[id].Seconds;
-    internal static bool Remote(string id) => Checks[id].Destinations.Length != 0;
+    public static bool Remote(string id) => Checks.TryGetValue(id, out var check) && check.Destinations.Length != 0;
+    public static bool DirectProbe(string id) => id is "25" or "27";
 
     public static string FormatLevel(string? level) => level switch
     {
@@ -90,18 +97,35 @@ public static class CheckCatalog
                 "本次优先通过专用代理访问 status.claude.com；专用通道未就绪时可经已核验的本机代理查询，不降级直连。服务方会看到代理出口 IP，不发送账号或代理凭据，是否继续？",
                 "This check queries status.claude.com via the dedicated tunnel (or your verified local proxy if the tunnel is not ready — never direct). The server sees only your proxy exit IP; no account or proxy credentials are sent. Continue?",
                 "Проверка обратится к status.claude.com через выделенный туннель (или проверенный локальный прокси, без прямого подключения). Сервер увидит только IP прокси; учётные данные не передаются. Продолжить?");
-        var sites = Select(selector).SelectMany(id => Checks[id].Destinations.Split('、', StringSplitOptions.RemoveEmptyEntries)).Distinct().ToArray();
-        if (sites.Length == 0) return "";
-        string joined = string.Join(L10n.T("、", ", ", ", "), sites);
+        var ids = Select(selector);
+        string[] Sites(bool direct) => ids.Where(id => DirectProbe(id) == direct)
+            .SelectMany(id => Checks[id].Destinations.Split('、', StringSplitOptions.RemoveEmptyEntries))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var sites = Sites(false);
+        if (!sites.Any(host => host.Equals("claude.ai", StringComparison.OrdinalIgnoreCase) ||
+                               host.Equals("status.claude.com", StringComparison.OrdinalIgnoreCase))) return "";
+        string joined = FormatDestinations(string.Join("、", sites));
         string pcNote = sites.Contains("proxycheck.io")
             ? L10n.T(
                 "会将查询到的出口 IP 交给 proxycheck.io 查询网络属性与信誉。",
                 " The detected exit IP will be queried against proxycheck.io for network attributes and reputation.",
                 " Обнаруженный IP выхода будет проверен через proxycheck.io для определения типа сети и репутации.")
             : "";
-        return L10n.T(
-            $"本次仅通过专用代理访问 {joined}。服务方会看到代理出口 IP。{pcNote}不发送账号或代理凭据。通道不可用时跳过，是否继续？",
-            $"This check contacts {joined} strictly through the dedicated tunnel. Those services will see your proxy exit IP.{pcNote} No account or proxy credentials are sent. Skipped if tunnel is unavailable. Continue?",
-            $"Проверка обратится к {joined} строго через выделенный туннель. Сервисы увидят только IP выхода прокси.{pcNote} Учётные данные не передаются. При недоступном туннеле проверка пропускается. Продолжить?");
+        string prompt = L10n.T(
+            $"将通过代理访问 {joined}。服务方会看到代理出口 IP。{pcNote}不会发送账号或代理凭据。",
+            $"This check contacts {joined} through the proxy. Services see your proxy exit IP.{pcNote} No account or proxy credentials are sent.",
+            $"Проверка обратится к {joined} через прокси. Сервисы увидят IP выхода прокси.{pcNote} Учётные данные не передаются.");
+        if (ids.Contains("18"))
+            prompt += "\n\n" + L10n.T(
+                "专用通道未就绪时，仅官方状态查询可改用已核验的本机代理。",
+                "If the tunnel is unavailable, only the status check can use a verified local proxy.",
+                "Если туннель недоступен, только проверка статуса может использовать проверенный локальный прокси.");
+        string direct = FormatDestinations(string.Join("、", Sites(true)));
+        if (direct.Length > 0)
+            prompt += "\n\n" + L10n.T(
+                $"STUN 和 IPv6 防漏检测会尝试直连 {direct}，这些服务可能看到本机公网 IP。",
+                $"STUN and IPv6 leak checks attempt direct connections to {direct}. These services may see your public IP.",
+                $"Для проверки утечек STUN и IPv6 выполняются прямые запросы к {direct}. Эти сервисы могут увидеть ваш публичный IP.");
+        return prompt + "\n\n" + L10n.T("是否继续？", "Continue?", "Продолжить?");
     }
 }

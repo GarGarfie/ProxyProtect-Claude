@@ -115,7 +115,14 @@
     <!-- Diagnostics Page -->
     <sys:String x:Key="S_SelectCheckScope">Diagnostic Scope</sys:String>
     <sys:String x:Key="S_CliSelfTest">CLI Commands</sys:String>
-    <sys:String x:Key="S_CheckScopeNote">Quick Check verifies local rules and isolation using saved settings. Tunnel and Deep Network checks require confirmation and run strictly through the dedicated tunnel.</sys:String>
+    <sys:String x:Key="S_CheckScopeNote">Quick Check stays local. Checks that contact claude.ai or status.claude.com ask first. STUN and IPv6 probes try direct connections and may reveal your public IP to the test services.</sys:String>
+    <sys:String x:Key="S_AssessmentTitle">Node risk assessment</sys:String>
+    <sys:String x:Key="S_BackToConnection">Back to connection</sys:String>
+    <sys:String x:Key="S_AssessmentNote">This assessment uses the current connection. Higher IP risk scores mean greater risk. Use caution at 50–84. Scores of 85 or more are not recommended. This score does not predict the chance of an account ban.</sys:String>
+    <sys:String x:Key="S_ChangeExpand">View changes ▾</sys:String>
+    <sys:String x:Key="S_ChangeField">Changed</sys:String>
+    <sys:String x:Key="S_ChangeBefore">Last verified</sys:String>
+    <sys:String x:Key="S_ChangeAfter">This check</sys:String>
     <sys:String x:Key="S_CheckLocal">Local Quick Check</sys:String>
     <sys:String x:Key="S_CheckTunnel">Tunnel Check</sys:String>
     <sys:String x:Key="S_CheckDeep">Deep Network Check</sys:String>

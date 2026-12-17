@@ -19,11 +19,16 @@ public sealed record ExitIntelSnapshot(
     long? AbuseCount = null,
     bool HasProfile = false);
 
+public sealed record NodeRiskFactor(string Label, string Detail);
+
 public sealed record NodeSuitabilityReport(
     NodeSuitabilityLevel Level,
     string BadgeText,
     string DetailTooltip,
-    string EffectiveAsnTier);
+    string EffectiveAsnTier)
+{
+    public IReadOnlyList<NodeRiskFactor> Factors { get; init; } = [];
+}
 
 public sealed record Dashboard(GuardState State, string Reason, string Mode, string Node, string Ip,
     string Country, DateTime? CheckedAt, bool RulesOk, bool TunnelOk, bool ProcessOk, bool ClaudeRunning)
@@ -57,6 +62,7 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public NodeSuitabilityLevel SuitabilityLevel { get; init; }
     public string SuitabilityBadge { get; init; } = "";
     public string SuitabilityDetail { get; init; } = "";
+    public IReadOnlyList<NodeRiskFactor> SuitabilityFactors { get; init; } = [];
     internal string NodeKey { get; init; } = "";
     internal string RouteKey { get; init; } = "";
 }

@@ -685,14 +685,20 @@ public static class ExitPolicy
             }
         }
 
-        string detail = BuildSuitabilityTooltip(badge, claudeCode, rawGeo, hasRawGeo, geoMismatch,
+        var factors = BuildSuitabilityFactors(claudeCode, rawGeo, hasRawGeo, geoMismatch,
             effectiveTier, asn, org, claudeStatusCode, mitmWarning, intel, geoVelocityAlert,
             ipStabilityWarning, ipStabilitySummary);
-        return new NodeSuitabilityReport(level, badge, detail, effectiveTier);
+        string header = L10n.T(
+            $"Claude 节点适用度评估：{badge}",
+            $"Claude Node Suitability: {badge}",
+            $"Оценка узла для Claude: {badge}");
+        var detail = string.Join("\n", factors.Select((item, index) => L10n.Current == AppLanguage.Zh
+            ? $"{"①②③④⑤"[index]} {item.Label}：{item.Detail}"
+            : $"{index + 1}. {item.Label}: {item.Detail}").Prepend(header));
+        return new NodeSuitabilityReport(level, badge, detail, effectiveTier) { Factors = factors };
     }
 
-    private static string BuildSuitabilityTooltip(
-        string badge,
+    private static NodeRiskFactor[] BuildSuitabilityFactors(
         string claudeCode,
         string rawGeo,
         bool hasRawGeo,
@@ -707,11 +713,6 @@ public static class ExitPolicy
         bool ipStabilityWarning,
         string? ipStabilitySummary)
     {
-        string header = L10n.T(
-            $"Claude 节点适用度评估：{badge}",
-            $"Claude Node Suitability: {badge}",
-            $"Оценка узла для Claude: {badge}");
-
         // 1. Region & Reachability
         var regionIssues = new List<string>();
         if (IsUnsupportedCountry(claudeCode))
@@ -725,7 +726,6 @@ public static class ExitPolicy
         string line1Body = regionIssues.Count > 0
             ? string.Join(L10n.T("；", "; ", "; "), regionIssues)
             : L10n.T($"{claudeCode} 支持地区，连通与 TLS 正常", $"{claudeCode} supported, reachable & TLS clean", $"{claudeCode} поддерживается, доступ и TLS в норме");
-        string line1 = L10n.T($"① 地区与连通：{line1Body}", $"1. Region & Reachability: {line1Body}", $"1. Регион и доступность: {line1Body}");
 
         // 2. Native Geo Consistency
         string line2Body = hasRawGeo
@@ -739,7 +739,6 @@ public static class ExitPolicy
             : L10n.T($"仅观测到 Claude 地区 {claudeCode}（IP 库暂未返回归属）",
                 $"Observed Claude {claudeCode} only (GeoDB country unavailable)",
                 $"Только регион Claude {claudeCode} (данные GeoDB недоступны)");
-        string line2 = L10n.T($"② 原生属性：{line2Body}", $"2. Native Geo Consistency: {line2Body}", $"2. Нативность геолокации: {line2Body}");
 
         // 3. Network Type & ASN
         string netTypeLabel = intel?.NetworkType switch
@@ -758,7 +757,6 @@ public static class ExitPolicy
         else if (asnTrim.Length > 0) netParts.Add(asnTrim);
         else if (orgTrim.Length > 0) netParts.Add(orgTrim);
         string line3Body = string.Join(" / ", netParts);
-        string line3 = L10n.T($"③ 网络类型：{line3Body}", $"3. Network Type & ASN: {line3Body}", $"3. Тип сети и ASN: {line3Body}");
 
         // 4. IP Purity & Abuse History
         string line4Body;
@@ -776,7 +774,8 @@ public static class ExitPolicy
                 ? L10n.T($"命中标记：{string.Join("、", flags)}", $"Flags: {string.Join(", ", flags)}", $"Метки: {string.Join(", ", flags)}")
                 : L10n.T("无高危/代理标记", "No high-risk or proxy flags", "Без опасных меток"));
             if (intel.RiskScore is int risk)
-                purityParts.Add(L10n.T($"风险分 {risk}/100", $"Risk {risk}/100", $"Риск {risk}/100"));
+                purityParts.Add(L10n.T($"风险分 {risk}/100（分数越高风险越大）",
+                    $"Risk {risk}/100 (higher means greater risk)", $"Риск {risk}/100 (чем выше балл, тем выше риск)"));
             if (intel.AbuseCount is long abuse)
                 purityParts.Add(L10n.T($"滥用记录 {abuse} 次", $"Abuse reports: {abuse}", $"Жалобы: {abuse}"));
             line4Body = string.Join(L10n.T("，", ", ", ", "), purityParts);
@@ -785,7 +784,6 @@ public static class ExitPolicy
         {
             line4Body = L10n.T("暂未获取到第三方 IP 纯净度画像", "Third-party IP purity profile unavailable", "Профиль чистоты IP недоступен");
         }
-        string line4 = L10n.T($"④ IP 纯净度：{line4Body}", $"4. IP Purity & Abuse History: {line4Body}", $"4. Чистота IP и жалобы: {line4Body}");
 
         // 5. Exit Stability
         string line5Body;
@@ -799,9 +797,14 @@ public static class ExitPolicy
             line5Body = !string.IsNullOrWhiteSpace(ipStabilitySummary)
                 ? ipStabilitySummary.Trim()
                 : L10n.T("出口稳定，未见高频地区跳变", "Stable exit; no rapid geo hopping detected", "Выход стабилен, скачков регионов нет");
-        string line5 = L10n.T($"⑤ 出口稳定性：{line5Body}", $"5. Exit Stability: {line5Body}", $"5. Стабильность выхода: {line5Body}");
-
-        return string.Join('\n', header, line1, line2, line3, line4, line5);
+        return
+        [
+            new(L10n.T("地区与连通", "Region & Reachability", "Регион и доступность"), line1Body),
+            new(L10n.T("原生属性", "Native Geo Consistency", "Нативность геолокации"), line2Body),
+            new(L10n.T("网络类型", "Network Type & ASN", "Тип сети и ASN"), line3Body),
+            new(L10n.T("IP 纯净度", "IP Purity & Abuse History", "Чистота IP и жалобы"), line4Body),
+            new(L10n.T("出口稳定性", "Exit Stability", "Стабильность выхода"), line5Body)
+        ];
     }
 
     private static string CanonicalCountry(string? country)
