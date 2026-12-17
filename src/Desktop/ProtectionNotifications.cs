@@ -13,7 +13,7 @@ internal enum ProtectionIcon { Blocked, Review, Protected }
 
 internal sealed class ProtectionNotifications : IDisposable
 {
-    private const uint NimModify = 1, NifInfo = 0x10, NiifUser = 4, NiifLargeIcon = 0x20;
+    private const uint NimModify = 1, NimDelete = 2, NifInfo = 0x10, NiifUser = 4, NiifLargeIcon = 0x20;
     private const int TitleCapacity = 64, BodyCapacity = 256;
     private readonly Dictionary<(ProtectionIcon, Size), Icon> _icons = new();
 
@@ -46,10 +46,36 @@ internal sealed class ProtectionNotifications : IDisposable
             artwork == ProtectionIcon.Protected ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
     }
 
-    private bool TryShow(Forms.NotifyIcon tray, int timeout, string title, string body, ProtectionIcon artwork)
+    private static bool TryIdentity(Forms.NotifyIcon tray, out NotifyIconData data)
     {
+        data = default;
         if (WindowField?.GetValue(tray) is not Forms.NativeWindow window || window.Handle == 0 ||
             IdField?.GetValue(tray) is not uint id) return false;
+        data.Size = (uint)Marshal.SizeOf<NotifyIconData>();
+        data.Window = window.Handle;
+        data.Id = id;
+        return true;
+    }
+
+    internal static void HideTray(Forms.NotifyIcon tray)
+    {
+        tray.Visible = false;
+        // WinForms can clear its "added" flag even if Explorer missed the delete.
+        // Retry only for this instance while its native window is still alive.
+        try
+        {
+            if (TryIdentity(tray, out var data))
+                _ = Shell_NotifyIconW(NimDelete, ref data);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Tray removal fallback unavailable: {ex.Message}");
+        }
+    }
+
+    private bool TryShow(Forms.NotifyIcon tray, int timeout, string title, string body, ProtectionIcon artwork)
+    {
+        if (!TryIdentity(tray, out var data)) return false;
 
         var size = Forms.SystemInformation.IconSize;
         if (!_icons.TryGetValue((artwork, size), out var icon))
@@ -61,18 +87,12 @@ internal sealed class ProtectionNotifications : IDisposable
         }
 
         // NIF_INFO alone updates the balloon, leaving the tray icon and callback intact.
-        var data = new NotifyIconData
-        {
-            Size = (uint)Marshal.SizeOf<NotifyIconData>(),
-            Window = window.Handle,
-            Id = id,
-            Flags = NifInfo,
-            Info = Limit(body, BodyCapacity),
-            Timeout = (uint)timeout,
-            Title = Limit(title, TitleCapacity),
-            InfoFlags = NiifUser | NiifLargeIcon,
-            BalloonIcon = icon.Handle
-        };
+        data.Flags = NifInfo;
+        data.Info = Limit(body, BodyCapacity);
+        data.Timeout = (uint)timeout;
+        data.Title = Limit(title, TitleCapacity);
+        data.InfoFlags = NiifUser | NiifLargeIcon;
+        data.BalloonIcon = icon.Handle;
         return Shell_NotifyIconW(NimModify, ref data);
     }
 
@@ -100,9 +120,9 @@ internal sealed class ProtectionNotifications : IDisposable
         public nint Icon;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string? Tip;
         public uint State, StateMask;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = BodyCapacity)] public string Info;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = BodyCapacity)] public string? Info;
         public uint Timeout;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = TitleCapacity)] public string Title;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = TitleCapacity)] public string? Title;
         public uint InfoFlags;
         public Guid GuidItem;
         public nint BalloonIcon;

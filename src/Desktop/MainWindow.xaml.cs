@@ -86,6 +86,7 @@ public partial class MainWindow : Window
     private bool _hasQueuedSave;
     private bool _queuedRefreshCode;
     private bool _exiting;
+    private bool _exitPending;
     private bool _loading;
     private bool _notifiedHide;
     private bool _confirming;
@@ -204,7 +205,8 @@ public partial class MainWindow : Window
         _trayBlock = new Forms.ToolStripMenuItem("", null, (_, _) => ToggleBlock());
         menu.Items.Add(_trayBlock);
         menu.Items.Add(new Forms.ToolStripSeparator());
-        _trayExit = new Forms.ToolStripMenuItem("", null, (_, _) => RequestExit());
+        // Let the native menu finish closing before showing the prompt or disposing its owner.
+        _trayExit = new Forms.ToolStripMenuItem("", null, (_, _) => Dispatcher.InvokeAsync(RequestExit));
         menu.Items.Add(_trayExit);
         UpdateTrayLabels();
         _tray = new Forms.NotifyIcon
@@ -232,6 +234,7 @@ public partial class MainWindow : Window
         if (_exiting || _confirming) return;
         FlushFocusedSettingsField();
         _confirming = true;
+        bool restoreWindow = false;
         UpdateActions();
         try
         {
@@ -250,11 +253,14 @@ public partial class MainWindow : Window
                 return;
             // Releasing the service lease can take seconds. Remove the shell icon
             // immediately and restore it if the user cancels after a failed release.
-            if (_tray is not null) _tray.Visible = false;
+            _exitPending = true;
+            if (_tray is not null) ProtectionNotifications.HideTray(_tray);
+            restoreWindow = IsVisible;
+            if (restoreWindow) Hide();
             if (!keepBlocked && _controller is not null)
             {
                 ExitReleaseResult res;
-                try { res = await _controller.ReleaseOnExitAsync(); }
+                try { res = await Task.Run(() => _controller.ReleaseOnExitAsync()); }
                 catch (Exception) { res = new ExitReleaseResult(false, false, L10n.T("未能自动解除系统阻断规则。", "Unable to remove system block rules automatically.", "Не удалось автоматически снять системные правила блокировки.")); }
                 if (_exiting) return;
                 if (!res.Ok && MessageBox.Show(
@@ -271,7 +277,9 @@ public partial class MainWindow : Window
         {
             if (!_exiting)
             {
+                _exitPending = false;
                 if (_tray is { Visible: false }) _tray.Visible = true;
+                if (restoreWindow) Show();
                 _confirming = false;
                 UpdateActions();
             }
@@ -287,7 +295,7 @@ public partial class MainWindow : Window
 
     public void Restore()
     {
-        if (_exiting) return;
+        if (_exiting || _exitPending) return;
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         SyncDiagnosticTimer();
@@ -347,11 +355,14 @@ public partial class MainWindow : Window
         if (_controller is not null) _controller.Changed -= DashboardChanged;
         if (_tray is not null)
         {
-            _tray.Visible = false;
-            _tray.ContextMenuStrip?.Dispose();
-            _tray.Icon?.Dispose();
-            _tray.Dispose();
+            var tray = _tray;
             _tray = null;
+            if (tray.Visible) ProtectionNotifications.HideTray(tray);
+            var icon = tray.Icon;
+            var menu = tray.ContextMenuStrip;
+            tray.Dispose();
+            menu?.Dispose();
+            icon?.Dispose();
         }
         _protectionTips.Dispose();
     }

@@ -74,6 +74,7 @@ internal sealed class Session : IDisposable
     private readonly Func<int, (bool Applied, bool Conflict, string Detail)> applyDesktopPolicy;
     private readonly Action restoreDesktopPolicy;
     private readonly Func<long> clock;
+    internal CancellationToken ShutdownToken { private get; set; }
 
     public Session() : this(new WindowsGuard(), new SessionEnvironment()) { }
     internal Session(IGuardChannel guard, SessionEnvironment environment,
@@ -248,11 +249,21 @@ internal sealed class Session : IDisposable
         RestoreDesktopPolicyIfApplied();
         try
         {
+            // An initial Block can re-arm a service suspended by the last Release.
+            // Only a refresh on an already protected pipe may be interrupted by
+            // terminal shutdown. Ordinary check cancellation must still block.
+            var refreshToken = guard.Connected && baseline is { Ok: true }
+                ? ShutdownToken : CancellationToken.None;
             baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths,
                 BootGuard: bootGuard ?? lastBootGuard,
-                ThirdPartyApps: ThirdPartyProtection.Parse(lastThirdPartySelection)), CancellationToken.None);
+                ThirdPartyApps: ThirdPartyProtection.Parse(lastThirdPartySelection)), refreshToken);
             SyncReplyMeta(baseline);
             if (IdentityOk) return true;
+        }
+        catch (OperationCanceledException) when (ShutdownToken.IsCancellationRequested)
+        {
+            baseline = null;
+            throw;
         }
         catch { baseline = null; }
         finally { Close(); }
@@ -856,7 +867,9 @@ internal sealed class Session : IDisposable
                 ? Status(GuardState.Protected, L10n.T("当前节点、专用通道与系统规则已通过检查。", "Active node, dedicated tunnel, and WFP rules verified.", "Узел, выделенный туннель и правила WFP проверены."), snap)
                 : Status(GuardState.Audit, L10n.T("保护服务处于隔离测试模式，完整保护尚未确认。", "The service is in isolated test mode. Full protection is unconfirmed.", "Служба в режиме изолированного тестирования. Полная защита не подтверждена."), snap);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        // Shutdown may wake the Block reply before it cancels the linked step token.
+        // Do not interpret that ordering as a fault and start a second Block.
+        catch (OperationCanceledException) when (token.IsCancellationRequested || ShutdownToken.IsCancellationRequested)
         {
             guard.Dispose();
             Close();

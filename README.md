@@ -13,7 +13,7 @@
 <p align="center"> 检测到代理中断、直连或网卡断开时禁止 Claude 联网，保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.7"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.7"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.8"></a>
 </p>
 
 <p align="center">
@@ -26,21 +26,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-Setup-1.1.7-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-Setup-1.1.7-win-x64.exe.sha256">安装程序 SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-1.1.7-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-1.1.7-win-x64.zip.sha256">SHA-256</a>） ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.7">发行说明</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe.sha256">安装程序 SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip.sha256">SHA-256</a>） ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8">发行说明</a>
 </p>
 
 ## 快速开始
 
-> **v1.1.7 更新说明** 新版安装包支持自选目录，并新增第三方应用和命令行工具保护。已安装早期 v1.1.7 的用户不会收到同版本更新提示。请完全退出 Claude Desktop 和 Claude Code，重新下载安装程序并覆盖安装。
+> **v1.1.8** 修复从托盘退出后图标可能残留的问题，减少退出时的等待。清理 Claude Desktop 残留子进程时，无法确认退出的进程会计入失败。
 
 1. **安装或便携运行**
-   - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.1.7-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
+   - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.1.8-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
    - **安装目录** 默认为 `C:\Program Files\ProxyProtect-Claude`，也可在本地固定磁盘上新建专用目录，如 `D:\ProxyProtect-Claude`。升级默认沿用原目录。
-   - **便携版**：解压 `ProxyProtect-Claude-1.1.7-win-x64.zip`，运行 `app\ProxyProtect-Claude.exe`（首页可直接一键安装保护服务）。
+   - **便携版**：解压 `ProxyProtect-Claude-1.1.8-win-x64.zip`，运行 `app\ProxyProtect-Claude.exe`（首页可直接一键安装保护服务）。
 2. **自动识别或选择代理**：首次启动会自动探测运行中的代理；也可在「代理管理」点击 **「自动识别本机代理」**，或手动选择 5 种接入模式之一。
 3. **确认状态并启动**：待仪表盘显示绿色 **「已保护」** 后，点击右上角「启动 Claude」「启动 Claude Code」或「安全登录浏览器」即可。注意，未安装服务时仅能提供诊断服务，不会阻断直连。
 

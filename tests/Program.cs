@@ -19,7 +19,50 @@ static void Check(bool pass, string name)
 {
     if (!pass) throw new InvalidOperationException(name);
 }
+static async Task TestExitDuringBlockRefresh()
+{
+    var dir = Directory.CreateTempSubdirectory("ppc-exit-block-");
+    try
+    {
+        var store = new Storage(dir.FullName);
+        store.Save(new Settings { BlockOnExit = true }, true);
+        var guard = new SimulatedGuard();
+        using var session = new Session(guard, new SimulatedEnvironment());
+        using var controller = new DesktopController(store, session: session);
+        bool initialCanCancel = true;
+        guard.BlockResponse = token =>
+        {
+            initialCanCancel = token.CanBeCanceled;
+            return Task.FromResult(new Reply(true, "Ready", "current", true));
+        };
+        var initial = await session.Halt("establish persistent protection", true);
+        Check(!initialCanCancel && initial.State == GuardState.Manual,
+            "initial Block must finish re-arming the service before shutdown can cancel a refresh");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource<Reply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cancelled = false;
+        guard.BlockResponse = async token =>
+        {
+            started.TrySetResult();
+            try { return await response.Task.WaitAsync(token); }
+            catch (OperationCanceledException) { cancelled = true; throw; }
+        };
+        Task check = controller.CheckAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var timer = Stopwatch.StartNew();
+        controller.Dispose();
+        timer.Stop();
+        response.TrySetResult(new Reply(true, "Ready", "current", true));
+        await check.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(cancelled && timer.ElapsedMilliseconds < 1500 && !guard.Connected && guard.ReleaseAttempts == 0 && guard.BlockCalls == 2,
+            $"exit waited for Block refresh: {timer.ElapsedMilliseconds} ms, cancelled={cancelled}, blocks={guard.BlockCalls}, releases={guard.ReleaseAttempts}");
+        Console.WriteLine($"PASS exit during outstanding Block refresh ({timer.ElapsedMilliseconds} ms), no Release");
+    }
+    finally { dir.Delete(recursive: true); }
+}
+
 L10n.SetLanguage(AppLanguage.Zh);
+await TestExitDuringBlockRefresh();
 WfpTests.Run();
 Console.WriteLine("PASS native WFP ABI, rule identities, port reservation and exact exceptions (offline)");
 ClaudeCodeCases.Run();
@@ -1979,6 +2022,7 @@ if (engine >= 0)
 
 sealed class SimulatedGuard : IGuardChannel
 {
+    public Func<CancellationToken, Task<Reply>>? BlockResponse;
     public string Mode = "Ready";
     public string ClaudePath = "current";
     public bool Connected { get; private set; }
@@ -2020,6 +2064,7 @@ sealed class SimulatedGuard : IGuardChannel
                 ThirdPartySelection: SelectedApps, ThirdPartyApps: LostAppRules ? [] : SelectedApps));
         if (req.Op is "Block" or "Release") Enabled = false;
         if (req.Op == "Block") BlockCalls++;
+        if (req.Op == "Block" && BlockResponse != null) return BlockResponse(token);
         if (req.Op == "Block" && req.ThirdPartyApps is not null) SelectedApps = req.ThirdPartyApps;
         if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
         if (req.Op == "Prepare")

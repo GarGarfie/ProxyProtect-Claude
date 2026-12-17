@@ -13,7 +13,7 @@
 <p align="center">Служба защиты поддерживает v2rayN, семейство Clash / Mihomo, универсальный sing-box, любой локальный прокси и виртуальные VPN-адаптеры, приостанавливая доступ Claude к сети при обрыве прокси, переходе в режим DIRECT или отключении VPN-интерфейса.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.7"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.7"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.8"></a>
 </p>
 
 <p align="center">
@@ -26,21 +26,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-Setup-1.1.7-win-x64.exe"><img src="docs/readme/download-ru.svg" alt="Скачать установщик для Windows x64"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe"><img src="docs/readme/download-ru.svg" alt="Скачать установщик для Windows x64"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-Setup-1.1.7-win-x64.exe.sha256">SHA-256 установщика</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-1.1.7-win-x64.zip">Портативный ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.7/ProxyProtect-Claude-1.1.7-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.7">Описание выпуска</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe.sha256">SHA-256 установщика</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip">Портативный ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8">Описание выпуска</a>
 </p>
 
 ## Быстрый старт
 
-> **Обновление v1.1.7** Теперь можно выбрать папку установки и включить защиту сторонних приложений и инструментов командной строки. Пользователи первой сборки v1.1.7 не получат уведомление об обновлении, так как номер версии не изменился. Полностью закройте Claude Desktop и Claude Code, заново скачайте установщик и запустите его поверх установленной версии.
+> **v1.1.8** Приложение быстрее завершает работу. Исправлена ошибка, из-за которой после выхода в области уведомлений мог оставаться значок. При очистке оставшихся дочерних процессов Claude Desktop программа теперь сообщает об ошибке, если завершение процесса подтвердить не удалось.
 
 1. **Установите или запустите портативно**
-   - **Установщик (рекомендуется):** скачайте и запустите `ProxyProtect-Claude-Setup-1.1.7-win-x64.exe`. Служба защиты устанавливается автоматически. Удалить программу можно в меню «Параметры Windows → Приложения».
+   - **Установщик (рекомендуется):** скачайте и запустите `ProxyProtect-Claude-Setup-1.1.8-win-x64.exe`. Служба защиты устанавливается автоматически. Удалить программу можно в меню «Параметры Windows → Приложения».
    - **Папка установки** — оставьте папку по умолчанию (`C:\Program Files\ProxyProtect-Claude`) или выберите новую отдельную папку на локальном несъёмном диске, например `D:\ProxyProtect-Claude`. При обновлении мастер предложит текущую папку.
-   - **Портативная версия:** распакуйте `ProxyProtect-Claude-1.1.7-win-x64.zip` и запустите `app\ProxyProtect-Claude.exe` (на вкладке «Обзор» есть кнопка «Установить службу» в один клик).
+   - **Портативная версия:** распакуйте `ProxyProtect-Claude-1.1.8-win-x64.zip` и запустите `app\ProxyProtect-Claude.exe` (на вкладке «Обзор» есть кнопка «Установить службу» в один клик).
 2. **Определите или выберите прокси:** при первом запуске программа автоматически ищет активные прокси; также можно нажать **«Автоопределение прокси»** в разделе «Прокси» или выбрать один из 5 режимов вручную.
 3. **Проверьте статус и запустите:** когда на панели загорится зелёный статус **«Защищено»**, нажмите «Запустить», «Claude Code» или «Браузер» в правом верхнем углу. Обратите внимание: без установленной службы доступна только диагностика без блокировки прямых соединений.
 

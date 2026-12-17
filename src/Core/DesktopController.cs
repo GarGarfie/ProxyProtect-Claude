@@ -46,6 +46,7 @@ public sealed partial class DesktopController : IDisposable
     {
         store = storage;
         this.session = session ?? new Session();
+        this.session.ShutdownToken = stop.Token;
         this.auditDesktop = auditDesktop ?? (port => ProcessHygiene.AuditDesktop(ClaudePackage.Current(), port));
         var saved = store.Load();
         Settings = saved.Settings;

@@ -374,8 +374,12 @@ public static class ProcessHygiene
                     continue;
                 }
 
-                if (!proc.HasExited)
-                    proc.Kill(entireProcessTree: false);
+                if (proc.HasExited)
+                {
+                    cleaned++;
+                    continue;
+                }
+                proc.Kill(entireProcessTree: false);
                 if (proc.WaitForExit(1500))
                     cleaned++;
                 else
