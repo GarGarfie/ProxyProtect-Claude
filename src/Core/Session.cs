@@ -101,6 +101,7 @@ internal sealed class Session : IDisposable
     private string? codeScanKey, codeScanTaskKey;
     private IReadOnlyList<ClaudeCodeBinary> discoveredCode = [];
     private string[] lastExtraPaths = [];
+    private string? lastThirdPartySelection;
     private long nextProbe, nextAttempt, nextCodeScan, nextIdentityCheck;
     private IPAddress? upstream;
     private int upstreamPort, previousPid;
@@ -247,7 +248,9 @@ internal sealed class Session : IDisposable
         RestoreDesktopPolicyIfApplied();
         try
         {
-            baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths, BootGuard: bootGuard ?? lastBootGuard), CancellationToken.None);
+            baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths,
+                BootGuard: bootGuard ?? lastBootGuard,
+                ThirdPartyApps: ThirdPartyProtection.Parse(lastThirdPartySelection)), CancellationToken.None);
             SyncReplyMeta(baseline);
             if (IdentityOk) return true;
         }
@@ -264,6 +267,14 @@ internal sealed class Session : IDisposable
             var reply = await guard.Send(new("Events"), ct);
             if (reply.Ok)
             {
+                // Events can revoke an earlier coverage report during a blocked
+                // retry interval. Their CLI counts are intentionally absent.
+                if (baseline is not null)
+                    baseline = baseline with
+                    {
+                        ThirdPartyApps = reply.ThirdPartyApps, ThirdPartyPaths = reply.ThirdPartyPaths,
+                        ThirdPartySelection = reply.ThirdPartySelection
+                    };
                 totalDrops = reply.TotalDrops;
                 recentDrops = reply.RecentDrops ?? [];
                 bootGuardActive = reply.BootGuardActive;
@@ -271,9 +282,19 @@ internal sealed class Session : IDisposable
                 lastFetchedDrops = reply.TotalDrops;
             }
         }
-        catch { }
+        catch
+        {
+            if (baseline is not null) baseline = baseline with { ThirdPartyApps = [], ThirdPartyPaths = [] };
+        }
         return EventsSnapshot();
     }
+
+    internal Dashboard WithCurrentAppScope(Dashboard state) => state with
+    {
+        ThirdPartySelection = baseline?.ThirdPartySelection,
+        ThirdPartyApps = guard.Connected ? baseline?.ThirdPartyApps : null,
+        ThirdPartyPaths = guard.Connected ? baseline?.ThirdPartyPaths : null
+    };
 
     public static Dashboard Unknown(string reason) => new(GuardState.Unknown, reason, "", "", "", "",
         DateTime.Now, false, false, false, ClaudePackage.Running())
@@ -316,6 +337,9 @@ internal sealed class Session : IDisposable
             ClaudeCodeRunning = environment.ClaudeCodeRunning(lastExtraPaths),
             ClaudeCodeAllowed = allowedCode,
             ClaudeCodeInvalid = invalidCode,
+            ThirdPartySelection = baseline?.ThirdPartySelection,
+            ThirdPartyApps = baseline?.ThirdPartyApps,
+            ThirdPartyPaths = baseline?.ThirdPartyPaths,
             BlockedDropsTotal = totalDrops,
             BootGuardActive = bootGuardActive,
             EventsSubscribed = eventsSubscribed,
@@ -370,7 +394,13 @@ internal sealed class Session : IDisposable
     private void SyncReplyMeta(Reply reply)
     {
         if (baseline is not null)
-            baseline = baseline with { ClaudeCodeAllowed = reply.ClaudeCodeAllowed, ClaudeCodeInvalid = reply.ClaudeCodeInvalid };
+            baseline = baseline with
+            {
+                ClaudeCodeAllowed = reply.ClaudeCodeAllowed, ClaudeCodeInvalid = reply.ClaudeCodeInvalid,
+                ThirdPartySelection = reply.ThirdPartySelection,
+                ThirdPartyApps = reply.ThirdPartyApps,
+                ThirdPartyPaths = reply.ThirdPartyPaths
+            };
         totalDrops = reply.TotalDrops;
         bootGuardActive = reply.BootGuardActive;
         eventsSubscribed = reply.EventsSubscribed;
@@ -513,6 +543,8 @@ internal sealed class Session : IDisposable
             extraPaths = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
             lastExtraPaths = extraPaths;
             lastBootGuard = settings.BootGuard;
+            bool appsChanged = settings.ThirdPartyApps != lastThirdPartySelection;
+            lastThirdPartySelection = settings.ThirdPartyApps;
             var nowUtc = DateTimeOffset.UtcNow;
             long nowUnbiasedMs = NetworkEvents.UnbiasedTimestampMs();
             if (lastStepUtc is { } prevUtc &&
@@ -529,7 +561,7 @@ internal sealed class Session : IDisposable
                 "已手动阻断 Claude 联网。点击「恢复联网」后重新检测。",
                 "Claude network access is manually blocked. Click 'Resume' to re-check.",
                 "Доступ Claude к сети заблокирован вручную. Нажмите «Возобновить» для проверки."), true);
-            if (!enabled && !guard.Connected) await Deny(extraPaths, settings.BootGuard);
+            if (appsChanged || (!enabled && !guard.Connected)) await Deny(extraPaths, settings.BootGuard);
             if (guard.Connected && !IdentityOk)
             {
                 long nowTick = clock();

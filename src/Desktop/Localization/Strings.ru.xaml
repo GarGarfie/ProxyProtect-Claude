@@ -152,6 +152,12 @@
     <sys:String x:Key="S_BootGuardNote">Блокирует выход Claude в сеть ещё на этапе инициализации BFE до готовности службы защиты и туннеля. Применяется сразу.</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">Синхронизировать политику прокси Claude Desktop (безопасный запуск из Пуска / панели задач)</sys:String>
     <sys:String x:Key="S_SyncPolicyNote">Записывает HKCU\SOFTWARE\Policies\Claude\egressProxyUrl и автоматически восстанавливает при выходе. Политики администратора не перезаписываются.</sys:String>
+    <sys:String x:Key="S_ThirdPartyTitle">Защита сторонних приложений</sys:String>
+    <sys:String x:Key="S_DesktopApps">Приложения</sys:String>
+    <sys:String x:Key="S_HarnessApps">Консольные агенты</sys:String>
+    <sys:String x:Key="S_HarnessHint">Все модели выбранных программ Windows смогут работать только через выделенный прокси. Нажмите «Запуск через прокси» и выберите папку проекта. Hermes нужен собственный Python. Общие интерпретаторы, внешние инструменты, WSL и контейнеры не защищены.</sys:String>
+    <sys:String x:Key="S_ThirdPartyLaunch">Запуск через прокси</sys:String>
+    <sys:String x:Key="S_ThirdPartyHint">Выбранные программы смогут подключаться только через выделенный прокси. Это затронет другие модели и локальные подключения. Перед запуском отсюда полностью закройте приложение. Правила не охватывают отдельные инструменты, WSL и удалённые сеансы.</sys:String>
     <sys:String x:Key="S_ClaudeCodeTitle">Защита Claude Code / CLI</sys:String>
     <sys:String x:Key="S_RefreshDiscovery">Сканировать</sys:String>
     <sys:String x:Key="S_CopySettingsJson">Копировать settings.json</sys:String>

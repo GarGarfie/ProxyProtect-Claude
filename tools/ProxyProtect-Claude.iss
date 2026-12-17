@@ -20,9 +20,14 @@ AppPublisher=GarGarfie
 AppPublisherURL=https://github.com/GarGarfie/ProxyProtect-Claude
 AppSupportURL=https://github.com/GarGarfie/ProxyProtect-Claude/issues
 AppUpdatesURL=https://github.com/GarGarfie/ProxyProtect-Claude/releases
-DefaultDirName={autopf}\ProxyProtect-Claude
-CreateAppDir=no
-DisableDirPage=yes
+DefaultDirName={code:DefaultInstallDir}
+UsePreviousAppDir=no
+CreateAppDir=yes
+DisableDirPage=no
+AllowRootDirectory=no
+AllowUNCPath=no
+AllowNetworkDrive=no
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 DisableReadyMemo=no
 LicenseFile=..\LICENSE
@@ -30,7 +35,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBase}
 SetupIconFile=..\src\Desktop\RouteProtect.ico
 UninstallDisplayName=ProxyProtect-Claude
-UninstallDisplayIcon={autopf}\ProxyProtect-Claude\app\ProxyProtect-Claude.exe
+UninstallDisplayIcon={app}\app\ProxyProtect-Claude.exe
 UninstallFilesDir={commonappdata}\ProxyProtect-Claude\Setup
 CreateUninstallRegKey=not IsInstallFailed
 ArchitecturesAllowed=x64compatible
@@ -69,6 +74,10 @@ english.UninstallFailedPrefix=ProxyProtect-Claude uninstallation could not compl
 chinesesimplified.UninstallFailedPrefix=ProxyProtect-Claude 卸载未能完成：
 russian.UninstallFailedPrefix=Не удалось завершить удаление ProxyProtect-Claude:
 
+english.DirectoryError=Choose a new, dedicated folder on a local fixed drive, such as D:\ProxyProtect-Claude. Only administrators and SYSTEM may modify the installed files.
+chinesesimplified.DirectoryError=请在本地固定磁盘上选择新的专用目录，例如 D:\ProxyProtect-Claude。安装文件应仅允许管理员和系统修改。
+russian.DirectoryError=Выберите отдельную новую папку на локальном диске, например D:\ProxyProtect-Claude. Изменять файлы программы должны только администраторы и система.
+
 [Dirs]
 Name: "{commonappdata}\ProxyProtect-Claude"; Permissions: admins-full system-full users-readexec
 Name: "{commonappdata}\ProxyProtect-Claude\Setup"; Permissions: admins-full system-full users-readexec
@@ -77,14 +86,15 @@ Name: "{commonappdata}\ProxyProtect-Claude\Setup"; Permissions: admins-full syst
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
+Source: "ProxyProtect-Claude.Common.ps1"; DestName: "CheckDestination.ps1"; Flags: dontcopy
 Source: "{#SourceDir}\*"; DestDir: "{tmp}\payload"; Flags: ignoreversion recursesubdirs createallsubdirs deleteafterinstall
 Source: "Setup-Invoke.ps1"; DestDir: "{tmp}\payload"; Flags: ignoreversion deleteafterinstall; AfterInstall: RunSetupInvoke
 
 [Icons]
-Name: "{autodesktop}\ProxyProtect-Claude"; Filename: "{autopf}\ProxyProtect-Claude\app\ProxyProtect-Claude.exe"; WorkingDir: "{autopf}\ProxyProtect-Claude\app"; Tasks: desktopicon; Check: not IsInstallFailed
+Name: "{autodesktop}\ProxyProtect-Claude"; Filename: "{app}\app\ProxyProtect-Claude.exe"; WorkingDir: "{app}\app"; Tasks: desktopicon; Check: not IsInstallFailed
 
 [Run]
-Filename: "{autopf}\ProxyProtect-Claude\app\ProxyProtect-Claude.exe"; Description: "{cm:LaunchProgram,ProxyProtect-Claude}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: not IsInstallFailed
+Filename: "{app}\app\ProxyProtect-Claude.exe"; Description: "{cm:LaunchProgram,ProxyProtect-Claude}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: not IsInstallFailed
 
 [UninstallDelete]
 Type: dirifempty; Name: "{commonappdata}\ProxyProtect-Claude\Setup"
@@ -94,6 +104,26 @@ Type: dirifempty; Name: "{commonappdata}\ProxyProtect-Claude"
 var
   InstallFailed: Boolean;
   InstallError: string;
+
+function RegisteredInstallDir: string;
+var
+  ImagePath, Suffix: string;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Services\ProxyProtectClaude',
+      'ImagePath', ImagePath) then Exit;
+  Suffix := '\service\ProxyProtect.Service.exe"';
+  if (Copy(ImagePath, 1, 1) = '"') and (Length(ImagePath) > Length(Suffix) + 4) and
+     (CompareText(Copy(ImagePath, Length(ImagePath) - Length(Suffix) + 1, MaxInt), Suffix) = 0) then
+    Result := Copy(ImagePath, 2, Length(ImagePath) - Length(Suffix) - 1);
+end;
+
+function DefaultInstallDir(Param: string): string;
+begin
+  Result := RegisteredInstallDir;
+  if Result = '' then
+    Result := ExpandConstant('{autopf}\ProxyProtect-Claude');
+end;
 
 function IsInstallFailed: Boolean;
 begin
@@ -151,10 +181,27 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): string;
+var
+  ScriptPath, LogPath, Params: string;
+  ResultCode: Integer;
 begin
   Result := '';
   if IsClaudeRunning then
+  begin
     Result := ExpandConstant('{cm:ClaudeRunningError}');
+    Exit;
+  end;
+
+  { Validate and secure the destination before Inno creates directories or removes old files. }
+  ScriptPath := ExpandConstant('{tmp}\CheckDestination.ps1');
+  LogPath := ExpandConstant('{tmp}\destination.log');
+  if not FileExists(ScriptPath) then ExtractTemporaryFile('CheckDestination.ps1');
+  DeleteFile(LogPath);
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath +
+    '" -PrepareDirectory "' + ExpandConstant('{app}') + '" -ValidationLog "' + LogPath + '"';
+  if (not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    Result := ExpandConstant('{cm:DirectoryError}') + #13#10 + ReadErrorTail(LogPath);
 end;
 
 procedure RunSetupInvoke;
@@ -165,7 +212,8 @@ begin
   PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   ScriptPath := ExpandConstant('{tmp}\payload\Setup-Invoke.ps1');
   LogPath := ExpandConstant('{tmp}\setup-install.log');
-  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '" -LogPath "' + LogPath + '"';
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath +
+    '" -LogPath "' + LogPath + '" -InstallDir "' + ExpandConstant('{app}') + '"';
 
   WizardForm.StatusLabel.Caption := ExpandConstant('{cm:InstallingGuard}');
   if not Exec(PsExe, Params, ExpandConstant('{tmp}\payload'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
@@ -193,7 +241,8 @@ var
 begin
   if (CurStep = ssDone) and InstallFailed then
   begin
-    if not FileExists(ExpandConstant('{autopf}\ProxyProtect-Claude\install.json')) then
+    if (not FileExists(ExpandConstant('{app}\install.json'))) and
+       (not FileExists(DefaultInstallDir('') + '\install.json')) then
     begin
       SetupDir := ExpandConstant('{commonappdata}\ProxyProtect-Claude\Setup');
       if FindFirst(SetupDir + '\unins*.*', FindRec) then
@@ -239,21 +288,17 @@ begin
   begin
     PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
     LogPath := ExpandConstant('{tmp}\setup-uninstall.log');
-    Params := '-NoProfile -ExecutionPolicy Bypass -Command "' +
-      '$ErrorActionPreference = ''Stop''; ' +
-      'try { ' +
-      '  Set-Location -LiteralPath $env:TEMP; ' +
-      '  if (Get-Process -Name ''Claude'' -ErrorAction SilentlyContinue) { throw ''Please quit Claude before uninstalling. / 请先完全退出 Claude 后再卸载。'' }; ' +
-      '  foreach ($p in @(Get-Process -Name ''ProxyProtect-Claude'' -ErrorAction SilentlyContinue)) { try { [void]$p.CloseMainWindow() } catch {} }; ' +
-      '  Start-Sleep -Milliseconds 1200; ' +
-      '  foreach ($p in @(Get-Process -Name ''ProxyProtect-Claude'' -ErrorAction SilentlyContinue)) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }; ' +
-      '  Start-Sleep -Milliseconds 500; ' +
-      '  $u = Join-Path $env:ProgramFiles ''ProxyProtect-Claude\Uninstall.ps1''; ' +
-      '  if (Test-Path -LiteralPath $u -PathType Leaf) { & $u } ' +
-      '} catch { ' +
-      '  [IO.File]::WriteAllText(''' + LogPath + ''', $_.Exception.Message, [Text.UTF8Encoding]::new($false)); ' +
-      '  exit 1 ' +
-      '}"';
+    { Ignore a stale uninstall entry after manual removal. Never run a script from a reused folder. }
+    if RegisteredInstallDir = '' then
+    begin
+      if not FileExists(ExpandConstant('{app}\install.json')) then Exit;
+      if not UninstallSilent then
+        MsgBox(ExpandConstant('{cm:UninstallFailedPrefix}') + #13#10 +
+          'Cannot verify the installed service path.', mbError, MB_OK);
+      Abort;
+    end;
+    Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + RegisteredInstallDir +
+      '\Uninstall.ps1" -FromSetup -LogPath "' + LogPath + '"';
 
     if (not Exec(PsExe, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
     begin

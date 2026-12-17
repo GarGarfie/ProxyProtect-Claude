@@ -35,8 +35,11 @@
 
 ## Quick start
 
+> **Version note** Custom installation folders and protection for third-party apps and command-line tools are currently available only in builds from `main`. The v1.1.7 downloads do not include these features.
+
 1. **Install or run portable**
-   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.7-win-x64.exe`. The wizard sets up the guard service automatically and registers standard uninstall in Windows **Settings → Apps**.
+   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.7-win-x64.exe`. The wizard installs the guard service and registers the app in Windows **Settings → Apps** for removal.
+   - **Development builds** let you choose the default folder (`C:\Program Files\ProxyProtect-Claude`) or a new, dedicated folder on a fixed local drive, such as `D:\ProxyProtect-Claude`. Upgrades default to the current folder.
    - **Portable:** Extract `ProxyProtect-Claude-1.1.7-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
 2. **Auto-detect or choose a proxy:** On first launch, the app probes running proxies automatically. You can also click **Auto-Detect Proxy** on the **Proxy** tab or choose one of the 5 modes manually.
 3. **Verify status and launch:** Once the dashboard shows green **Protected**, click **Launch Claude**, **Claude Code**, or **Safe Browser** in the top-right bar. Note: without the service installed, the app only provides diagnostics and does not block direct traffic.
@@ -47,6 +50,8 @@
 
 - **Direct-connection blocking and auto cut-off:** Uses Windows Firewall (WFP) rules to keep Claude Desktop (including bundled helpers) and officially signed Claude Code inside a dedicated local tunnel, pausing traffic automatically if the proxy drops, switches to DIRECT, the network changes, or the PC wakes from sleep. Optional toggles include early boot protection, keeping block rules after exit, and syncing the official Desktop proxy policy.
 - **Claude Code and local MCP management:** Automatically finds `claude.exe` binaries from different install sources and verifies `Anthropic, PBC` signatures offline, with a one-click jump and fix guide in the sidebar for invalid copies. Includes a PowerShell wrapper, dual Hook gates, IDE env sync, and opt-in per-service local MCP proxying in **Settings** (with one-click restore).
+- **Third-party apps** In Settings → Third-party apps, select Orca, Cursor or Windsurf. Exit the app and its background processes, wait for “Rules active” on the dashboard, then choose “Start with proxy”. Restrictions affect other models, updates and local connections of the listed executables. Check again after an update or port change. A new executable may connect before detection. Separate tools, WSL and remote hosts are outside this scope. Domain hints compare TCP connections with the local DNS cache and may match shared IPs.
+- **CLI tools · Agent harnesses** Under Settings → Third-party apps, switch to CLI tools and choose Hermes Agent, OpenCode CLI or Goose CLI. Close existing sessions, wait for the rules to become active, then choose “Start with proxy” and select your project folder. Only identified Windows executable paths are covered. Hermes needs a verifiable private Python runtime. Shared Python, Node.js, WSL, containers and external tools are outside these rules. Detection of standard npm installs of OpenClaw and Pi is informational only.
 - **Live status and 21 network checks:** View exit region, IP/ISP, protected components, active connections, real-time block logs, and outbound risks on the **Dashboard**. **Diagnostics** includes local checks, tunnel checks (STUN/WebRTC and public IPv6), and deep checks (multi-source exit verification, certificate check, and automatic cut-off on policy mismatch).
 - **Helper tools:** Built-in isolated **Safe Browser** (disables QUIC, non-proxied WebRTC, and extensions), one-click orphan process cleanup, preview-before-confirm Desktop login-residue cleanup, and automatic update checks.
 

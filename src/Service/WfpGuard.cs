@@ -16,6 +16,8 @@ internal sealed unsafe class WfpGuard : IDisposable
     private byte[][] helperIds;
     private readonly Dictionary<string, byte[]> seenCodeIds = new(StringComparer.OrdinalIgnoreCase);
     private byte[][] allowCodeIds;
+    private ThirdPartyIdentity[] thirdPartyIds = [];
+    private Rule[] thirdPartyRules = [];
     private readonly WfpEvents? events;
     private WfpPolicy policy;
     private Rule[] baseline;
@@ -41,6 +43,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             if (disposed || !installed) return [];
             var ids = new List<byte[]>(2 + helperIds.Length + seenCodeIds.Count) { workerId };
             if (appId.Length > 0) ids.Add(appId);
+            ids.AddRange(thirdPartyIds.Select(item => item.Id));
             ids.AddRange(helperIds);
             ids.AddRange(seenCodeIds.Values);
             return ids;
@@ -139,6 +142,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             Block();
             installed = false;
             ApplyBaselineWithReconnect();
+            if (thirdPartyIds.Length > 0) ReconcileThirdParty(thirdPartyIds, bootGuardEnabled);
             installed = true;
             if (!Check()) throw new InvalidOperationException("Cannot verify WFP blocking policy.");
         }
@@ -282,6 +286,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                 }
                 if (!HasSublayer(persistent, BootSublayerKey) || !bootBaseline.All(r => Exists(persistent, r, out _)))
                     throw new InvalidOperationException("Cannot verify WFP boot-time blocking policy.");
+                if (thirdPartyIds.Length > 0) ReconcileThirdParty(thirdPartyIds, true);
                 bootGuardEnabled = true;
             }
             else
@@ -294,9 +299,69 @@ internal sealed unsafe class WfpGuard : IDisposable
                     persistent = fresh;
                     RemoveSublayerFilters(persistent, BootSublayerKey);
                 }
+                if (thirdPartyIds.Length > 0) ReconcileThirdParty(thirdPartyIds, false);
                 bootGuardEnabled = false;
             }
         }
+    }
+
+    internal void UpdateThirdPartyApps(IReadOnlyList<ThirdPartyApp> apps)
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (!installed) throw new InvalidOperationException("WFP blocking policy not installed.");
+            // No old lease may survive a change of ownership, even on a failed update.
+            Block();
+            var next = new List<ThirdPartyIdentity>();
+            foreach (var app in apps)
+            foreach (var path in app.Paths)
+            {
+                if (!ClaudeCode.IsSafeLocalFile(path)) throw new InvalidDataException("Unsafe optional application path.");
+                var id = ApplicationId(path);
+                if (id.AsSpan().SequenceEqual(workerId) || id.AsSpan().SequenceEqual(appId) ||
+                    helperIds.Any(x => x.AsSpan().SequenceEqual(id)) ||
+                    seenCodeIds.Values.Any(x => x.AsSpan().SequenceEqual(id)))
+                    throw new InvalidDataException("Conflicting application identity.");
+                if (!next.Any(x => x.Id.AsSpan().SequenceEqual(id)))
+                    next.Add(new ThirdPartyIdentity(app.Name, id));
+            }
+            ReconcileThirdParty([.. next], bootGuardEnabled);
+            if (!Check()) throw new InvalidOperationException("Cannot verify optional application protection.");
+        }
+    }
+
+    private void ReconcileThirdParty(ThirdPartyIdentity[] next, bool bootGuard)
+    {
+        var rules = ThirdPartyBaseline(next, bootGuard);
+        if (rules.Length != 0 || HasSublayer(persistent, ThirdPartySublayerKey))
+        {
+            var retained = rules.Select(rule => rule.Key).ToHashSet();
+            var retired = new List<ulong>();
+            // Add new blocks and retire deselected paths in the same BFE transaction.
+            // Enumerate even at startup, since old filters can outlive the service.
+            persistent.Transaction(() =>
+            {
+                if (HasSublayer(persistent, ThirdPartySublayerKey))
+                {
+                    foreach (var item in OwnedFilters(persistent, ThirdPartySublayerKey))
+                    {
+                        if (retained.Contains(item.Key) || (item.Flags & (Persistent | BootTime)) == 0) continue;
+                        Require(FwpmFilterDeleteByKey0(persistent, item.Key));
+                        retired.Add(item.Id);
+                    }
+                    if (rules.Length == 0) Require(FwpmSubLayerDeleteByKey0(persistent, ThirdPartySublayerKey));
+                }
+                else AddSublayer(persistent, ThirdPartySublayerKey, 0xF120);
+                foreach (var rule in rules)
+                    if (!Exists(persistent, rule, out _)) Add(persistent, rule);
+            });
+            foreach (var id in retired) events?.UnregisterFilter(id);
+        }
+        thirdPartyIds = next;
+        thirdPartyRules = rules;
+        if (rules.Length > 0 && !TryRegisterExistingRules(ThirdPartySublayerKey, rules))
+            throw new InvalidOperationException("Optional application rules not installed.");
     }
 
     internal void UpdateClaudeCode(IEnumerable<string> denyPaths, IEnumerable<string> allowPaths)
@@ -353,7 +418,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         string upstreamMode, string upstreamProtocol, ulong interfaceLuid)
     {
         var next = policy.Exceptions(localPort, upstreamIps, upstreamPort, allowClaude, allowClaudeCode,
-            upstreamMode, upstreamProtocol, interfaceLuid);
+            upstreamMode, upstreamProtocol, interfaceLuid, thirdPartyIds);
         var engine = lease ??= new Engine(true);
         var addedDenyIds = new List<ulong>();
         // No transient bind window between staging the upstream and
@@ -406,17 +471,19 @@ internal sealed unsafe class WfpGuard : IDisposable
             bool stillPresent;
             try
             {
-                stillPresent = HasSublayer(persistent, SublayerKey) || HasSublayer(persistent, BootSublayerKey);
+                stillPresent = HasGuardSublayers(persistent);
             }
             catch (InvalidOperationException)
             {
                 using var fresh = new Engine(false);
-                stillPresent = HasSublayer(fresh, SublayerKey) || HasSublayer(fresh, BootSublayerKey);
+                stillPresent = HasGuardSublayers(fresh);
             }
             if (stillPresent)
                 throw new InvalidOperationException("WFP blocking sublayer could not be removed.");
             installed = false;
             bootGuardEnabled = false;
+            thirdPartyIds = [];
+            thirdPartyRules = [];
             events?.Unsubscribe();
             events?.ClearFilters();
         }
@@ -430,6 +497,8 @@ internal sealed unsafe class WfpGuard : IDisposable
             try
             {
                 if (HasSublayer(persistent, SublayerKey) && baseline.All(r => Exists(persistent, r, out _)) &&
+                    (thirdPartyRules.Length == 0 || (HasSublayer(persistent, ThirdPartySublayerKey) &&
+                        thirdPartyRules.All(r => Exists(persistent, r, out _)))) &&
                     (exceptions.Length == 0 || lease != null && exceptions.All(r => Exists(lease, r, out _))))
                     return true;
             }
@@ -457,11 +526,15 @@ internal sealed unsafe class WfpGuard : IDisposable
         }
     }
 
+    private static bool HasGuardSublayers(Engine engine) => HasSublayer(engine, SublayerKey) ||
+        HasSublayer(engine, BootSublayerKey) || HasSublayer(engine, ThirdPartySublayerKey);
+
     internal static void Uninstall()
     {
         using var engine = new Engine(false);
         RemoveSublayerFilters(engine, SublayerKey);
         RemoveSublayerFilters(engine, BootSublayerKey);
+        RemoveSublayerFilters(engine, ThirdPartySublayerKey);
     }
 
     private static void RemoveSublayerFilters(Engine engine, Guid sublayerKey)
@@ -469,32 +542,37 @@ internal sealed unsafe class WfpGuard : IDisposable
         engine.Transaction(() =>
         {
             if (!HasSublayer(engine, sublayerKey)) return;
-            // Enumerate to include version-specific denies from past upgrades.
-            // Only delete objects in this exact sublayer with our own label.
-            var keys = new List<Guid>();
-            Require(FwpmFilterCreateEnumHandle0(engine, 0, out var cursor));
-            try
-            {
-                while (true)
-                {
-                    Require(FwpmFilterEnum0(engine, cursor, 256, out var buffer, out var count));
-                    try
-                    {
-                        var page = (Filter**)buffer;
-                        for (int i = 0; i < count; ++i)
-                        {
-                            var item = page[i];
-                            if (item->Sublayer == sublayerKey && HasName(item->Display)) keys.Add(item->Key);
-                        }
-                    }
-                    finally { if (buffer != 0) FwpmFreeMemory0(ref buffer); }
-                    if (count < 256) break;
-                }
-            }
-            finally { Require(FwpmFilterDestroyEnumHandle0(engine, cursor)); }
-            foreach (var key in keys) Require(FwpmFilterDeleteByKey0(engine, key));
+            foreach (var item in OwnedFilters(engine, sublayerKey)) Require(FwpmFilterDeleteByKey0(engine, item.Key));
             Require(FwpmSubLayerDeleteByKey0(engine, sublayerKey));
         });
+    }
+
+    // Include version-specific denies from past upgrades, but never delete another provider's rules.
+    private static List<(Guid Key, ulong Id, uint Flags)> OwnedFilters(Engine engine, Guid sublayerKey)
+    {
+        var filters = new List<(Guid Key, ulong Id, uint Flags)>();
+        Require(FwpmFilterCreateEnumHandle0(engine, 0, out var cursor));
+        try
+        {
+            while (true)
+            {
+                Require(FwpmFilterEnum0(engine, cursor, 256, out var buffer, out var count));
+                try
+                {
+                    var page = (Filter**)buffer;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        var item = page[i];
+                        if (item->Sublayer == sublayerKey && HasName(item->Display))
+                            filters.Add((item->Key, item->Id, item->Flags));
+                    }
+                }
+                finally { if (buffer != 0) FwpmFreeMemory0(ref buffer); }
+                if (count < 256) break;
+            }
+        }
+        finally { Require(FwpmFilterDestroyEnumHandle0(engine, cursor)); }
+        return filters;
     }
 
     private static bool HasName(Display display) => Marshal.PtrToStringUni(display.Name) == Name;

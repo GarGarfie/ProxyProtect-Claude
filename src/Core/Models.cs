@@ -37,6 +37,9 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public bool ClaudeCodeRunning { get; init; }
     public int ClaudeCodeAllowed { get; init; }
     public int ClaudeCodeInvalid { get; init; }
+    public string[]? ThirdPartySelection { get; init; }
+    public string[]? ThirdPartyApps { get; init; }
+    public string[]? ThirdPartyPaths { get; init; }
     public string HygieneAlert { get; init; } = "";
     public int OrphanCount { get; init; }
     public long BlockedDropsTotal { get; init; }
@@ -78,6 +81,9 @@ public sealed record Settings
     public bool AutoCheckUpdates { get; init; } = true;
     public bool BlockOnExit { get; init; } = true;
     public bool ProtectClaudeCode { get; init; } = true;
+    // Null leaves the service's existing choices intact (legacy or missing settings).
+    // An explicitly saved empty string removes all third-party rules.
+    public string? ThirdPartyApps { get; init; }
     public int FixedPort { get; init; } = 0;
     public string ClaudeCodePaths { get; init; } = "";
     public string ProxyEndpoint { get; init; } = "";

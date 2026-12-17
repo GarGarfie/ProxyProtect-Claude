@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace RouteProtect.Core;
 
@@ -9,11 +11,12 @@ public sealed record WfpDropEvent(long TimestampMs, string Subject, string Proto
 public sealed record Request(string Op, int LocalPort = 0, string Host = "", int UpstreamPort = 0, int WorkerPid = 0,
     bool ProtectClaudeCode = true, string[]? ExtraClaudeCodePaths = null,
     string UpstreamMode = "direct", string UpstreamProtocol = "tcp", ulong InterfaceLuid = 0,
-    bool BootGuard = false);
+    bool BootGuard = false, string[]? ThirdPartyApps = null);
 public sealed record Reply(bool Ok, string Code, string ClaudePath = "", bool Approved = false,
     int ClaudeCodeAllowed = 0, int ClaudeCodeInvalid = 0,
     long TotalDrops = 0, WfpDropEvent[]? RecentDrops = null,
-    bool BootGuardActive = false, bool EventsSubscribed = false);
+    bool BootGuardActive = false, bool EventsSubscribed = false,
+    string[]? ThirdPartyApps = null, string[]? ThirdPartyPaths = null, string[]? ThirdPartySelection = null);
 
 public static class GuardProtocol
 {
@@ -21,14 +24,55 @@ public static class GuardProtocol
     public const string Pipe = "ProxyProtectClaude.v1";
     public const string Family = "Claude_pzs8sxrjxfjjc";
     public const string WorkerHash = "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
-    public static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ProxyProtect-Claude");
+    // Pin the machine-registered identity for the lifetime of each client/service process.
+    private static readonly Lazy<string> InstallRoot = new(ReadInstallRoot);
+    public static string Home => InstallRoot.Value;
     public static string Worker => Path.Combine(Home, "engine", "sing-box.exe");
+
+    private static string ReadInstallRoot()
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + Service);
+        if (key is null)
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ProxyProtect-Claude");
+
+        // Never expand a user's environment or infer the trusted client/worker path from a portable copy.
+        if (key.GetValue("ImagePath", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string imagePath ||
+            !TryGetServiceRoot(imagePath, out var root) || !ClaudeCode.IsSafeLocalFile(imagePath[1..^1]))
+            throw new InvalidDataException("Invalid ProxyProtect-Claude service image path.");
+        return root;
+    }
+
+    internal static bool TryGetServiceRoot(string? imagePath, out string root)
+    {
+        const string suffix = @"\service\ProxyProtect.Service.exe";
+        root = "";
+        if (imagePath is not { Length: >= 2 } || imagePath[0] != '"' || imagePath[^1] != '"') return false;
+        string image = imagePath[1..^1];
+        if (!image.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return false;
+
+        string candidate = image[..^suffix.Length];
+        if (candidate.Length is < 4 or > 180 || !char.IsAsciiLetter(candidate[0]) || candidate[1] != ':' || candidate[2] != '\\' ||
+            candidate.Any(c => char.IsControl(c) || c is '%' or (>= '\u2018' and <= '\u201F')))
+            return false;
+        var invalid = Path.GetInvalidFileNameChars();
+        foreach (var part in candidate[3..].Split('\\'))
+        {
+            if (part.Length == 0 || part[^1] is ' ' or '.' || part.IndexOfAny(invalid) >= 0 ||
+                Regex.IsMatch(part, @"^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
+        }
+        root = candidate;
+        return true;
+    }
+
+    // Only service replies can contain the full list of covered executable paths.
+    private static int MessageLimit<T>() => typeof(T) == typeof(Reply) ? 128 * 1024 : 4096;
 
     // No proxy credentials or config contents cross this boundary; extra claude.exe paths are offline signature-verified.
     public static async Task Write<T>(Stream pipe, T value, CancellationToken token)
     {
         var msg = JsonSerializer.SerializeToUtf8Bytes(value);
-        if (msg.Length > 4096) throw new InvalidDataException();
+        if (msg.Length > MessageLimit<T>()) throw new InvalidDataException();
         var header = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(header, msg.Length);
         await pipe.WriteAsync(header, token);
@@ -40,7 +84,7 @@ public static class GuardProtocol
         var header = new byte[4];
         await pipe.ReadExactlyAsync(header, token);
         int size = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (size is < 2 or > 4096) throw new InvalidDataException();
+        if (size < 2 || size > MessageLimit<T>()) throw new InvalidDataException();
         var msg = new byte[size];
         await pipe.ReadExactlyAsync(msg, token);
         return JsonSerializer.Deserialize<T>(msg) ?? throw new InvalidDataException();

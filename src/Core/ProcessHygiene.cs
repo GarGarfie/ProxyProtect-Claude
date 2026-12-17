@@ -734,8 +734,8 @@ public static class ProcessHygiene
         if (tree.Count == 0) return [];
 
         var connections = new List<TcpEndpointRow>();
-        ReadActiveTcpConnections(ipv6: false, connections);
-        ReadActiveTcpConnections(ipv6: true, connections);
+        _ = ReadActiveTcpConnections(ipv6: false, connections);
+        _ = ReadActiveTcpConnections(ipv6: true, connections);
         if (connections.Count == 0) return [];
 
         return EvaluateChildConnections(tree, connections, claudeDesktopPath, claudeCodePaths, GuardProtocol.Worker);
@@ -1063,7 +1063,7 @@ public static class ProcessHygiene
         return nodes;
     }
 
-    private static void ReadActiveTcpConnections(bool ipv6, List<TcpEndpointRow> output)
+    internal static bool ReadActiveTcpConnections(bool ipv6, List<TcpEndpointRow> output)
     {
         int size = 32768;
         for (int attempt = 0; attempt < 4 && size is >= 4 and <= 16777216; ++attempt)
@@ -1074,12 +1074,12 @@ public static class ProcessHygiene
                 size = buffer.Length;
                 uint err = GetExtendedTcpTable(buffer, ref size, false, ipv6 ? 23 : 2, 4, 0);
                 if (err == 122) continue;
-                if (err != 0 || size < 4 || size > buffer.Length) return;
+                if (err != 0 || size < 4 || size > buffer.Length) return false;
 
                 ReadOnlySpan<byte> table = buffer.AsSpan(0, size);
                 int count = BinaryPrimitives.ReadInt32LittleEndian(table);
                 int stride = ipv6 ? 56 : 24;
-                if (count < 0 || count > (table.Length - 4) / stride) return;
+                if (count < 0 || count > (table.Length - 4) / stride) return false;
 
                 for (int i = 0; i < count; ++i)
                 {
@@ -1095,10 +1095,11 @@ public static class ProcessHygiene
                     int remotePort = BinaryPrimitives.ReadUInt16BigEndian(row[(ipv6 ? 44 : 16)..]);
                     output.Add(new TcpEndpointRow(pid, state, remote, remotePort));
                 }
-                return;
+                return true;
             }
             finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
         }
+        return false;
     }
 
     private static bool IsLoopbackOrUnspecified(IPAddress ip) =>

@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace RouteProtect.Core;
 
@@ -506,10 +507,10 @@ public static class AppUpdater
 
         // Step 5: Detect mode and write Apply-Update.ps1 (UTF-8 with BOM for PS 5.1)
         string appDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
-        string installedAppDir = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "app")).TrimEnd(Path.DirectorySeparatorChar);
+        string targetRoot = GuardProtocol.Home;
+        string installedAppDir = Path.GetFullPath(Path.Combine(targetRoot, "app")).TrimEnd(Path.DirectorySeparatorChar);
         bool installed = appDir.Equals(installedAppDir, StringComparison.OrdinalIgnoreCase);
 
-        string targetRoot = "";
         if (!installed)
         {
             targetRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
@@ -547,6 +548,7 @@ public static class AppUpdater
         string zipPath, string logPath)
     {
         string qSource = PsQuote(sourceDir);
+        string qTarget = PsQuote(targetRoot);
         string qZip = PsQuote(zipPath);
         string qLog = PsQuote(logPath);
 
@@ -562,7 +564,7 @@ public static class AppUpdater
                 $sourceDir = {{qSource}}
                 $zipPath = {{qZip}}
                 $logPath = {{qLog}}
-                $homeDir = Join-Path $env:ProgramFiles 'ProxyProtect-Claude'
+                $homeDir = {{qTarget}}
 
                 try {
                     for ($i = 0; $i -lt 40; $i++) {
@@ -571,6 +573,15 @@ public static class AppUpdater
                     }
                     Start-Sleep -Milliseconds 300
 
+                    # Revalidate the registered installation and destination before removing any files.
+                    Set-Location -LiteralPath $sourceDir
+                    . (Join-Path $sourceDir 'ProxyProtect-Claude.Common.ps1')
+                    if (-not [string]::Equals($rpHome, $homeDir, [StringComparison]::OrdinalIgnoreCase)) {
+                        throw 'Installation directory changed during update. Restart the installed application and retry.'
+                    }
+                    Initialize-RouteProtectDestination $homeDir -AllowUpgrade
+                    $selectedApps = @(Get-RouteProtectAppSelection)
+
                     $wasTest = $false
                     $modeFile = Join-Path $homeDir 'release.mode'
                     if (Test-Path -LiteralPath $modeFile) {
@@ -578,11 +589,10 @@ public static class AppUpdater
                         if ($modeText -and $modeText.Trim() -like 'test:*') { $wasTest = $true }
                     }
 
-                    Set-Location -LiteralPath $sourceDir
                     if (Test-Path -LiteralPath (Join-Path $homeDir 'install.json')) {
                         & (Join-Path $sourceDir 'Uninstall.ps1')
                     }
-                    & (Join-Path $sourceDir 'Install.ps1')
+                    & (Join-Path $sourceDir 'Install.ps1') -InstallDir $homeDir -ThirdPartyApps $selectedApps
 
                     if ($wasTest) {
                         Set-Location -LiteralPath $homeDir
@@ -619,7 +629,6 @@ public static class AppUpdater
                 """;
         }
 
-        string qTarget = PsQuote(targetRoot);
         return $$"""
             #requires -Version 5.1
             Set-StrictMode -Version Latest
@@ -670,7 +679,13 @@ public static class AppUpdater
             """;
     }
 
-    private static string PsQuote(string value) => "'" + value.Replace("'", "''") + "'";
+    private static string PsQuote(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl))
+            throw new ArgumentException("Invalid update path.", nameof(value));
+        // Windows PowerShell also treats smart single quotes as delimiters. Double each in place.
+        return "'" + Regex.Replace(value, @"['\u2018-\u201B]", "$&$&") + "'";
+    }
 
     private static string FindPackageRoot(string extractDir)
     {

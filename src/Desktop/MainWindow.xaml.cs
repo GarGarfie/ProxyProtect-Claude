@@ -770,6 +770,7 @@ public partial class MainWindow : Window
         var before = Verified(previous);
         var current = Verified(next);
         _state = next;
+        RefreshThirdPartyState();
         // Use the same verified state for the illustration, controls and tray.
         ShowBanner(current);
         Reason.Text = Display(next.Reason, _controller is null
@@ -2578,6 +2579,7 @@ public partial class MainWindow : Window
             if (!_exiting)
             {
                 UpdateActions();
+                DrawThirdParty();
                 if (!interrupt && _hasQueuedSave) DrainQueuedSettingsSave();
             }
         }
@@ -3878,7 +3880,39 @@ public partial class MainWindow : Window
             double.TryParse(tab[(at + 1)..], out scrollOffset);
             tab = tab[..at];
         }
-        if (string.Equals(tab, "0-update", StringComparison.OrdinalIgnoreCase))
+        if (tab == "4-harness")
+        {
+            _tabs[4].IsChecked = true;
+            HarnessFilter.IsChecked = true;
+            const string python = @"C:\Users\Demo\AppData\Local\hermes\tools\python-3.14.9+20261021-win32-x64\python.exe";
+            const string launcher = @"C:\Users\Demo\AppData\Local\hermes\bin\hermes.exe";
+            const string opencode = @"C:\Users\Demo\.opencode\bin\opencode.exe";
+            _apps = [new("hermes", "Hermes Agent", [python, launcher], python), new("opencode", "OpenCode CLI", [opencode], opencode)];
+            _observations = [new("hermes", true, false, 0, 1, false, true, false), new("opencode", false, false, 0, 0, false, false, false)];
+            _observedPort = 41234;
+            Update(_state with
+            {
+                State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 41234,
+                ThirdPartySelection = ["hermes"], ThirdPartyApps = ["hermes"], ThirdPartyPaths = [python, launcher]
+            });
+        }
+        else if (tab is "0-apps" or "4-apps")
+        {
+            _tabs[tab[0] - '0'].IsChecked = true;
+            const string orca = @"C:\Users\Demo\AppData\Local\Programs\orca\Orca.exe";
+            const string cursor = @"C:\Users\Demo\AppData\Local\Programs\cursor\Cursor.exe";
+            _apps = [new("orca", "Orca", [orca], orca), new("cursor", "Cursor", [cursor], cursor)];
+            _observations = [new("orca", true, true, 0, 2, false, true, false), new("cursor", false, false, 0, 0, false, false, false)];
+            _observedPort = 41234;
+            Update(_state with
+            {
+                State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 41234,
+                Reason = L10n.T("预览 · 专用通道与应用规则已通过检查。", "Preview · Tunnel and app rules verified.",
+                    "Пример · Канал и правила приложений проверены."),
+                ThirdPartySelection = ["orca"], ThirdPartyApps = ["orca"], ThirdPartyPaths = [orca]
+            });
+        }
+        else if (string.Equals(tab, "0-update", StringComparison.OrdinalIgnoreCase))
         {
             _tabs[0].IsChecked = true;
             ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.1.0", "v1.1.0",
@@ -3995,6 +4029,8 @@ public partial class MainWindow : Window
             ExpandAdviceToggles(ConnClaudeCodeList);
             Shell.UpdateLayout();
         }
+        if ((tab is "4-apps" or "4-harness") && scrollOffset == 0)
+            scrollOffset = ThirdPartyCard.TranslatePoint(new Point(0, 0), Viewport).Y - 12;
         if (scrollOffset > 0)
         {
             Viewport.ScrollToVerticalOffset(scrollOffset);

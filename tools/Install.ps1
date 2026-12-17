@@ -1,17 +1,18 @@
 #requires -Version 5.1
 #requires -RunAsAdministrator
 [CmdletBinding()]
-param()
+param([string]$InstallDir = '', [string[]]$ThirdPartyApps = @())
 . (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
+if ($InstallDir) { Set-RouteProtectHome $InstallDir }
 
-Write-Warning 'This installs a LocalSystem service and persistent machine-wide WFP rules covering Claude Desktop (including pre-protection before installation) and discovered Claude Code (claude.exe) binaries for all accounts. Other applications keep their network settings.'
+Write-Warning 'This installs a LocalSystem service and persistent machine-wide WFP rules covering Claude Desktop (including pre-protection before installation), discovered Claude Code (claude.exe) binaries and selected third-party applications for all accounts.'
 Assert-RouteProtectClosed -AllowPortable
 Assert-RouteProtectPath $PSScriptRoot
 Assert-RouteProtectPath $rpProgramFiles
 Assert-RouteProtectPath ([IO.Path]::GetDirectoryName($rpShortcut))
-if ((Test-Path -LiteralPath $rpHome) -or (Test-Path -LiteralPath $rpShortcut) -or
+if ((Test-Path -LiteralPath $rpShortcut) -or
     (Get-Service -Name $rpService -ErrorAction SilentlyContinue)) {
-    throw 'Existing directory, shortcut or service detected. Uninstall the existing copy first.'
+    throw 'Existing shortcut or service detected. Uninstall the existing copy first.'
 }
 $claude = Get-RouteProtectClaude -Optional
 foreach ($required in 'app\ProxyProtect-Claude.exe','service\ProxyProtect.Service.exe',
@@ -32,18 +33,9 @@ foreach ($filename in 'Uninstall.ps1','Set-Verification.ps1','ProxyProtect-Claud
 
 $createdService = $false
 $createdShortcut = $false
-New-Item -Path $rpHome -ItemType Directory | Out-Null
+$createdEntries = [Collections.Generic.List[string]]::new()
+Initialize-RouteProtectDestination $rpHome
 try {
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true,$false)
-    $acl.SetOwner($rpAdmins)
-    foreach ($identity in $rpSystem,$rpAdmins,$rpSid) {
-        $rights = if ($identity.Value -eq $rpSid.Value) { 'ReadAndExecute' } else { 'FullControl' }
-        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-            $identity,$rights,'ContainerInherit,ObjectInherit','None','Allow'))
-    }
-    Set-Acl -LiteralPath $rpHome -AclObject $acl
-    Assert-RouteProtectOwnership $rpHome
     foreach ($item in $payload) {
         $relative = $item.FullName.Substring($PSScriptRoot.Length + 1)
         $destination = [IO.Path]::GetFullPath((Join-Path $rpHome $relative))
@@ -52,16 +44,21 @@ try {
         }
         if ($item.PSIsContainer) { [IO.Directory]::CreateDirectory($destination) | Out-Null }
         else { [IO.File]::Copy($item.FullName, $destination, $false) }
+        $createdEntries.Add($relative)
     }
     [IO.File]::WriteAllText((Join-Path $rpHome 'owner.sid'), $rpSid.Value, $rpUtf8)
+    $createdEntries.Add('owner.sid')
     [IO.File]::WriteAllText((Join-Path $rpHome 'claude.path'), $claude, $rpUtf8)
+    $createdEntries.Add('claude.path')
     [IO.File]::WriteAllText($rpMode, 'signed', $rpUtf8)
+    $createdEntries.Add('release.mode')
     $manifest = @{
         Product='ProxyProtect-Claude/v1'; Owner=$rpSid.Value; Root=$rpHome
         ServiceHash=(Get-FileHash -LiteralPath $rpServiceExe -Algorithm SHA256).Hash
-        Entries=@(Get-RouteProtectTree $rpHome | ForEach-Object { $_.FullName.Substring($rpHome.Length + 1) })
+        Entries=$createdEntries.ToArray()
     }
     [IO.File]::WriteAllText($rpMarker, ($manifest | ConvertTo-Json -Depth 4), $rpUtf8)
+    $createdEntries.Add('install.json')
     foreach ($entry in Get-RouteProtectTree $rpHome) {
         $childAcl = Get-Acl -LiteralPath $entry.FullName
         if ($childAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $rpAdmins.Value) {
@@ -76,6 +73,12 @@ try {
     Assert-RouteProtectClosed -AllowPortable
     New-Service -Name $rpService -BinaryPathName ('"' + $rpServiceExe + '"') -DependsOn 'BFE' -StartupType Automatic -DisplayName 'ProxyProtect-Claude' | Out-Null
     $createdService = $true
+    $selected = [string[]]@(Select-RouteProtectAppIds $ThirdPartyApps)
+    if ($selected.Count) {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey("SYSTEM\CurrentControlSet\Services\$rpService\Parameters")
+        try { $key.SetValue('ThirdPartyApps', $selected, [Microsoft.Win32.RegistryValueKind]::MultiString) }
+        finally { $key.Dispose() }
+    }
     Start-Service -Name $rpService
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($rpShortcut)
     $link.TargetPath = $rpApp
@@ -114,6 +117,6 @@ catch {
     $failure = $_
     if ($createdService) { Remove-RouteProtectService }
     if ($createdShortcut) { Remove-Item -LiteralPath $rpShortcut }
-    Remove-RouteProtectFiles
+    Remove-RouteProtectFiles -CreatedEntries ($createdEntries.ToArray())
     throw $failure
 }

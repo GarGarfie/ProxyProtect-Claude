@@ -333,6 +333,12 @@
                                 <TextBlock x:Name="RiskAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
+                        <Border x:Name="ThirdPartyOverview" Visibility="Collapsed" Style="{StaticResource Card}" Padding="18,10" Margin="0,0,0,12">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_ThirdPartyTitle}" Click="JumpToThirdPartyClicked" Margin="12,0,0,0" Padding="8,4" MinHeight="28" VerticalAlignment="Center"/>
+                                <WrapPanel x:Name="ThirdPartyBadges" VerticalAlignment="Center"/>
+                            </DockPanel>
+                        </Border>
                         <Border Style="{StaticResource Card}" Padding="22,14" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
@@ -923,6 +929,40 @@
                                 <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="{DynamicResource S_BootGuardNote}"/>
                                 <CheckBox x:Name="SyncDesktopProxyPolicyCheck" Content="{DynamicResource S_SyncPolicyCheck}" Click="SettingsOptionToggled" Margin="0,12,0,0"/>
                                 <TextBlock Style="{StaticResource Note}" Margin="26,6,0,0" Text="{DynamicResource S_SyncPolicyNote}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="ThirdPartyCard" Style="{StaticResource Card}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button x:Name="RefreshThirdParty" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_RefreshDiscovery}" Click="RefreshThirdPartyClicked" Padding="8,4"/>
+                                    <TextBlock Text="{DynamicResource S_ThirdPartyTitle}" Style="{StaticResource Title}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <WrapPanel Margin="0,7,0,0">
+                                    <RadioButton x:Name="DesktopAppFilter" GroupName="AppCategory" Style="{StaticResource FilterChip}" IsChecked="True" Content="{DynamicResource S_DesktopApps}" Checked="AppCategoryChanged"/>
+                                    <RadioButton x:Name="HarnessFilter" GroupName="AppCategory" Style="{StaticResource FilterChip}" Content="{DynamicResource S_HarnessApps}" Checked="AppCategoryChanged"/>
+                                </WrapPanel>
+                                <TextBlock x:Name="ThirdPartyHint" Text="{DynamicResource S_ThirdPartyHint}" Style="{StaticResource Caption}" Margin="0,8,0,4" TextWrapping="Wrap"/>
+                                <ItemsControl x:Name="ThirdPartyList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,11,0,0">
+                                                <StackPanel>
+                                                    <DockPanel>
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Tag="{Binding Id}" Content="{DynamicResource S_ThirdPartyLaunch}" IsEnabled="{Binding Launchable}" Click="LaunchThirdPartyClicked" Padding="9,4" MinHeight="28" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True" ToolTip="{Binding LaunchHint}"/>
+                                                        <CheckBox DockPanel.Dock="Left" Tag="{Binding Id}" Content="{Binding Name}" IsChecked="{Binding Selected, Mode=OneWay}" IsEnabled="{Binding Editable}" Click="ThirdPartyToggled" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                                                        <Border Background="{Binding Fill}" HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="6" Padding="8,3" Margin="0,0,8,0">
+                                                            <TextBlock Text="{Binding Status}" Foreground="{Binding Ink}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                        </Border>
+                                                    </DockPanel>
+                                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{Binding Location}" ToolTip="{Binding Paths}" ToolTipService.ShowDuration="30000" Foreground="{StaticResource Secondary}" FontSize="11.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Visibility="{Binding PathVisibility}"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock x:Name="NodeHarnessNotice" Visibility="Collapsed" Margin="0,12,0,0" Style="{StaticResource Caption}" Foreground="#80460B" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="ThirdPartyNotice" Visibility="Collapsed" Margin="0,12,0,0" Style="{StaticResource Caption}" Foreground="#80460B" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                         <Border x:Name="ClaudeCodeCard" Style="{StaticResource Card}">

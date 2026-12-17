@@ -218,7 +218,7 @@ public sealed partial class DesktopController : IDisposable
             {
                 var ev = await session.QueryEventsAsync(active.Token);
                 nextEventsFetch = Environment.TickCount64 + 2500;
-                state = state with
+                state = session.WithCurrentAppScope(state) with
                 {
                     BlockedDropsTotal = ev.Total,
                     BootGuardActive = ev.BootGuard,
@@ -274,7 +274,7 @@ public sealed partial class DesktopController : IDisposable
         a.Client != b.Client || a.Tun != b.Tun || a.ConfigPath != b.ConfigPath ||
         a.Controller != b.Controller || a.Group != b.Group ||
         a.ProtectClaudeCode != b.ProtectClaudeCode || a.FixedPort != b.FixedPort ||
-        a.ClaudeCodePaths != b.ClaudeCodePaths ||
+        a.ClaudeCodePaths != b.ClaudeCodePaths || a.ThirdPartyApps != b.ThirdPartyApps ||
         a.ProxyEndpoint != b.ProxyEndpoint || a.ProxyProtocol != b.ProxyProtocol ||
         a.VpnAdapter != b.VpnAdapter ||
         a.BootGuard != b.BootGuard || a.AutoBlockUnsafeExit != b.AutoBlockUnsafeExit ||
@@ -352,6 +352,14 @@ public sealed partial class DesktopController : IDisposable
             return L10n.T("设置已保存。", "Settings saved.", "Настройки сохранены.");
         });
     }
+
+    public Task<string> LaunchThirdPartyAsync(string id, string? workspace = null) => Serialized(async () =>
+    {
+        await Check(true);
+        if (manual || !session.Live || !ThirdPartyProtection.Selected(Settings, Current).Contains(id))
+            return ThirdPartyProtection.NotReady();
+        return ThirdPartyProtection.Launch(id, Current, workspace);
+    });
 
     public Task<string> LaunchAsync()
     {

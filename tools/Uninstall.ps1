@@ -1,10 +1,27 @@
 #requires -Version 5.1
 #requires -RunAsAdministrator
 [CmdletBinding()]
-param()
+param([switch]$FromSetup, [string]$LogPath = '')
+trap {
+    if ($LogPath) { [IO.File]::WriteAllText($LogPath, $_.Exception.Message, [Text.UTF8Encoding]::new($true)) }
+    throw
+}
 . (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
 
 Write-Warning 'Uninstalling removes the machine-wide ProxyProtect-Claude network restrictions. Claude will be able to connect without this protection.'
+if ($FromSetup) {
+    if ($PSScriptRoot -ne $rpHome) { throw 'The installation path has changed.' }
+    if (Get-Process -Name 'Claude' -ErrorAction SilentlyContinue) { throw 'Please quit Claude before uninstalling.' }
+    foreach ($p in @(Get-Process -Name 'ProxyProtect-Claude' -ErrorAction SilentlyContinue)) {
+        if ($p.Path -eq $rpApp) {
+            try { [void]$p.CloseMainWindow() } catch {}
+            if (!$p.WaitForExit(4000)) {
+                Stop-Process -InputObject $p -Force -ErrorAction SilentlyContinue
+                [void]$p.WaitForExit(3000)
+            }
+        }
+    }
+}
 Assert-RouteProtectClosed
 Remove-RouteProtectService
 if (Test-Path -LiteralPath $rpShortcut) {

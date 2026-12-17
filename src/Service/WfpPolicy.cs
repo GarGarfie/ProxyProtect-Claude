@@ -13,6 +13,10 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
 {
     internal static readonly Guid SublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a57");
     internal static readonly Guid BootSublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a58");
+    // Optional apps must be removable without retiring any historic Claude version denies.
+    internal static readonly Guid ThirdPartySublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a59");
+    private static readonly Guid ThirdPartyBootKeySeed = new("280c161c-ed36-49ee-8e3a-93f55c685a5a");
+    internal sealed record ThirdPartyIdentity(string Name, byte[] Id);
     internal const string Name = "ProxyProtect-Claude";
     internal readonly record struct Term(Guid Field, uint Type, uint Number = 0, byte[]? Bytes = null, ulong Long = 0);
     internal sealed record Rule(Guid Key, Guid Layer, bool IsPersistent, bool Allow, Term[] Terms,
@@ -94,8 +98,26 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         return rules.ToArray();
     }
 
+    internal static Rule[] ThirdPartyBaseline(ThirdPartyIdentity[] identities, bool bootGuard)
+    {
+        var rules = new List<Rule>();
+        foreach (var identity in identities)
+        foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
+        {
+            var subject = new Term(AppId, BlobType, Bytes: identity.Id);
+            var reason = layer == Connect4 || layer == Connect6 ? "禁止直连外网" : "禁止非授权入站";
+            rules.Add(new Rule(RuleKey(ThirdPartySublayerKey, layer, subject), layer, true, false,
+                [subject], false, ThirdPartySublayerKey, identity.Name, reason));
+            if (bootGuard)
+                rules.Add(new Rule(RuleKey(ThirdPartyBootKeySeed, layer, subject), layer, false, false,
+                    [subject], true, ThirdPartySublayerKey, identity.Name, "开机阶段直连拦截"));
+        }
+        return [.. rules];
+    }
+
     internal Rule[] Exceptions(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude,
-        bool allowClaudeCode = true, string upstreamMode = "direct", string upstreamProtocol = "tcp", ulong interfaceLuid = 0)
+        bool allowClaudeCode = true, string upstreamMode = "direct", string upstreamProtocol = "tcp", ulong interfaceLuid = 0,
+        ThirdPartyIdentity[]? thirdParty = null)
     {
         if (localPort is < 1024 or > 65535)
             throw new ArgumentException("Invalid dedicated tunnel endpoint.");
@@ -183,6 +205,17 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
                     allowed.Add(codeApp);
                     Add(Connect4, true, new Term(AppId, BlobType, Bytes: codeApp), Tcp,
                         new Term(RemotePort, Uint16Type, (uint)localPort), remote);
+                }
+            }
+            if (thirdParty is not null)
+            {
+                foreach (var identity in thirdParty)
+                {
+                    // Only release the exact loopback endpoint after the tunnel probe succeeded.
+                    rules.Add(new Rule(Guid.NewGuid(), Connect4, false, true, [
+                        new Term(AppId, BlobType, Bytes: identity.Id), Tcp,
+                        new Term(RemotePort, Uint16Type, (uint)localPort), remote
+                    ], SublayerOverride: ThirdPartySublayerKey));
                 }
             }
         }

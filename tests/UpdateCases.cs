@@ -13,7 +13,60 @@ public static class UpdateCases
         TestParseReleases();
         TestSha256();
         TestExtractZip();
+        TestServiceRoot();
+        TestUpdatePaths();
         TestAutoCheckPreference();
+    }
+
+    private static void TestServiceRoot()
+    {
+        static string Image(string root) => "\"" + root + "\\service\\ProxyProtect.Service.exe\"";
+        const string legacy = @"C:\Program Files\ProxyProtect-Claude";
+        const string custom = @"D:\应用 [64 位]\O'Brien 的保护工具";
+        Check(GuardProtocol.TryGetServiceRoot(Image(legacy), out var oldRoot) && oldRoot == legacy,
+            "legacy service registration");
+        Check(GuardProtocol.TryGetServiceRoot(Image(custom), out var newRoot) && newRoot == custom,
+            "preserve literal custom installation directory");
+        foreach (string? bad in new string?[]
+        {
+            null, "", Image(legacy).Trim('"'), Image(legacy) + " --args", Image(legacy) + "\n",
+            Image(legacy).Replace("Service.exe", "Service.exe.bak"), Image(legacy).Replace(@"\service\", @"\app\"),
+            Image(@"\\server\share"), Image(@"\\?\D:\Apps"), Image(@"D:"), Image(@"D:relative"),
+            Image(@"D:\..\Apps"), Image(@"D:\Apps\.\Tools"), Image(@"D:\Apps\\Tools"),
+            Image(@"D:\Apps\NUL.txt"), Image(@"D:\LPT1\Tools"), Image(@"D:\Apps.\Tools"),
+            Image(@"D:\Apps "), Image(@"D:\Apps:stream"), Image(@"D:\%USERNAME%"),
+            Image(@"D:\Apps*"), Image(@"D:\Apps""bad"), Image(@"D:\O’Brien"), Image("D:\\bad\0path"),
+            Image(@"D:\" + new string('a', 178))
+        })
+            Check(!GuardProtocol.TryGetServiceRoot(bad, out var rejected) && rejected == "",
+                "reject malformed service registration " + bad);
+    }
+
+    private static void TestUpdatePaths()
+    {
+        const string root = @"D:\应用 [64 位]\O'Brien 的保护工具";
+        const string source = @"E:\更新\D’Arcy";
+        string installed = AppUpdater.BuildUpdateScript(true, 123, source, root, @"E:\包.zip", @"E:\更新.log");
+        int captured = installed.IndexOf(@"$homeDir = 'D:\应用 [64 位]\O''Brien 的保护工具'", StringComparison.Ordinal);
+        int compared = installed.IndexOf("Equals($rpHome, $homeDir,", StringComparison.Ordinal);
+        int preflight = installed.IndexOf("Initialize-RouteProtectDestination $homeDir -AllowUpgrade", StringComparison.Ordinal);
+        int uninstall = installed.IndexOf("'Uninstall.ps1'", StringComparison.Ordinal);
+        int reinstall = installed.IndexOf("'Install.ps1') -InstallDir $homeDir", StringComparison.Ordinal);
+        int snapshot = installed.IndexOf("$selectedApps = @(Get-RouteProtectAppSelection)", StringComparison.Ordinal);
+        Check(snapshot > preflight && snapshot < uninstall && installed.Contains("-InstallDir $homeDir -ThirdPartyApps $selectedApps"),
+            "read third-party application IDs before uninstall and restore before service startup");
+        Check(captured >= 0 && compared > captured && preflight > compared && uninstall > preflight &&
+            reinstall > uninstall && !installed.Contains("$env:ProgramFiles"),
+            "installed update keeps original directory across uninstall/reinstall");
+        Check(installed.Contains(@"$sourceDir = 'E:\更新\D’’Arcy'") &&
+            installed.Contains(@"Join-Path $homeDir 'app\ProxyProtect-Claude.exe'"),
+            "quote smart apostrophes and restart from installed directory");
+
+        string portable = AppUpdater.BuildUpdateScript(false, 123, source, root, @"E:\包.zip", @"E:\更新.log");
+        Check(portable.Contains(@"$targetRoot = 'D:\应用 [64 位]\O''Brien 的保护工具'") &&
+            portable.Contains("Copy-Item -LiteralPath") && !portable.Contains("RunAsAdministrator") &&
+            !portable.Contains("Install.ps1") && !portable.Contains("-InstallDir"),
+            "portable update remains in place without elevation");
     }
 
     private static void TestSemVer()

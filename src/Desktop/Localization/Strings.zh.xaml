@@ -152,6 +152,12 @@
     <sys:String x:Key="S_BootGuardNote">在系统启动 BFE 初始化阶段即阻断 Claude 联网，直到保护服务与代理就绪。修改后立即生效。</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">同步官方 Claude Desktop 代理策略（允许从开始菜单 / 任务栏直接安全启动）</sys:String>
     <sys:String x:Key="S_SyncPolicyNote">写入 HKCU\SOFTWARE\Policies\Claude\egressProxyUrl 并在退出/关闭时自动还原；若已有管理员策略则自动保留不覆盖。修改后立即生效。</sys:String>
+    <sys:String x:Key="S_ThirdPartyTitle">第三方应用保护</sys:String>
+    <sys:String x:Key="S_DesktopApps">桌面应用</sys:String>
+    <sys:String x:Key="S_HarnessApps">命令行工具 · Agent Harness</sys:String>
+    <sys:String x:Key="S_HarnessHint">勾选后，所列 Windows 程序的所有模型都只能通过专用代理联网。点击「通过代理启动」选择项目文件夹。Hermes 需要专属 Python。共享解释器、外部工具、WSL 和容器不在保护范围内。</sys:String>
+    <sys:String x:Key="S_ThirdPartyLaunch">通过代理启动</sys:String>
+    <sys:String x:Key="S_ThirdPartyHint">勾选后，所列程序只能通过专用代理联网，其他模型和本地连接也会受限。请完全退出应用再从这里启动。独立运行的工具、WSL 和远程会话不在此范围内。</sys:String>
     <sys:String x:Key="S_ClaudeCodeTitle">Claude Code / CLI 保护</sys:String>
     <sys:String x:Key="S_RefreshDiscovery">刷新识别</sys:String>
     <sys:String x:Key="S_CopySettingsJson">复制 settings.json 片段</sys:String>

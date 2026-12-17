@@ -30,9 +30,13 @@ internal sealed class GuardService : ServiceBase
     private string app = "", owner = "", releaseMode = "";
     private string? ownerProfile;
     private string[] extraCodePaths = [];
+    private string[] thirdPartySelection = [];
+    private int thirdPartyScanPending;
+    private ThirdPartyPlan? appliedThirdParty;
     private const string ParametersKey = @"SYSTEM\CurrentControlSet\Services\" + GuardProtocol.Service + @"\Parameters";
     private const string RulesSuspendedValue = "RulesSuspended";
     private const string BootGuardValue = "BootGuard";
+    private const string ThirdPartySelectionValue = "ThirdPartyApps";
     private volatile bool approved, audit, signedMode;
     private volatile bool stale, suspended, isMsixApp, bootGuard;
     private volatile int claudeCodeAllowedCount, claudeCodeInvalidCount;
@@ -76,6 +80,19 @@ internal sealed class GuardService : ServiceBase
     private static void WriteSuspended(bool value) => WriteFlag(RulesSuspendedValue, value);
     private static bool ReadBootGuard() => ReadFlag(BootGuardValue);
     private static void WriteBootGuard(bool value) => WriteFlag(BootGuardValue, value);
+
+    private static string[] ReadThirdPartySelection()
+    {
+        using var key = Registry.LocalMachine.OpenSubKey(ParametersKey, writable: false);
+        return ThirdPartyPlan.Normalize(key?.GetValue(ThirdPartySelectionValue) as string[] ?? []);
+    }
+
+    private static void WriteThirdPartySelection(string[] selection)
+    {
+        using var key = Registry.LocalMachine.CreateSubKey(ParametersKey, writable: true);
+        if (selection.Length == 0) key.DeleteValue(ThirdPartySelectionValue, throwOnMissingValue: false);
+        else key.SetValue(ThirdPartySelectionValue, selection, RegistryValueKind.MultiString);
+    }
 
     private static bool IsMsixClaudePath(string candidate)
     {
@@ -315,6 +332,19 @@ internal sealed class GuardService : ServiceBase
             }
         }
 
+        string[] selected;
+        lock (stateSync) selected = thirdPartySelection;
+        foreach (string dir in ThirdPartyCatalog.WatchDirectories(ownerProfile, selected))
+        {
+            desired.Add((dir, true, (_, name) =>
+            {
+                if (name is null || (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
+                    !Path.GetFileName(name).Equals("facts.json", StringComparison.OrdinalIgnoreCase) &&
+                    !Path.GetFileName(name).StartsWith("build-", StringComparison.OrdinalIgnoreCase))) return false;
+                Interlocked.Exchange(ref thirdPartyScanPending, 1);
+                return true;
+            }));
+        }
         lock (watcherSync)
         {
             if (stop.IsCancellationRequested) return;
@@ -506,6 +536,7 @@ internal sealed class GuardService : ServiceBase
         guard = new WfpGuard(app, initialFamily, GuardProtocol.Worker, denyCode, allowCode, events);
         suspended = ReadSuspended();
         bootGuard = ReadBootGuard();
+        thirdPartySelection = ReadThirdPartySelection();
         if (!string.IsNullOrEmpty(app)) initialVersions.Add(app);
         if (suspended)
         {
@@ -532,6 +563,7 @@ internal sealed class GuardService : ServiceBase
                 try { guard.SetBootGuard(true); }
                 catch { bootGuard = guard.BootGuardActive; }
             }
+            ApplyThirdPartyLocked(ThirdPartyPlan.Discover(thirdPartySelection, ownerProfile));
         }
         if (!suspended)
             events.SyncSubscription(guard.ProtectedAppIds());
@@ -735,6 +767,49 @@ internal sealed class GuardService : ServiceBase
         claudeCodeInvalidCount = deny.Count - allow.Count;
     }
 
+    private void ApplyThirdPartyLocked(ThirdPartyPlan plan)
+    {
+        if (suspended) return;
+        plan = plan.RetainDuringUpdate(appliedThirdParty, ClaudeCode.IsSafeLocalFile);
+        if (!thirdPartySelection.SequenceEqual(plan.Selection))
+        {
+            WriteThirdPartySelection(plan.Selection);
+            thirdPartySelection = plan.Selection;
+            SignalPackageWake();
+        }
+        if (appliedThirdParty is null ||
+            !appliedThirdParty.Paths.SequenceEqual(plan.Paths, StringComparer.OrdinalIgnoreCase))
+        {
+            appliedThirdParty = null;
+            guard!.UpdateThirdPartyApps(plan.Apps);
+            events?.SyncSubscription(guard.ProtectedAppIds());
+        }
+        appliedThirdParty = plan;
+    }
+
+    private void RefreshThirdParty()
+    {
+        string[] selection;
+        lock (stateSync) selection = thirdPartySelection;
+        if (selection.Length == 0) return;
+        var plan = ThirdPartyPlan.Discover(selection, ownerProfile);
+        // A user may have deselected an app while discovery was in progress.
+        lock (stateSync)
+            if (ReferenceEquals(selection, thirdPartySelection)) ApplyThirdPartyLocked(plan);
+    }
+
+    private Reply WithThirdPartyScopeLocked(Reply reply)
+    {
+        var active = suspended ? null : appliedThirdParty;
+        if (reply.Code == "Events" && active is { Paths.Length: > 0 } && !guard!.Check()) active = null;
+        return reply with
+        {
+            ThirdPartySelection = thirdPartySelection,
+            ThirdPartyApps = active?.Covered ?? [],
+            ThirdPartyPaths = active?.Paths ?? []
+        };
+    }
+
     private void RefreshClaudeCode(string[]? extra = null)
     {
         var (deny, allow) = ScanClaudeCode(extra);
@@ -756,6 +831,11 @@ internal sealed class GuardService : ServiceBase
             }
             firstPass = false;
             if (suspended) continue;
+            if (Interlocked.Exchange(ref thirdPartyScanPending, 0) != 0)
+            {
+                try { RefreshThirdParty(); }
+                catch { lock (stateSync) if (!suspended) guard!.Block(); }
+            }
             try
             {
                 EnsureWatchers();
@@ -911,7 +991,11 @@ internal sealed class GuardService : ServiceBase
             {
                 nextCodeScan = Environment.TickCount64 + 15000;
                 if (suspended) continue;
-                try { RefreshClaudeCode(); }
+                try
+                {
+                    RefreshThirdParty();
+                    RefreshClaudeCode();
+                }
                 catch
                 {
                     lock (stateSync) if (!suspended) guard!.Block();
@@ -1042,6 +1126,7 @@ internal sealed class GuardService : ServiceBase
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             deadline.CancelAfter(worker == 0 ? 12000 : 5000);
             var q = await GuardProtocol.Read<Request>(pipe, deadline.Token);
+            ThirdPartyPlan? thirdPartyPlan = null;
             (List<string> Deny, List<string> Allow)? refreshedCode = null;
             if (q.Op == "Block")
             {
@@ -1057,10 +1142,13 @@ internal sealed class GuardService : ServiceBase
                     try { TryAdoptDesktopOnDemand(allowWhenEmpty: true); }
                     catch { }
                 }
+                string[] selected = q.ThirdPartyApps is null ? thirdPartySelection : ThirdPartyPlan.Normalize(q.ThirdPartyApps);
+                thirdPartyPlan = ThirdPartyPlan.Discover(selected, ownerProfile);
                 refreshedCode = ScanClaudeCode(q.ExtraClaudeCodePaths);
             }
             else if (q.Op == "Prepare" && pending is null && worker == 0)
             {
+                thirdPartyPlan = ThirdPartyPlan.Discover(thirdPartySelection, ownerProfile);
                 refreshedCode = ScanClaudeCode(q.ExtraClaudeCodePaths);
             }
             Reply reply;
@@ -1079,6 +1167,7 @@ internal sealed class GuardService : ServiceBase
                         break;
                     case "Release":
                         guard!.Release();
+                        appliedThirdParty = null;
                         events?.Unsubscribe();
                         covered.Clear();
                         appliedCodeDeny.Clear();
@@ -1160,6 +1249,7 @@ internal sealed class GuardService : ServiceBase
                             catch { ok = false; }
                         }
                         if (ok) SyncBootGuardLocked(q.BootGuard);
+                        if (ok) ApplyThirdPartyLocked(thirdPartyPlan!);
                         reply = new(ok, approved ? "Ready" : audit ? "Audit" : "Unverified", app, approved,
                             claudeCodeAllowedCount, claudeCodeInvalidCount,
                             TotalDrops: events?.TotalDrops ?? 0,
@@ -1171,6 +1261,7 @@ internal sealed class GuardService : ServiceBase
                         if (refreshedCode is { } prepCode)
                             ApplyClaudeCodeLocked(prepCode.Deny, prepCode.Allow);
                         SyncBootGuardLocked(q.BootGuard);
+                        ApplyThirdPartyLocked(thirdPartyPlan!);
                         guard!.SetAccess(q.LocalPort, host.Length > 0 ? [host] : [], q.UpstreamPort, false,
                             q.ProtectClaudeCode, q.UpstreamMode, q.UpstreamProtocol, q.InterfaceLuid);
                         pending = q with { Host = host };
@@ -1183,7 +1274,7 @@ internal sealed class GuardService : ServiceBase
                             EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Enable" when !suspended && !stale && (approved || audit) && worker == 0 && pending is not null &&
-                        leaseGen == desktopGeneration && q.WorkerPid > 0 &&
+                        leaseGen == desktopGeneration && guard!.HasActiveLease && q.WorkerPid > 0 &&
                         q.WorkerPid != upstreamOwner &&
                         LocalPorts.Owner(pending.LocalPort) == q.WorkerPid && MatchesProcess(q.WorkerPid, GuardProtocol.Worker) &&
                         UpstreamStillValid(pending, upstreamOwner):
@@ -1209,6 +1300,7 @@ internal sealed class GuardService : ServiceBase
                     default: return;
                 }
                 if (!reply.Ok || (stale && q.Op is not ("Block" or "Release" or "Events"))) { guard!.Block(); return; }
+                reply = WithThirdPartyScopeLocked(reply);
             }
             if (adoptAfterRearm)
             {
@@ -1229,6 +1321,7 @@ internal sealed class GuardService : ServiceBase
                         BootGuardActive: guard!.BootGuardActive,
                         EventsSubscribed: events?.Subscribed ?? false);
                     if (!reply.Ok) { guard.Block(); return; }
+                    reply = WithThirdPartyScopeLocked(reply);
                 }
             }
             await GuardProtocol.Write(pipe, reply, deadline.Token);

@@ -2,7 +2,8 @@
 #requires -RunAsAdministrator
 [CmdletBinding()]
 param(
-    [string]$LogPath = ''
+    [string]$LogPath = '',
+    [string]$InstallDir = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -58,9 +59,18 @@ try {
         throw '检测到 Claude 正在运行，请先完全退出 Claude Desktop / Claude Code 后再重试。（Please quit Claude before installing or upgrading.）'
     }
 
-    $programFiles = [Environment]::GetFolderPath('ProgramFiles')
-    $currentHome = Join-Path $programFiles 'ProxyProtect-Claude'
-    $legacyHome = Join-Path $programFiles 'CC-RouteProtect'
+    . (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
+    $currentHome = $rpHome
+    $legacyHome = Join-Path $rpProgramFiles 'CC-RouteProtect'
+    $targetHome = if ($InstallDir) { Resolve-RouteProtectDirectory $InstallDir } else { $currentHome }
+    $hasInstallation = Test-Path -LiteralPath $rpMarker -PathType Leaf
+    if (!$hasInstallation -and (Get-Service -Name $rpService -ErrorAction SilentlyContinue)) {
+        throw 'Cannot verify the existing service installation.'
+    }
+    if ($hasInstallation -and $currentHome -ne $targetHome) { [void](Get-RouteProtectInstallation) }
+    Initialize-RouteProtectDestination $targetHome -AllowUpgrade
+    $selectedApps = @(Get-RouteProtectAppSelection)
+    Write-SetupLog "Installation directory: $targetHome"
 
     Stop-AppGracefully 'ProxyProtect-Claude'
     Stop-AppGracefully 'CC-RouteProtect'
@@ -107,10 +117,9 @@ try {
 
     Set-Location -LiteralPath $PSScriptRoot
 
-    $currentUninstall = Join-Path $currentHome 'Uninstall.ps1'
-    if (Test-Path -LiteralPath $currentUninstall -PathType Leaf) {
+    if ($hasInstallation) {
         Write-SetupLog 'Removing existing ProxyProtect-Claude installation...'
-        & $currentUninstall
+        & (Join-Path $PSScriptRoot 'Uninstall.ps1')
     }
 
     $legacyUninstall = Join-Path $legacyHome 'Uninstall.ps1'
@@ -120,10 +129,10 @@ try {
     }
 
     Write-SetupLog 'Installing ProxyProtect-Claude...'
-    & (Join-Path $PSScriptRoot 'Install.ps1')
+    & (Join-Path $PSScriptRoot 'Install.ps1') -InstallDir $targetHome -ThirdPartyApps $selectedApps
 
     if ($prevModeKind -eq 'verified' -or $prevModeKind -eq 'test') {
-        $newClaudePathFile = Join-Path $currentHome 'claude.path'
+        $newClaudePathFile = Join-Path $targetHome 'claude.path'
         if (Test-Path -LiteralPath $newClaudePathFile -PathType Leaf) {
             $newClaude = ([IO.File]::ReadAllText($newClaudePathFile)).Trim()
             if (-not [string]::IsNullOrWhiteSpace($newClaude) -and (Test-Path -LiteralPath $newClaude -PathType Leaf)) {
@@ -131,10 +140,10 @@ try {
                 if ($newHash -eq $prevPinnedHash) {
                     if ($prevModeKind -eq 'verified') {
                         Write-SetupLog 'Restoring Verified mode for unchanged Claude.exe SHA-256...'
-                        & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Verified -PacketCapturePassed
+                        & (Join-Path $targetHome 'Set-Verification.ps1') -Mode Verified -PacketCapturePassed
                     } else {
                         Write-SetupLog 'Restoring Test mode for unchanged Claude.exe SHA-256...'
-                        & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Test
+                        & (Join-Path $targetHome 'Set-Verification.ps1') -Mode Test
                     }
                 }
             }
@@ -142,7 +151,7 @@ try {
     }
     elseif ($prevModeKind -eq 'pending') {
         Write-SetupLog 'Restoring explicit Pending mode...'
-        & (Join-Path $currentHome 'Set-Verification.ps1') -Mode Pending
+        & (Join-Path $targetHome 'Set-Verification.ps1') -Mode Pending
     }
 
     Write-SetupLog 'Setup completed successfully.'

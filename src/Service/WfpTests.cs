@@ -80,6 +80,8 @@ public static class WfpTests
             codeDisabled.All(r => r.Terms.All(t => t.Bytes != codeValid && t.Bytes != codeInvalid)),
             "claude code permitted when allowClaudeCode is false");
 
+        TestThirdParty(codePolicy, Assert);
+
         // Direct UDP mode (e.g. Hysteria2 / TUIC)
         var udpLive = codePolicy.Exceptions(34567, ["203.0.113.15", "2001:db8::2"], 443, true, true, "direct", "udp");
         var udpUpstreams = udpLive.Where(r => r.Allow && (r.Layer == Connect4 || r.Layer == Connect6) &&
@@ -140,7 +142,7 @@ public static class WfpTests
         var legacy = System.Text.Json.JsonSerializer.Deserialize<RouteProtect.Core.Request>(
             """{"Op":"Prepare","LocalPort":34567,"Host":"203.0.113.15","UpstreamPort":443}""")!;
         Assert(legacy.UpstreamMode == "direct" && legacy.UpstreamProtocol == "tcp" &&
-            legacy.InterfaceLuid == 0 && !legacy.BootGuard,
+            legacy.InterfaceLuid == 0 && !legacy.BootGuard && legacy.ThirdPartyApps == null,
             "legacy request defaults");
 
         // Boot-time rules (BootBaseline) and non-MSIX empty packageSid
@@ -243,6 +245,70 @@ public static class WfpTests
             var package = PackageSid("Example.RouteProtect_8wekyb3d8bbwe");
             Assert(package.Length == 8 + 4 * package[1] && package[0] == 1, "native package SID");
         }
+    }
+
+    private static void TestThirdParty(WfpPolicy policy, Action<bool, string> assert)
+    {
+        var selection = ThirdPartyPlan.Normalize(["windsurf", "orca", "orca"]);
+        assert(selection.SequenceEqual(["orca", "windsurf"]), "optional app normalization");
+        foreach (string invalid in new[] { "node", "claude", @"C:\Windows\notepad.exe", "" })
+        {
+            try { ThirdPartyPlan.Normalize([invalid]); throw new InvalidOperationException("accepted arbitrary IPC subject"); }
+            catch (InvalidDataException) { }
+        }
+        ThirdPartyApp[] catalog = [
+            new("orca", "Orca", [@"D:\Orca\Orca.exe", @"D:\Orca\tools\Orca.exe"], @"D:\Orca\Orca.exe"),
+            new("cursor", "Cursor", [@"D:\Cursor\Cursor.exe"], @"D:\Cursor\Cursor.exe")
+        ];
+        var scope = ThirdPartyPlan.Create(selection, catalog);
+        var harness = ThirdPartyPlan.Create(ThirdPartyPlan.Normalize(["hermes", "goose", "opencode"]), [
+            new("hermes", "Hermes Agent", [@"C:\Shared\python.exe"], "", SharedRuntime: true),
+            new("goose", "Goose CLI", [@"D:\User\.local\bin\goose.exe"], @"D:\User\.local\bin\goose.exe"),
+            new("opencode", "OpenCode CLI", [@"D:\User\.opencode\bin\opencode.exe"], @"D:\User\.opencode\bin\opencode.exe")
+        ]);
+        assert(harness.Paths.Length == 2 && harness.Covered.SequenceEqual(["goose", "opencode"]) &&
+            !harness.Paths.Any(p => p.EndsWith("python.exe")), "no machine-wide shared interpreter rules");
+        var previous = ThirdPartyPlan.Create(["hermes"], [
+            new("hermes", "Hermes Agent", [@"C:\Hermes\tools\python.exe"], @"C:\Hermes\tools\python.exe")
+        ]);
+        var gap = ThirdPartyPlan.Create(["hermes"], []);
+        var retained = gap.RetainDuringUpdate(previous, _ => true);
+        assert(retained.Covered.Length == 0 && retained.Paths.SequenceEqual(previous.Paths) &&
+            gap.RetainDuringUpdate(previous, _ => false).Paths.Length == 0 &&
+            ThirdPartyPlan.Create([], []).RetainDuringUpdate(previous, _ => true).Paths.Length == 0,
+            "keep existing private host blocks during manifest replacement but honor user deselection");
+        assert(scope.Selection.Length == 2 && scope.Covered.SequenceEqual(["orca"]) &&
+            scope.Paths.SequenceEqual(catalog[0].Paths), "selected vs. discovered subjects");
+        assert(ThirdPartyPlan.Create([], catalog).Paths.Length == 0 &&
+            ThirdPartyPlan.Create(selection, [catalog[0] with { Truncated = true }]).Covered.Length == 0,
+            "deselected or incomplete discovery reported as covered");
+
+        ThirdPartyIdentity[] ids = [new("Orca", [200]), new("Orca", [201])];
+        var blocks = ThirdPartyBaseline(ids, false);
+        var boot = ThirdPartyBaseline(ids, true);
+        assert(blocks.Length == 8 && blocks.All(r => !r.Allow && r.IsPersistent && !r.IsBootTime &&
+            r.SubjectLabel == "Orca" && r.Sublayer == ThirdPartySublayerKey), "optional persistent policy");
+        assert(boot.Length == 16 && boot.Select(r => r.Key).Distinct().Count() == 16 &&
+            boot.Count(r => r.IsBootTime && !r.IsPersistent) == 8 &&
+            !boot.Select(r => r.Key).Intersect(policy.Baseline().Select(r => r.Key)).Any(),
+            "optional boot denies or sublayer isolation");
+        foreach (var id in ids)
+        foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
+            assert(blocks.Any(r => r.Layer == layer && r.Terms.Length == 1 &&
+                r.Terms[0] == new Term(AppId, BlobType, Bytes: id.Id)), "optional v4/v6 block missing");
+        assert(ThirdPartyBaseline([], true).Length == 0 &&
+            blocks.Select(r => r.Key).Except(ThirdPartyBaseline([ids[0]], false).Select(r => r.Key)).Count() == 4,
+            "optional application deselection");
+        var staged = policy.Exceptions(34567, ["127.0.0.1"], 10808, false, true, "loopback", thirdParty: ids);
+        assert(staged.All(r => r.Sublayer != ThirdPartySublayerKey), "optional application released before probe");
+        var enabled = policy.Exceptions(34567, ["203.0.113.1"], 443, true, false, thirdParty: ids);
+        var permits = enabled.Where(r => r.Sublayer == ThirdPartySublayerKey).ToArray();
+        assert(permits.Length == 2 && ids.All(id => permits.Any(r => r.Layer == Connect4 && r.Allow &&
+            !r.IsPersistent && !r.IsBootTime && r.Weight > blocks[0].Weight && r.Terms.Length == 4 &&
+            r.Terms.Contains(new Term(AppId, BlobType, Bytes: id.Id)) &&
+            r.Terms.Contains(new Term(Protocol, Uint8Type, 6)) &&
+            r.Terms.Contains(new Term(RemoteAddress, Uint32Type, 0x7F000001)) &&
+            r.Terms.Contains(new Term(RemotePort, Uint16Type, 34567)))), "independent optional loopback-only lease");
     }
 
     private static unsafe void TestWfpEvents(Action<bool, string> assert)

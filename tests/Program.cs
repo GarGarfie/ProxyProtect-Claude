@@ -24,6 +24,12 @@ WfpTests.Run();
 Console.WriteLine("PASS native WFP ABI, rule identities, port reservation and exact exceptions (offline)");
 ClaudeCodeCases.Run();
 Console.WriteLine("PASS Claude Code discovery, offline Anthropic signature checks, extra paths and protocol");
+ThirdPartyCatalogCases.Run();
+HermesDiscoveryCases.Run();
+NativeHarnessCases.Run();
+ThirdPartyMonitorCases.Run();
+ThirdPartyCases.Run();
+Console.WriteLine("PASS desktop apps and Hermes, OpenCode, Goose host detection, observations and proxy launch options");
 UpdateCases.Run();
 Console.WriteLine("PASS SemVer comparison, GitHub release parsing, SHA-256 verification and Zip-Slip defense");
 UpgradeCases.Run();
@@ -68,6 +74,28 @@ using (var timeout = new CancellationTokenSource(3000))
     Check((await GuardProtocol.Read<Reply>(client, timeout.Token)).Ok, "pipe reply");
 }
 Console.WriteLine("PASS local named-pipe ACL, PID verification and round trip");
+{
+    var simulated = new SimulatedGuard();
+    using var guarded = new Session(simulated, new SimulatedEnvironment());
+    var preferences = new Settings { ThirdPartyApps = "orca", ProtectClaudeCode = false };
+    async Task<Dashboard> AppTick(bool manual = false) =>
+        await guarded.Step(preferences, manual, true, true, _ => { }, default);
+    var starting = await AppTick();
+    Check(starting.State == GuardState.Switching && starting.ThirdPartyApps is ["orca"] && !simulated.Enabled,
+        "app rules must be installed before checking the tunnel");
+    var ready = await AppTick();
+    Check(ready.State == GuardState.Protected && ready.ThirdPartyApps is ["orca"] &&
+        simulated.LastPrepare is { ProtectClaudeCode: false }, "app selection independent of CLI access");
+    Check((await AppTick(true)) is { State: GuardState.Manual, ThirdPartyApps: ["orca"] } && !simulated.Enabled,
+        "manual block retains app scope");
+    simulated.LostAppRules = true;
+    await guarded.QueryEventsAsync(default);
+    Check(guarded.WithCurrentAppScope(ready).ThirdPartyApps is [],
+        "lost application rules invalidate stale dashboard badges on event refresh");
+    preferences = preferences with { ThirdPartyApps = "" };
+    Check((await AppTick(true)).ThirdPartyApps is [] && simulated.SelectedApps is [],
+        "explicit deselection reaches the service even under manual block");
+}
 var runtime = new SimulatedEnvironment();
 var channel = new SimulatedGuard();
 using var session = new Session(channel, runtime);
@@ -1954,6 +1982,8 @@ sealed class SimulatedGuard : IGuardChannel
     public bool BootGuardActive;
     public string LastOp = "";
     public Request? LastPrepare;
+    public string[]? SelectedApps;
+    public bool LostAppRules;
     public int ReleaseAttempts, FailReleaseCount, DisposeCalls, DisposeCountBeforeRelease;
     public bool ReleaseSawConnected;
     public Task<Reply> Send(Request req, CancellationToken token)
@@ -1978,9 +2008,11 @@ sealed class SimulatedGuard : IGuardChannel
         LastOp = req.Op;
         if (req.Op == "Events")
             return Task.FromResult(new Reply(true, "Events", TotalDrops: SimulatedDrops,
-                RecentDrops: SimulatedEvents, BootGuardActive: BootGuardActive, EventsSubscribed: SimulatedEventsSubscribed));
+                RecentDrops: SimulatedEvents, BootGuardActive: BootGuardActive, EventsSubscribed: SimulatedEventsSubscribed,
+                ThirdPartySelection: SelectedApps, ThirdPartyApps: LostAppRules ? [] : SelectedApps));
         if (req.Op is "Block" or "Release") Enabled = false;
         if (req.Op == "Block") BlockCalls++;
+        if (req.Op == "Block" && req.ThirdPartyApps is not null) SelectedApps = req.ThirdPartyApps;
         if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
         if (req.Op == "Prepare")
         {
@@ -1989,7 +2021,8 @@ sealed class SimulatedGuard : IGuardChannel
         }
         if (req.Op == "Enable") { Enabled = true; EnableCalls++; }
         return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, ClaudePath, Mode == "Ready",
-            ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed));
+            ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed,
+            ThirdPartyApps: SelectedApps, ThirdPartySelection: SelectedApps));
     }
     public void Dispose() { DisposeCalls++; Enabled = false; Connected = false; }
 }

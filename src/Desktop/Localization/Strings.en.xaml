@@ -152,6 +152,12 @@
     <sys:String x:Key="S_BootGuardNote">Blocks Claude outbound traffic during early Windows BFE boot until the protection service and tunnel are ready. Applies immediately.</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">Sync official Claude Desktop proxy policy (safe launch from Start Menu / Taskbar)</sys:String>
     <sys:String x:Key="S_SyncPolicyNote">Writes HKCU\SOFTWARE\Policies\Claude\egressProxyUrl and restores it automatically on exit. Existing admin policies are never overwritten. Applies immediately.</sys:String>
+    <sys:String x:Key="S_ThirdPartyTitle">Third-party apps</sys:String>
+    <sys:String x:Key="S_DesktopApps">Desktop apps</sys:String>
+    <sys:String x:Key="S_HarnessApps">CLI tools · Agent harnesses</sys:String>
+    <sys:String x:Key="S_HarnessHint">All models in the selected Windows programs must use the dedicated proxy. Choose “Start with proxy” to select a project folder. Hermes requires its own Python. Shared runtimes, external tools, WSL and containers are outside this scope.</sys:String>
+    <sys:String x:Key="S_ThirdPartyLaunch">Start with proxy</sys:String>
+    <sys:String x:Key="S_ThirdPartyHint">Selected executables can connect only through the dedicated proxy. This also restricts other models and local connections. Exit the app completely before launching it here. Separate tools, WSL and remote sessions are outside this scope.</sys:String>
     <sys:String x:Key="S_ClaudeCodeTitle">Claude Code / CLI Protection</sys:String>
     <sys:String x:Key="S_RefreshDiscovery">Rescan</sys:String>
     <sys:String x:Key="S_CopySettingsJson">Copy settings.json Snippet</sys:String>

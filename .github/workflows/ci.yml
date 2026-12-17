@@ -85,6 +85,10 @@ jobs:
             exit 1
           }
 
+      - name: Test installation paths (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\InstallPaths.ps1
+
       - name: Validate Inno Setup installer script
         shell: pwsh
         run: |
