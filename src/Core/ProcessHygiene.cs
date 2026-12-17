@@ -335,12 +335,35 @@ public static class ProcessHygiene
 
             try
             {
-                // Re-verify (PID, StartTimeUtc, FullImagePath) triple right before Kill to avoid PID reuse races.
+                Process process;
+                try
+                {
+                    process = Process.GetProcessById(orphan.Pid);
+                }
+                catch (ArgumentException)
+                {
+                    // There is no longer a process with this PID.
+                    cleaned++;
+                    continue;
+                }
+
+                using var proc = process;
+                if (proc.HasExited)
+                {
+                    cleaned++;
+                    continue;
+                }
+
+                // Re-verify (PID, StartTimeUtc, FullImagePath) before Kill.
                 string? livePath = LocalPorts.ProcessImagePath(orphan.Pid);
                 DateTime? liveStart = ProxyAdapter.ProcessStartTimeUtc(orphan.Pid);
                 if (livePath is null || liveStart is null)
                 {
-                    cleaned++; // Process already exited.
+                    // A metadata query can fail for a process that is still running.
+                    if (proc.HasExited)
+                        cleaned++;
+                    else
+                        failed++;
                     continue;
                 }
                 if (!livePath.Equals(orphan.Path, StringComparison.OrdinalIgnoreCase) ||
@@ -351,19 +374,12 @@ public static class ProcessHygiene
                     continue;
                 }
 
-                using var proc = Process.GetProcessById(orphan.Pid);
-                if (proc.HasExited)
-                {
+                if (!proc.HasExited)
+                    proc.Kill(entireProcessTree: false);
+                if (proc.WaitForExit(1500))
                     cleaned++;
-                    continue;
-                }
-                proc.Kill(entireProcessTree: false);
-                proc.WaitForExit(1500);
-                cleaned++;
-            }
-            catch (ArgumentException)
-            {
-                cleaned++; // Already exited.
+                else
+                    failed++;
             }
             catch
             {
@@ -373,7 +389,7 @@ public static class ProcessHygiene
 
         string msg = failed == 0
             ? L10n.T($"已安全清理 {cleaned} 个残留的 Claude Desktop 子进程。", $"Safely cleaned {cleaned} orphaned Claude Desktop child process(es).", $"Безопасно завершено остаточных процессов Claude Desktop: {cleaned}.")
-            : L10n.T($"已清理 {cleaned} 个残留子进程，{failed} 个未能终止（可能已退出或权限不足）。", $"Cleaned {cleaned} orphan(s); {failed} could not be terminated (exited or access denied).", $"Завершено: {cleaned}, не удалось завершить: {failed} (уже закрыты или нет прав).");
+            : L10n.T($"已清理 {cleaned} 个残留子进程，{failed} 个未能终止（未确认退出、身份无法核实或权限不足）。", $"Cleaned {cleaned} orphan(s); {failed} could not be terminated (exit not confirmed, process identity could not be verified, or access denied).", $"Завершено: {cleaned}, не удалось завершить: {failed} (выход не подтверждён, не удалось проверить процесс или нет прав).");
         return (cleaned, failed, msg);
     }
 
