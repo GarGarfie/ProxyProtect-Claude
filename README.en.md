@@ -92,7 +92,7 @@ Run `ppc.exe` inside the `app` directory (online checks require an active tunnel
 ## Usage notes and disclaimer
 
 - **Automatic verification and removal** — By default, the service checks the Anthropic digital signature when you install or update Claude Desktop and automatically protects verified builds. To uninstall, use Windows **Settings → Apps** or run `Uninstall.ps1` as administrator. Your settings and history are preserved.
-- **Disclaimer:** This is an independent project with no affiliation with Anthropic. It is designed to reduce accidental direct connections and cannot guarantee account standing; follow applicable local rules and terms of service.
+- **Disclaimer:** ProxyProtect-Claude is designed to reduce accidental direct connections and cannot guarantee account standing. Follow applicable local rules and terms of service.
 
 ## Contributing
 
