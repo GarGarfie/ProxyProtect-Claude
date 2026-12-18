@@ -105,18 +105,26 @@ function Get-RouteProtectClaude {
     param(
         [switch]$Optional
     )
-    $packages = @(Get-AppxPackage -Name 'Claude' | Where-Object {
-        $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' -and $_.Architecture -eq 'X64'
-    })
-    if ($packages.Count -eq 0) {
-        $packages = @(Get-AppxPackage -AllUsers -Name 'Claude' | Where-Object {
-            $_.PackageFamilyName -eq 'Claude_pzs8sxrjxfjjc' -and $_.Architecture -eq 'X64'
-        })
+    # Match the service and desktop preference, without comparing versions across channels.
+    $channels = @(
+        @{ Name = 'Claude'; Publisher = 'pzs8sxrjxfjjc' },
+        @{ Name = 'AnthropicPBC.Claude'; Publisher = 'fnn82j28hfe8t' }
+    )
+    foreach ($allUsers in @($false, $true)) {
+        foreach ($channel in $channels) {
+            $family = $channel.Name + '_' + $channel.Publisher
+            $packages = @(Get-AppxPackage -Name $channel.Name -AllUsers:$allUsers | Where-Object {
+                $_.PackageFamilyName -eq $family -and $_.Architecture -eq 'X64'
+            })
+            if ($packages.Count -gt 0) { break }
+        }
+        if ($packages.Count -gt 0) { break }
     }
-    if ($packages.Count -gt 1) { throw 'Expected a single supported x64 Claude package for this user.' }
+    if ($packages.Count -gt 1) { throw 'Expected a single x64 Claude package in the selected channel.' }
     if ($packages.Count -eq 1) {
         $package = $packages[0]
-        if ($package.PackageFullName -notmatch '^Claude_\d+\.\d+\.\d+\.\d+_x64__pzs8sxrjxfjjc$') {
+        $pattern = '^' + [regex]::Escape($channel.Name) + '_[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+_x64__' + $channel.Publisher + '$'
+        if ($package.PackageFullName -notmatch $pattern) {
             throw 'Unexpected Claude package name.'
         }
         $expected = Join-Path (Join-Path $rpProgramFiles 'WindowsApps') $package.PackageFullName
