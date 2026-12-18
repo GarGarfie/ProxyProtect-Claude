@@ -13,7 +13,7 @@ public static class WfpTests
     {
         CheckLayout();
         byte[] app = [1], sid = [2], worker = [3], helper = [4];
-        var policy = new WfpPolicy(app, sid, worker, [helper]);
+        var policy = new WfpPolicy(app, [sid], worker, [helper]);
         var denies = policy.Baseline();
         var staging = policy.Exceptions(34567, ["203.0.113.15", "2001:db8::2"], 443, false);
         var live = policy.Exceptions(34567, ["203.0.113.15", "2001:db8::2"], 443, true);
@@ -29,7 +29,7 @@ public static class WfpTests
             Assert(denies.Any(r => r.Layer == layer && r.Terms.Length == 1 &&
                 r.Terms[0].Field == (subject == sid ? PackageId : AppId) && r.Terms[0].Bytes == subject),
                 "missing IPv4/IPv6 subject deny");
-        var upgrade = new WfpPolicy([5], sid, worker, [helper]).Baseline();
+        var upgrade = new WfpPolicy([5], [sid], worker, [helper]).Baseline();
         Assert(denies.Select(r => r.Key).Except(upgrade.Select(r => r.Key)).Count() == 4, "versioned image path");
         Assert(staging.All(r => r.Terms.All(t => t.Bytes != app && t.Bytes != sid)), "Claude allowed before probe");
         Assert(live.All(r => !r.IsPersistent && r.Terms.Contains(new Term(Protocol, Uint8Type, 6)) &&
@@ -58,7 +58,7 @@ public static class WfpTests
         }
 
         byte[] codeValid = [6], codeInvalid = [7];
-        var codePolicy = new WfpPolicy(app, sid, worker, [helper], [codeValid, codeInvalid], [codeValid]);
+        var codePolicy = new WfpPolicy(app, [sid], worker, [helper], [codeValid, codeInvalid], [codeValid]);
         var codeDenies = codePolicy.Baseline();
         Assert(codeDenies.Length == 24 && codeDenies.All(r => r.IsPersistent && !r.Allow), "claude code baseline");
         foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })

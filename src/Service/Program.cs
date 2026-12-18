@@ -93,15 +93,8 @@ internal sealed class GuardService : ServiceBase
         else key.SetValue(ThirdPartySelectionValue, selection, RegistryValueKind.MultiString);
     }
 
-    private static bool IsMsixClaudePath(string candidate)
-    {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-        return Path.IsPathFullyQualified(candidate) &&
-            string.Equals(candidate, Path.GetFullPath(candidate), StringComparison.OrdinalIgnoreCase) &&
-            candidate.StartsWith(folder + @"\Claude_", StringComparison.OrdinalIgnoreCase) &&
-            candidate.EndsWith(@"__pzs8sxrjxfjjc\app\Claude.exe", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(Directory.GetParent(candidate)?.Parent?.Parent?.FullName, folder, StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsMsixClaudePath(string candidate) =>
+        ClaudeMsix.FamilyOfImage(candidate, mainOnly: true) != null;
 
     internal static (bool Approved, bool Audit, bool SignedMode) EvaluateReleaseMode(
         string mode, bool stale, string appPath,
@@ -200,21 +193,17 @@ internal sealed class GuardService : ServiceBase
     private static bool IsValidNonMsixDesktop(string path) =>
         VerifyDesktopSignatureCached(path, msixColdChainFallback: false);
 
-    private static Version ParseMsixVersion(string exePath)
-    {
-        try
+    // Never compare version numbers across the two independent distribution channels.
+    internal static string? PreferredMsix(IEnumerable<string> paths) =>
+        paths.Select(path =>
         {
-            string? pkgName = Directory.GetParent(exePath)?.Parent?.Name;
-            if (pkgName is not null && pkgName.StartsWith("Claude_", StringComparison.OrdinalIgnoreCase))
-            {
-                int idx = pkgName.IndexOf("_x64__", StringComparison.OrdinalIgnoreCase);
-                if (idx > "Claude_".Length && Version.TryParse(pkgName["Claude_".Length..idx], out var v))
-                    return v;
-            }
-        }
-        catch { }
-        return new Version(0, 0, 0, 0);
-    }
+            var family = ClaudeMsix.FamilyOfFolder(Directory.GetParent(path)?.Parent?.Name, out var version);
+            return (path, family, version);
+        }).Where(x => x.family != null)
+          .OrderBy(x => x.family == GuardProtocol.Family ? 0 : 1)
+          .ThenByDescending(x => x.version)
+          .ThenByDescending(x => x.path, StringComparer.OrdinalIgnoreCase)
+          .Select(x => x.path).FirstOrDefault();
 
     private static Version ParseAppDirVersion(string dirName)
     {
@@ -232,10 +221,7 @@ internal sealed class GuardService : ServiceBase
     {
         try
         {
-            var msix = Versions()
-                .OrderByDescending(ParseMsixVersion)
-                .ThenByDescending(p => p, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
+            var msix = PreferredMsix(Versions());
             if (msix is not null)
                 return (msix, true);
         }
@@ -444,10 +430,7 @@ internal sealed class GuardService : ServiceBase
             isMsixApp = true;
             if (!File.Exists(app))
             {
-                var newest = Versions()
-                    .OrderByDescending(ParseMsixVersion)
-                    .ThenByDescending(p => p, StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault();
+                var newest = PreferredMsix(Versions());
                 if (newest is not null)
                 {
                     app = newest;
@@ -525,8 +508,7 @@ internal sealed class GuardService : ServiceBase
         claudeCodeAllowedCount = allowCode.Count;
         claudeCodeInvalidCount = denyCode.Count - allowCode.Count;
         events = new WfpEvents();
-        string initialFamily = isMsixApp || string.IsNullOrEmpty(app) ? GuardProtocol.Family : "";
-        guard = new WfpGuard(app, initialFamily, GuardProtocol.Worker, denyCode, allowCode, events);
+        guard = new WfpGuard(app, GuardProtocol.Worker, denyCode, allowCode, events);
         suspended = ReadSuspended();
         bootGuard = ReadBootGuard();
         thirdPartySelection = ReadThirdPartySelection();
@@ -536,20 +518,16 @@ internal sealed class GuardService : ServiceBase
             WfpGuard.Uninstall();
             appliedCodeDeny.Clear();
             appliedCodeAllow.Clear();
-            if (isMsixApp || string.IsNullOrEmpty(app))
-                foreach (var path in Versions()) initialVersions.Add(path);
+            foreach (var path in Versions()) initialVersions.Add(path);
         }
         else
         {
             guard.Install();
             if (!string.IsNullOrEmpty(app)) covered.Add(app);
-            if (isMsixApp || string.IsNullOrEmpty(app))
+            foreach (var path in Versions())
             {
-                foreach (var path in Versions())
-                {
-                    Cover(path);
-                    initialVersions.Add(path);
-                }
+                Cover(path);
+                initialVersions.Add(path);
             }
             if (bootGuard)
             {
@@ -596,7 +574,7 @@ internal sealed class GuardService : ServiceBase
                 if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) return;
                 if (sigOk && File.Exists(foundPath))
                 {
-                    guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                    guard!.AdoptDesktop(foundPath);
                     events?.SyncSubscription(guard.ProtectedAppIds());
                     desktopGeneration++;
                     app = foundPath;
@@ -628,7 +606,7 @@ internal sealed class GuardService : ServiceBase
                 if (!File.Exists(app))
                 {
                     guard!.Block();
-                    guard.AdoptDesktop("", GuardProtocol.Family);
+                    guard.AdoptDesktop("");
                     events?.SyncSubscription(guard.ProtectedAppIds());
                     desktopGeneration++;
                     app = "";
@@ -650,14 +628,14 @@ internal sealed class GuardService : ServiceBase
         }
     }
 
-    private static IEnumerable<string> Versions()
+    private static IEnumerable<string> Versions() => EnumerateMsix(ClaudeMsix.WindowsApps);
+
+    internal static IEnumerable<string> EnumerateMsix(string dir)
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
         if (!Directory.Exists(dir)) yield break;
-        foreach (var folder in Directory.EnumerateDirectories(dir, "Claude_*_x64__pzs8sxrjxfjjc"))
+        foreach (var folder in Directory.EnumerateDirectories(dir, "*Claude_*_x64__*"))
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(folder),
-                @"^Claude_\d+\.\d+\.\d+\.\d+_x64__pzs8sxrjxfjjc$")) continue;
+            if (ClaudeMsix.FamilyOfFolder(Path.GetFileName(folder), out _) == null) continue;
             var exe = Path.Combine(folder, "app", "Claude.exe");
             if (!File.Exists(exe)) continue;
             if (new[] { folder, Path.GetDirectoryName(exe)!, exe }.Any(p =>
@@ -669,8 +647,8 @@ internal sealed class GuardService : ServiceBase
     private void Cover(string path)
     {
         if (string.IsNullOrEmpty(path) || covered.Contains(path)) return;
-        using var other = new WfpGuard(path, IsMsixClaudePath(path) ? GuardProtocol.Family : "", GuardProtocol.Worker, events: events);
-        other.Install();
+        guard!.CoverDesktop(path);
+        events?.SyncSubscription(guard.ProtectedAppIds());
         covered.Add(path);
     }
 
@@ -838,7 +816,7 @@ internal sealed class GuardService : ServiceBase
                             if (!File.Exists(app))
                             {
                                 guard!.Block();
-                                guard.AdoptDesktop("", GuardProtocol.Family);
+                                guard.AdoptDesktop("");
                                 events?.SyncSubscription(guard.ProtectedAppIds());
                                 desktopGeneration++;
                                 app = "";
@@ -863,7 +841,7 @@ internal sealed class GuardService : ServiceBase
 
                             if (sigOk && File.Exists(foundPath))
                             {
-                                guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                                guard!.AdoptDesktop(foundPath);
                                 // A transient scan failure also invalidates an unchanged path.
                                 // Only leave the stale state after validating the rebuilt rules.
                                 if (!guard.Check()) throw new InvalidOperationException("Desktop block rules unavailable.");
@@ -936,6 +914,12 @@ internal sealed class GuardService : ServiceBase
                     }
                     else
                     {
+                        var packages = Versions().ToArray();
+                        lock (stateSync)
+                        {
+                            if (suspended) continue;
+                            foreach (var path in packages) Cover(path);
+                        }
                         bool missing = !File.Exists(currentApp) || !IsValidNonMsixDesktop(currentApp);
                         if (missing)
                         {
@@ -1188,6 +1172,7 @@ internal sealed class GuardService : ServiceBase
                                 }
                                 else if (!string.IsNullOrEmpty(app))
                                 {
+                                    foreach (var path in Versions()) Cover(path);
                                     if (!File.Exists(app) || !IsValidNonMsixDesktop(app))
                                     {
                                         if (!signedMode)

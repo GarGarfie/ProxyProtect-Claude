@@ -11,7 +11,11 @@ internal sealed unsafe class WfpGuard : IDisposable
 {
     private readonly object sync = new();
     private byte[] appId;
-    private byte[] packageSid;
+    internal static byte[][] DesktopPackageSids() =>
+        [PackageSid(GuardProtocol.Family), PackageSid(GuardProtocol.StoreFamily)];
+
+    // Both families always get denies, including before installation and during upgrades.
+    private readonly byte[][] packageSids = DesktopPackageSids();
     private readonly byte[] workerId;
     private byte[][] helperIds;
     private readonly Dictionary<string, byte[]> seenCodeIds = new(StringComparer.OrdinalIgnoreCase);
@@ -50,7 +54,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         }
     }
 
-    internal WfpGuard(string claudeExe, string packageFamily, string workerExe,
+    internal WfpGuard(string claudeExe, string workerExe,
         IEnumerable<string>? claudeCodeDenyPaths = null, IEnumerable<string>? claudeCodeAllowPaths = null,
         WfpEvents? events = null)
     {
@@ -58,10 +62,9 @@ internal sealed unsafe class WfpGuard : IDisposable
         this.events = events;
         workerId = ApplicationId(workerExe);
         (appId, helperIds) = ResolveDesktopIds(claudeExe);
-        packageSid = string.IsNullOrEmpty(packageFamily) ? [] : PackageSid(packageFamily);
         allowCodeIds = ResolveCodeIds(claudeCodeAllowPaths);
         _ = ResolveCodeIds(claudeCodeDenyPaths);
-        policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
+        policy = new WfpPolicy(appId, packageSids, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
         baseline = policy.Baseline();
         bootBaseline = policy.BootBaseline();
         persistent = new Engine(false);
@@ -94,7 +97,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         string appDirName = Path.GetFileName(appDir);
         bool isMsixRoot = appDirName.Equals("app", StringComparison.OrdinalIgnoreCase) &&
             parent is not null &&
-            (parent.Name.EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase) ||
+            (ClaudeMsix.FamilyOfFolder(parent.Name, out _) != null ||
              File.Exists(Path.Combine(parent.FullName, "AppxManifest.xml")));
         bool isSquirrelRoot = appDirName.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
             parent is not null &&
@@ -179,26 +182,35 @@ internal sealed unsafe class WfpGuard : IDisposable
         }
     }
 
-    internal void AdoptDesktop(string claudeExe, string packageFamily)
+    // Retain every observed secondary/previous executable in the checked policy, including boot
+    // rules. Only the selected main image may receive a Desktop loopback permit.
+    internal static byte[][] MergeDesktopDenies(byte[] selected, IEnumerable<byte[]> images)
+    {
+        var result = new List<byte[]>();
+        foreach (var id in images)
+            if (id.Length > 0 && !id.AsSpan().SequenceEqual(selected) &&
+                !result.Any(x => x.AsSpan().SequenceEqual(id))) result.Add(id);
+        return [.. result];
+    }
+
+    internal void CoverDesktop(string path) => ChangeDesktop(path, select: false);
+    internal void AdoptDesktop(string path) => ChangeDesktop(path, select: true);
+
+    private void ChangeDesktop(string claudeExe, bool select)
     {
         lock (sync)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            // Fail closed: revoke any active dynamic lease immediately before changing desktop identity.
             Block();
-            var (newAppId, newHelperIds) = ResolveDesktopIds(claudeExe);
-            byte[] newPackageSid = !string.IsNullOrEmpty(packageFamily)
-                ? PackageSid(packageFamily)
-                : string.IsNullOrEmpty(claudeExe)
-                    ? PackageSid(GuardProtocol.Family)
-                    : [];
-            var nextPolicy = new WfpPolicy(newAppId, newPackageSid, workerId, newHelperIds,
+            var (candidate, helpers) = ResolveDesktopIds(claudeExe);
+            byte[] newAppId = select ? candidate : appId;
+            var newHelperIds = MergeDesktopDenies(newAppId, [.. helperIds, appId, candidate, .. helpers]);
+            var nextPolicy = new WfpPolicy(newAppId, packageSids, workerId, newHelperIds,
                 [.. seenCodeIds.Values], allowCodeIds);
             var nextBaseline = nextPolicy.Baseline();
             var nextBootBaseline = nextPolicy.BootBaseline();
             appId = newAppId;
             helperIds = newHelperIds;
-            packageSid = newPackageSid;
             policy = nextPolicy;
             baseline = nextBaseline;
             bootBaseline = nextBootBaseline;
@@ -371,7 +383,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             allowCodeIds = ResolveCodeIds(allowPaths);
             _ = ResolveCodeIds(denyPaths);
-            policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
+            policy = new WfpPolicy(appId, packageSids, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
             baseline = policy.Baseline();
             bootBaseline = policy.BootBaseline();
             if (!installed) return;
@@ -497,6 +509,8 @@ internal sealed unsafe class WfpGuard : IDisposable
             try
             {
                 if (HasSublayer(persistent, SublayerKey) && baseline.All(r => Exists(persistent, r, out _)) &&
+                    (!bootGuardEnabled || (HasSublayer(persistent, BootSublayerKey) &&
+                        bootBaseline.All(r => Exists(persistent, r, out _)))) &&
                     (thirdPartyRules.Length == 0 || (HasSublayer(persistent, ThirdPartySublayerKey) &&
                         thirdPartyRules.All(r => Exists(persistent, r, out _)))) &&
                     (exceptions.Length == 0 || lease != null && exceptions.All(r => Exists(lease, r, out _))))

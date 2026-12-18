@@ -8,7 +8,7 @@ namespace RouteProtect.Service;
 
 // This model contains no BFE calls, so the exact policy can also be inspected
 // and regression-tested on a developer machine with no administrator privileges.
-internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker, byte[][] helpers,
+internal sealed class WfpPolicy(byte[] claude, byte[][] packageSids, byte[] worker, byte[][] helpers,
     byte[][]? claudeCodeDeny = null, byte[][]? claudeCodeAllow = null)
 {
     internal static readonly Guid SublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a57");
@@ -44,8 +44,9 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         }
 
         if (claude.Length > 0) AddApp(claude, "Claude Desktop");
-        if (includePackageSid && packageSid.Length > 0)
-            list.Add((new Term(PackageId, SidType, Bytes: packageSid), "Claude Desktop"));
+        if (includePackageSid)
+            foreach (var sid in packageSids)
+                list.Add((new Term(PackageId, SidType, Bytes: sid), "Claude Desktop"));
         AddApp(worker, "专用代理");
         foreach (var id in helpers) AddApp(id, "辅助程序");
         if (claudeCodeDeny is not null)
@@ -67,7 +68,7 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
     {
         var rules = new List<Rule>();
         // Match SID *or* path in separate filters. Full-trust MSIX processes
-        // cannot be assumed to have an AppContainer SID; non-MSIX installs have empty packageSid.
+        // cannot be assumed to have an AppContainer SID.
         var subjects = CollectDenySubjects(includePackageSid: true);
         foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
         foreach (var (subject, label) in subjects)
@@ -200,6 +201,7 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
                 foreach (var codeApp in claudeCodeAllow)
                 {
                     if (codeApp.Length == 0 || codeApp.AsSpan().SequenceEqual(worker) ||
+                        helpers.Any(id => id.AsSpan().SequenceEqual(codeApp)) ||
                         allowed.Any(existing => existing.AsSpan().SequenceEqual(codeApp)))
                         continue;
                     allowed.Add(codeApp);
