@@ -78,7 +78,7 @@
 - **保护范围** 包括已由服务接管的 Claude Desktop、包内辅助程序、宿主机上的 `cowork-svc.exe` 和通过 `Anthropic, PBC` 签名核验的 `claude.exe`。
 - **不在单进程 WFP 范围内**：外部普通浏览器、Cowork Linux 虚拟机与第三方本地 MCP 子进程（本地 MCP 可在「设置」中按需开启定向代理，或由代理客户端开启全局 TUN 接管）。
 - **Cowork 本机状态** 在仪表盘的「运行环境与联网风险」中显示。点「查看详情」可核对后台服务、内存、虚拟机、磁盘挂载、镜像大小、服务公网 TCP 连接和最近启停记录。服务待命和镜像缓存不触发告警。服务外连表示观察到专用通道外的公网 TCP 连接，无法据此判断系统 TUN 的实际路由。云端任务和虚拟机内部网络不在本机检测范围内。
-- **商店版识别** 分别查询官网版 `CoworkVMService` 和 Microsoft Store 版 `CoworkVMServiceStore`。识别到服务仅表示能查看本机状态。当前保护规则未覆盖独立包族 `AnthropicPBC.Claude_fnn82j28hfe8t`。
+- **商店版保护（本地补丁）** 服务为官网版和独立商店版 `AnthropicPBC.Claude_fnn82j28hfe8t` 分别生成包族阻断规则。路径识别限系统 WindowsApps 目录下的 x64 包，主程序须为 `app\Claude.exe`。自动选择优先官网 MSIX 版，仅已核验的当前桌面程序可使用专用代理，另一版本保持阻断。检测到 Cowork 服务不代表虚拟机流量受保护。详见[验证说明](docs/StoreDesktop.md)。
 
 ## 常用命令行
 

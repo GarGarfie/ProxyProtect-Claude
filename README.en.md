@@ -78,7 +78,7 @@ The first three node modes support Shadowsocks, VLESS (including Reality), Troja
 - **Protection covers** Claude Desktop installations managed by the guard service, their bundled helpers and host `cowork-svc.exe`, and `claude.exe` binaries signed by `Anthropic, PBC`.
 - **Outside single-process WFP scope:** Normal external browsers, the Cowork Linux VM, and third-party local MCP child processes (local MCP servers can opt in to Targeted Local MCP Proxy in **Settings**, or route via global TUN in your proxy client).
 - **Local Cowork** on the dashboard shows the service, memory usage, VM activity, attached disks, image size, public TCP connections and recent VM start and stop times. A standby service or cached image does not trigger a warning. Public TCP indicates a service connection outside the dedicated tunnel. Its route through a system TUN is unverified. Local checks cannot inspect cloud tasks or network activity inside the guest.
-- **Microsoft Store detection** checks `CoworkVMServiceStore` separately from the direct download’s `CoworkVMService`. This is a local status check. The current protection rules do not cover the separate Store package family `AnthropicPBC.Claude_fnn82j28hfe8t`.
+- **Microsoft Store protection (local patch)** adds package denies for both the direct and Store (`AnthropicPBC.Claude_fnn82j28hfe8t`) channels. Image discovery supports x64 packages under the system WindowsApps directory with `app\Claude.exe`. Automatic selection prefers the direct MSIX. Only the selected, verified Desktop image can use the tunnel. The other channel stays blocked. Cowork VM traffic is outside the scope. See [validation notes](docs/StoreDesktop.md).
 
 ## Command line
 
