@@ -469,29 +469,9 @@ internal static class TrafficMonitor
             if (string.IsNullOrEmpty(path)) return DefaultWindowsApps;
             var app = Path.GetDirectoryName(path);
             var root = Path.GetDirectoryName(app);
-            if (root == null || !Path.GetFileName(root).EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase))
+            if (root == null || ClaudeMsix.FamilyOfFolder(Path.GetFileName(root), out _) == null)
                 return DefaultWindowsApps;
             return Path.GetDirectoryName(root) + @"\";
-        }
-
-        private static bool IsMsixClaudePackagePath(string path, string? packagesPrefix)
-        {
-            const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
-            if (packagesPrefix is not null && path.StartsWith(packagesPrefix + "Claude_", ignoreCase))
-            {
-                int end = path.IndexOf('\\', packagesPrefix.Length);
-                if (end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase)) return true;
-            }
-            const string marker = @"\WindowsApps\Claude_";
-            int idx = path.IndexOf(marker, ignoreCase);
-            if (idx >= 0)
-            {
-                int pkgStart = idx + @"\WindowsApps\".Length;
-                int end = path.IndexOf('\\', pkgStart);
-                if (end > pkgStart && path[pkgStart..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase))
-                    return true;
-            }
-            return false;
         }
 
         internal Role Classify(string? path, int pid)
@@ -505,7 +485,7 @@ internal static class TrafficMonitor
             if (app.Length > 0 && path.StartsWith(app + @"\resources\", ignoreCase)) return Role.Helper;
             // Catch other executables in this MSIX package, a previous version still running after
             // an upgrade, or any MSIX Claude process when claudePath is empty (pre-protection mode).
-            if (IsMsixClaudePackagePath(path, packages)) return Role.Helper;
+            if (ClaudeMsix.IsPackageImage(path, packages)) return Role.Helper;
             return Role.Other;
         }
     }

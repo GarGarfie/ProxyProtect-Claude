@@ -317,7 +317,7 @@ internal sealed class Session : IDisposable
     {
         if (string.IsNullOrWhiteSpace(path)) return "";
         var folder = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)));
-        return folder?.Split('_') is ["Claude", var version, ..] && Version.TryParse(version, out var parsed)
+        return folder?.Split('_') is ["Claude" or "AnthropicPBC.Claude", var version, ..] && Version.TryParse(version, out var parsed)
             ? parsed.ToString() : "";
     }
 

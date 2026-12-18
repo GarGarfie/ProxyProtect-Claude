@@ -53,8 +53,7 @@ public sealed class ClaudeExitPlan
         Func<string, bool, bool> verify)
     {
         if (!sameUser || !sameSession || string.IsNullOrEmpty(path) || !MayBeClaude(path, nativePaths)) return false;
-        bool msix = ClaudePackage.IsMsixPath(path) &&
-            path.EndsWith(@"__pzs8sxrjxfjjc\app\Claude.exe", StringComparison.OrdinalIgnoreCase);
+        bool msix = ClaudeMsix.FamilyOfImage(path, mainOnly: true) != null;
         return verify(path, msix);
     }
 

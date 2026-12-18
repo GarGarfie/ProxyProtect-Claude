@@ -12,23 +12,23 @@ internal static class ClaudePackage
 
     public static string? Current()
     {
-        var msix = CurrentMsix();
+        var msix = CurrentMsix(GuardProtocol.Family) ?? CurrentMsix(GuardProtocol.StoreFamily);
         if (msix is not null) return msix;
         return CurrentNonMsix();
     }
 
-    private static string? CurrentMsix()
+    private static string? CurrentMsix(string family)
     {
         uint count = 0, chars = 0;
-        if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, 0, ref chars, 0) != 122 ||
+        if (GetPackagesByPackageFamily(family, ref count, 0, ref chars, 0) != 122 ||
             count != 1 || chars is < 1 or > 4096) return null;
         var name = Marshal.AllocHGlobal(IntPtr.Size);
         var buffer = Marshal.AllocHGlobal(checked((int)chars * 2));
         try
         {
-            if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, name, ref chars, buffer) != 0 || count != 1) return null;
+            if (GetPackagesByPackageFamily(family, ref count, name, ref chars, buffer) != 0 || count != 1) return null;
             var full = Marshal.PtrToStringUni(Marshal.ReadIntPtr(name));
-            if (string.IsNullOrEmpty(full)) return null;
+            if (string.IsNullOrEmpty(full) || ClaudeMsix.FamilyOfFolder(full, out _) != family) return null;
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "WindowsApps", full, "app", "Claude.exe");
             return File.Exists(path) ? path : null;
@@ -74,12 +74,29 @@ internal static class ClaudePackage
         name.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
         Version.TryParse(name[4..], out var v) ? v : new Version(0, 0);
 
-    internal static bool IsMsixPath(string path)
+    internal static bool IsMsixPath(string path) => ClaudeMsix.FamilyOfImage(path) != null;
+
+    // Application IDs are chosen by the package publisher; do not assume "!Claude" for the Store.
+    internal static string ActivationId(string target, Stream manifest)
     {
-        var windowsApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + @"\";
-        if (!path.StartsWith(windowsApps + "Claude_", StringComparison.OrdinalIgnoreCase)) return false;
-        int end = path.IndexOf('\\', windowsApps.Length);
-        return end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase);
+        string family = ClaudeMsix.FamilyOfImage(target, mainOnly: true)
+            ?? throw new InvalidDataException("Unexpected Claude Desktop package.");
+        using var reader = System.Xml.XmlReader.Create(manifest, new System.Xml.XmlReaderSettings
+        {
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4194304
+        });
+        var root = System.Xml.Linq.XElement.Load(reader);
+        var ns = root.Name.Namespace;
+        if (root.Name.LocalName != "Package" ||
+            (string?)root.Element(ns + "Identity")?.Attribute("Name") != family.Split('_')[0])
+            throw new InvalidDataException("Claude manifest identity mismatch.");
+        var ids = root.Element(ns + "Applications")?.Elements(ns + "Application")
+            .Where(a => string.Equals(((string?)a.Attribute("Executable"))?.Replace('/', '\\'),
+                @"app\Claude.exe", StringComparison.OrdinalIgnoreCase))
+            .Select(a => (string?)a.Attribute("Id")).ToArray();
+        if (ids is not [string id] || !System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[A-Za-z0-9][A-Za-z0-9.-]{0,63}\z"))
+            throw new InvalidDataException("Missing or ambiguous Claude application ID.");
+        return family + "!" + id;
     }
 
     internal static bool IsDesktopImage(string image)
@@ -206,13 +223,23 @@ internal static class ClaudePackage
     public static void Launch(int port, string? exePath = null)
     {
         string? target = string.IsNullOrWhiteSpace(exePath) ? Current() : exePath;
-        if (target is null || IsMsixPath(target))
+        if (target is null) throw new InvalidOperationException("Claude Desktop is not installed.");
+        if (IsMsixPath(target))
         {
+            var family = ClaudeMsix.FamilyOfImage(target, mainOnly: true);
+            if (family == null || !string.Equals(CurrentMsix(family), target, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Claude package registration changed.");
+            string activationId = GuardProtocol.Family + "!Claude";
+            if (family == GuardProtocol.StoreFamily)
+            {
+                using var manifest = File.OpenRead(Path.Combine(Directory.GetParent(target)!.Parent!.FullName, "AppxManifest.xml"));
+                activationId = ActivationId(target, manifest);
+            }
             var type = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"), true)!;
             var manager = (IActivationManager)Activator.CreateInstance(type)!;
             try
             {
-                manager.ActivateApplication(GuardProtocol.Family + "!Claude",
+                manager.ActivateApplication(activationId,
                     $"--proxy-server=http://127.0.0.1:{port} --disable-quic --dns-prefetch-disable --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                     0, out uint pid);
                 if (pid == 0) throw new InvalidOperationException();

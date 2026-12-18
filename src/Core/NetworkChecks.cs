@@ -209,7 +209,7 @@ internal static class NetworkChecks
         string? claude = ClaudePackage.Current();
         if (!string.IsNullOrEmpty(claude) && image.Equals(claude, StringComparison.OrdinalIgnoreCase)) return true;
         return image.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase) &&
-               image.Contains("__pzs8sxrjxfjjc\\", StringComparison.OrdinalIgnoreCase);
+               ClaudeMsix.IsPackageImage(image);
     }
 
     private static bool TryReadSystemProxyPort(out int port, out string error)

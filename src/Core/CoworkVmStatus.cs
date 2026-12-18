@@ -41,9 +41,9 @@ public sealed record CoworkVmStatus(
     };
 
     public string Summary => Channels?.Store is CoworkServiceState.Running or CoworkServiceState.Stopped
-        ? Observation + T(" 商店版仅检测状态，未纳入保护规则。",
-            " Store edition detected. Protection rules do not cover it.",
-            " Для версии из Microsoft Store доступна только проверка состояния. Правила защиты её не охватывают.")
+        ? Observation + T(" 检测到商店版服务。请另查桌面保护状态，虚拟机内部流量不在保护范围内。",
+            " Store service detected. Check Desktop protection separately. VM traffic is outside its scope.",
+            " Обнаружена служба Microsoft Store. Проверьте защиту Desktop отдельно. Трафик внутри ВМ не защищён.")
         : Observation;
 
     private string Observation => State switch

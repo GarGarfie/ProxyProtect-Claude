@@ -611,8 +611,7 @@ public static class ProcessHygiene
 
     private static bool IsInKnownDesktopRoot(string imagePath)
     {
-        if (imagePath.Contains(@"\WindowsApps\Claude_", StringComparison.OrdinalIgnoreCase) &&
-            imagePath.Contains("__pzs8sxrjxfjjc\\", StringComparison.OrdinalIgnoreCase))
+        if (ClaudeMsix.IsPackageImage(imagePath))
             return true;
         if (imagePath.Contains(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase))
             return true;
