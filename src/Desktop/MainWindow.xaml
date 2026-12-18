@@ -375,37 +375,6 @@
                                 <TextBlock x:Name="RiskAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
-                        <Border x:Name="LoginCard" Background="#F1F7FC" BorderBrush="#CFDFEB" BorderThickness="1" CornerRadius="10"
-                                Padding="14,10" Margin="0,0,0,12" Focusable="True">
-                            <StackPanel>
-                                <DockPanel>
-                                    <Button x:Name="CheckLogin" DockPanel.Dock="Right" Click="CheckLoginClicked"
-                                            Padding="12,6" MinHeight="32" FontSize="12.5" Margin="12,0,0,0"
-                                            VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
-                                    <StackPanel VerticalAlignment="Center">
-                                        <TextBlock Text="{DynamicResource S_BrowserScope}" FontWeight="SemiBold" FontSize="13" Foreground="#214967" TextWrapping="Wrap"/>
-                                        <TextBlock x:Name="LoginHint" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
-                                    </StackPanel>
-                                </DockPanel>
-                                <StackPanel x:Name="LoginResults" Visibility="Collapsed" Margin="0,9,0,0">
-                                    <Border Height="1" Background="#D4E2EB"/>
-                                    <TextBlock x:Name="LoginVerdict" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="13"
-                                               Margin="0,9,0,6" AutomationProperties.LiveSetting="Polite"/>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,8,0">
-                                            <TextBlock x:Name="LoginSystem" Style="{StaticResource Caption}"/>
-                                            <TextBlock x:Name="LoginSystemIp" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Margin="8,0,0,0">
-                                            <TextBlock x:Name="LoginDedicated" Style="{StaticResource Caption}"/>
-                                            <TextBlock x:Name="LoginDedicatedIp" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                                        </StackPanel>
-                                    </Grid>
-                                    <TextBlock x:Name="LoginLimit" Style="{StaticResource Caption}" Margin="0,7,0,0"/>
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
                         <Border x:Name="ThirdPartyOverview" Visibility="Collapsed" Style="{StaticResource Card}" Padding="18,10" Margin="0,0,0,12">
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_ThirdPartyTitle}" Click="JumpToThirdPartyClicked" Margin="12,0,0,0" Padding="8,4" MinHeight="28" VerticalAlignment="Center"/>
@@ -886,10 +855,28 @@
                             </StackPanel>
                         </Border>
                         <DockPanel Margin="1,15,1,9">
-                            <Button DockPanel.Dock="Right" Content="{DynamicResource S_CompareLogin}" Click="GoToLoginCheck"
-                                    Padding="10,4" MinHeight="29" FontSize="12" Margin="10,0,0,0"/>
+                            <Button x:Name="CheckLogin" DockPanel.Dock="Right" Click="CheckLoginClicked"
+                                    Padding="10,4" MinHeight="29" FontSize="12" Margin="10,0,0,0" ToolTipService.ShowOnDisabled="True"/>
                             <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_NodeScores}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                         </DockPanel>
+                        <Border x:Name="LoginResults" Visibility="Collapsed" Style="{StaticResource Card}"
+                                Padding="16,12" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock x:Name="LoginVerdict" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="13"
+                                           Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite"/>
+                                <UniformGrid Columns="2">
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock x:Name="LoginSystem" Style="{StaticResource Caption}"/>
+                                        <TextBlock x:Name="LoginSystemIp" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Margin="8,0,0,0">
+                                        <TextBlock x:Name="LoginDedicated" Style="{StaticResource Caption}"/>
+                                        <TextBlock x:Name="LoginDedicatedIp" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </UniformGrid>
+                                <TextBlock x:Name="LoginLimit" Style="{StaticResource Caption}" Margin="0,7,0,0"/>
+                            </StackPanel>
+                        </Border>
                         <ItemsControl x:Name="RatingCards" Margin="-5,0">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate>

@@ -124,8 +124,6 @@
     <sys:String x:Key="S_NodeAddress">Exit IP</sys:String>
     <sys:String x:Key="S_NodeLocation">Location</sys:String>
     <sys:String x:Key="S_NodeIsp">ASN and provider</sys:String>
-    <sys:String x:Key="S_BrowserScope">Automatic blocking does not cover your regular browser</sys:String>
-    <sys:String x:Key="S_CompareLogin">View login routes</sys:String>
     <sys:String x:Key="S_NodeScores">Exit overview</sys:String>
     <sys:String x:Key="S_NodeScoresHint">Higher scores indicate more reported risk. Routing data comes from RIPEstat. History uses local records only.</sys:String>
     <sys:String x:Key="S_NodeSignals">Network and privacy signals · proxycheck.io</sys:String>

@@ -3950,7 +3950,7 @@ public partial class MainWindow : Window
             EndClaude.IsEnabled = _state.ClaudeRunning;
             RestartGuard.IsEnabled = !_state.ClaudeRunning;
         }
-        else if (tab is "0-risk" or "0-login" or "0-mismatch" or "2-risk" or "5" or "5-pending" or "5-error" or "5-risk")
+        else if (tab is "0-risk" or "5-login" or "5-mismatch" or "2-risk" or "5" or "5-pending" or "5-error" or "5-risk")
         {
             var stamp = new DateTimeOffset(2026, 12, 18, 14, 26, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 18)));
             var intel = new ExitIntelSnapshot("JP", "Residential", Hosting: false, Proxy: false, Vpn: false, Tor: false,
@@ -3993,14 +3993,14 @@ public partial class MainWindow : Window
                 SuitabilityLevel = risk.Level, SuitabilityBadge = risk.BadgeText, SuitabilityDetail = risk.DetailTooltip,
                 SuitabilityFactors = risk.Factors
             });
-            if (tab is "0-login" or "0-mismatch")
+            if (tab is "5-login" or "5-mismatch")
             {
-                bool same = tab == "0-login";
+                bool same = tab == "5-login";
                 _loginReport = new(new(same ? _state.Ip : "203.0.113.12", 10808, "", "icanhazip.com"),
                     new(_state.Ip, 34567, "", "icanhazip.com"), same, DateTimeOffset.Now);
                 RenderLoginCheck();
             }
-            else if (tab != "0-risk") NodeNav.IsChecked = true;
+            if (tab != "0-risk") NodeNav.IsChecked = true;
         }
         else if (tab == "2-changes")
         {

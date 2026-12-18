@@ -124,8 +124,6 @@
     <sys:String x:Key="S_NodeAddress">Внешний IP</sys:String>
     <sys:String x:Key="S_NodeLocation">Регион выхода</sys:String>
     <sys:String x:Key="S_NodeIsp">ASN и провайдер</sys:String>
-    <sys:String x:Key="S_BrowserScope">Автоблокировка Claude не распространяется на обычный браузер</sys:String>
-    <sys:String x:Key="S_CompareLogin">Маршруты входа</sys:String>
     <sys:String x:Key="S_NodeScores">Внешнее подключение</sys:String>
     <sys:String x:Key="S_NodeScoresHint">Чем выше балл, тем выше оценка риска. Данные маршрутизации получены от RIPEstat. История хранится на этом компьютере.</sys:String>
     <sys:String x:Key="S_NodeSignals">Признаки сети и анонимности · proxycheck.io</sys:String>

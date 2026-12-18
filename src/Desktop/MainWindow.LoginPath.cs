@@ -19,8 +19,6 @@ public partial class MainWindow
         active?.Cancel();
     }
 
-    private void GoToLoginCheck(object sender, RoutedEventArgs e) => JumpToHomeCard(LoginCard, highlight: false);
-
     private async void CheckLoginClicked(object sender, RoutedEventArgs e)
     {
         if (_controller is null || _loginCheck != null || _exiting || !_state.CanCheckLogin ||
@@ -64,15 +62,11 @@ public partial class MainWindow
         CheckLogin.Content = running ? T("检查中…", "Checking…", "Проверка…")
             : _loginReport == null ? T("检查登录路径", "Check login routes", "Проверить маршруты")
             : T("重新检查", "Check again", "Проверить снова");
-        CheckLogin.ToolTip = T("仅通过代理查询 icanhazip.com，必要时改查 api.ipify.org。不会打开登录页或读取浏览器数据。",
+        CheckLogin.ToolTip = !ready
+            ? T("保护就绪后可检查登录路径。", "Available once protection is ready.", "Проверка доступна после включения защиты.")
+            : T("仅通过代理查询 icanhazip.com，必要时改查 api.ipify.org。不会打开登录页或读取浏览器数据。",
             "Uses proxies only to check icanhazip.com, then api.ipify.org if needed. No login page or browser data is accessed.",
             "Только через прокси запрашивает icanhazip.com и при необходимости api.ipify.org. Страница входа и данные браузера не используются.");
-        LoginHint.Text = ready
-            ? T("打开邮件链接前，可对比系统代理与 Claude 专用通道的出口 IP。", "Compare the system proxy and Claude tunnel exit IPs before opening an email link.",
-                "Перед переходом по ссылке из письма сравните внешние IP системного прокси и туннеля Claude.")
-            : T("保护就绪后可检查登录路径。通过浏览器登录时，请使用「安全登录浏览器」。",
-                "Check routes once protected. Use Safe Login Browser for browser sign-in.",
-                "Проверка доступна после включения защиты. Для входа используйте безопасный браузер.");
         LoginResults.Visibility = _loginReport == null ? Visibility.Collapsed : Visibility.Visible;
         if (_loginReport is not { } report) return;
         var system = report.SystemPath;

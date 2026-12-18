@@ -124,8 +124,6 @@
     <sys:String x:Key="S_NodeAddress">出口 IP</sys:String>
     <sys:String x:Key="S_NodeLocation">出口地区</sys:String>
     <sys:String x:Key="S_NodeIsp">ASN 与运营商</sys:String>
-    <sys:String x:Key="S_BrowserScope">日常浏览器不受 Claude 自动阻断规则保护</sys:String>
-    <sys:String x:Key="S_CompareLogin">查看登录路径</sys:String>
     <sys:String x:Key="S_NodeScores">出口概览</sys:String>
     <sys:String x:Key="S_NodeScoresHint">风险分越高，服务商报告的风险越大。路由信息来自 RIPEstat，历史统计只计算本机记录。</sys:String>
     <sys:String x:Key="S_NodeSignals">网络与隐私特征 · proxycheck.io</sys:String>

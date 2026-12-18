@@ -35,7 +35,7 @@
 
 ## 快速开始
 
-> **v1.2.0** 可在仪表盘查看本机 Cowork 状态、对比登录出口。节点详情新增路由、风险标签和出口历史，无需配置个人 API 密钥。
+> **v1.2.0** 仪表盘新增本机 Cowork 状态。「节点详情」可对比登录出口，查看路由、风险标签和出口历史，无需配置个人 API 密钥。
 
 1. **安装或便携运行**
    - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.2.0-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
@@ -55,7 +55,7 @@
 - **第三方应用保护** 在「设置 → 第三方应用保护」中按需勾选 Orca、Cursor 或 Windsurf。完全退出所选应用及其后台进程，待仪表盘显示「规则生效」后点击「通过代理启动」。规则会限制所列程序的所有模型、更新和本地连接。应用升级或专用端口变化后请重新检查。新路径在识别前可能联网，独立工具、WSL 和远程主机不在此范围内。域名提示来自 TCP 连接与本机 DNS 缓存的比对，共享 IP 可能误报。
 - **命令行工具 · Agent Harness** 在「设置 → 第三方应用保护」中切换到命令行工具，可选择 Hermes Agent、OpenCode CLI 或 Goose CLI。退出原来的会话并等待规则生效，点击「通过代理启动」选择项目文件夹。仅覆盖识别到的 Windows 专属程序路径。Hermes 需要能核实的独立 Python 运行时。共享 Python、Node.js、WSL、容器和外部工具不受这些规则保护。常见 npm 安装的 OpenClaw、Pi 仅提供识别提示。
 - **实时状态与 21 项网络检测**：仪表盘一屏查看出口地区、IP 与运营商、受保护组件、活跃连接、实时拦截日志及外连风险；「网络检测」包含本机快检、通道检测（含 STUN/WebRTC 和公网 IPv6 检查）与联网深检（出口交叉核验、证书劫持检查、异常自动断流）。
-- **检查登录路径** 可在仪表盘手动运行。程序通过已核验的 Windows 本机系统代理和 Claude 专用通道分别查询 `icanhazip.com`，必要时改用 `api.ipify.org`。无法确认系统代理时跳过该路径，不会改用直连。检测结果保留两分钟。日常浏览器不受 Claude 的自动阻断规则保护，扩展和分流规则可能改变登录时的实际出口。
+- 在「节点详情 → 出口概览」点击 **检查登录路径**。程序通过已核验的 Windows 本机系统代理和 Claude 专用通道分别查询 `icanhazip.com`，必要时改用 `api.ipify.org`。无法确认系统代理时跳过该路径，不会改用直连。检测结果保留两分钟。日常浏览器不受 Claude 的自动阻断规则保护，扩展和分流规则可能改变登录时的实际出口。
 - **节点详情** 展示归属、时区、网络与隐私特征、路由和本机出口历史，无需个人密钥。确认出口后，程序通过专用通道将出口 IP 提交给 [proxycheck.io](https://proxycheck.io/api/) 和 [RIPEstat](https://stat.ripe.net/docs/data-api/api-endpoints/network-info.html)。风险分越高表示该来源报告的风险越大，不能据此预测封号。RIPEstat 提供 BGP 前缀和起源 ASN，使用时请遵守[服务条款](https://www.ripe.net/about-us/legal/ripestat-service-terms-and-conditions/)。
 - **手动复核** 点 [IPFinal](https://ipfinal.com/) 或 [IPIP.LA](https://ipip.la/) 会在默认浏览器打开网站首页。网站看到的是浏览器出口，程序不会自动抓取网页或把节点 IP 拼入链接。
 - **Claude 更新后** 若首页提示重新核验，请保存工作，从托盘退出 Claude 并结束 Claude Code 会话。也可以点「结束所有 Claude 进程」。确认后，工具会强制结束当前用户会话中仍在运行且已核验的 Claude Desktop 和 Claude Code 进程，未保存的内容可能丢失。这个按钮也在「网络检测 → 保护状态与验证详情」中。
