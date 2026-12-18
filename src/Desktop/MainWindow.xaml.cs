@@ -448,47 +448,16 @@ public partial class MainWindow : Window
             AutoBlockUnsafeExit.IsChecked = settings.AutoBlockUnsafeExit;
             AllowedCountriesBox.Text = settings.AllowedCountries;
             LockedExitIpBox.Text = settings.LockedExitIp;
-            SetLanguageRadios(settings.Language);
-            UpdateLanguageBadge();
+            LanguagePicker.SelectedValue = L10n.NormalizeSetting(settings.Language);
             _previousClient = Client;
             ShowConfigHint();
         }
         finally { _loading = false; }
     }
 
-    private void SetLanguageRadios(string? language)
+    private void LanguageChanged(object sender, SelectionChangedEventArgs e)
     {
-        bool prev = _loading;
-        _loading = true;
-        try
-        {
-            string norm = L10n.NormalizeSetting(language);
-            LangZh.IsChecked = norm == "zh";
-            LangEn.IsChecked = norm == "en";
-            LangRu.IsChecked = norm == "ru";
-            LangAuto.IsChecked = norm.Length == 0;
-        }
-        finally { _loading = prev; }
-    }
-
-    private void UpdateLanguageBadge()
-    {
-        string activeName = L10n.Current switch
-        {
-            AppLanguage.En => "English",
-            AppLanguage.Ru => "Русский",
-            _ => "简体中文"
-        };
-        ActiveLanguageBadgeText.Text = L10n.T($"当前：{activeName}", $"Active: {activeName}", $"Текущий: {activeName}");
-    }
-
-    private void LanguageChanged(object sender, RoutedEventArgs e)
-    {
-        if (_loading || _exiting) return;
-        string nextSetting = LangZh.IsChecked == true ? "zh"
-            : LangEn.IsChecked == true ? "en"
-            : LangRu.IsChecked == true ? "ru"
-            : "";
+        if (_loading || _exiting || LanguagePicker.SelectedValue is not string nextSetting) return;
         var resolved = L10n.Resolve(nextSetting);
         App.ApplyLanguage(resolved);
         if (_controller is not null)
@@ -507,7 +476,6 @@ public partial class MainWindow : Window
     private void RefreshAllLocalizedUi()
     {
         ClearLoginCheck();
-        UpdateLanguageBadge();
         UpdateTrayLabels();
         for (int i = 0; i < _tabs.Length; i++)
         {
@@ -1387,7 +1355,7 @@ public partial class MainWindow : Window
     private void RouteClicked(object sender, RoutedEventArgs e)
     {
         if (NeedsDesktopRecovery(_state)) RecheckDesktop();
-        else if (!_state.RulesOk) SettingsNav.IsChecked = true;
+        else if (!_state.RulesOk) JumpToSettingsCard(ServiceSettingsCard);
         else if (Verified(_state) == GuardState.Blocked && _state.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel)
             JumpToHomeCard(CompStatusCard, highlight: true);
         else if (Verified(_state) == GuardState.Blocked && _state.Issue == GuardIssue.HttpsProbe)
@@ -1398,11 +1366,28 @@ public partial class MainWindow : Window
 
     private void ProxyClicked(object sender, RoutedEventArgs e) => ProxyNav.IsChecked = true;
     private void JumpToEnvRiskClicked(object sender, RoutedEventArgs e) => JumpToHomeCard(EnvRiskCard, highlight: true);
-    private void SettingsClicked(object sender, RoutedEventArgs e) => SettingsNav.IsChecked = true;
-    private void JumpToServiceSettingsClicked(object sender, RoutedEventArgs e)
+    private void SettingsClicked(object sender, RoutedEventArgs e)
     {
+        if (sender == HeroGuideSettingsBtn && Verified(_state) == GuardState.Blocked && _state.Issue == GuardIssue.ExitPolicy)
+            JumpToSettingsCard(ExitPolicyCard);
+        else
+            SettingsNav.IsChecked = true;
+    }
+
+    private void JumpToServiceSettingsClicked(object sender, RoutedEventArgs e) => JumpToSettingsCard(ServiceSettingsCard);
+
+    private void JumpToSettingsCard(Border card)
+    {
+        if (_exiting) return;
         SettingsNav.IsChecked = true;
-        Viewport.ScrollToHome();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_exiting || SettingsPage.Visibility != Visibility.Visible) return;
+            card.UpdateLayout();
+            double top = card.TranslatePoint(new Point(0, 0), Viewport).Y;
+            Viewport.ScrollToVerticalOffset(Math.Max(0, Viewport.VerticalOffset + top - 12));
+            PulseHighlight(card);
+        });
     }
     private void OpenChecks(object sender, RoutedEventArgs e)
     {
@@ -4060,7 +4045,7 @@ public partial class MainWindow : Window
         {
             _tabs[4].IsChecked = true;
             Update(_state with { ClaudeRunning = tab == "4-update", ClaudeCodeRunning = false });
-            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.2.1", "v1.2.1",
+            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.2.2", "v1.2.2",
                 "https://github.com/GarGarfie/ProxyProtect-Claude/releases", "", "", ""), userInitiated: true);
             UpdateEndClaude.IsEnabled = true;
         }

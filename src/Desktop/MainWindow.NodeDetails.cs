@@ -12,7 +12,7 @@ namespace RouteProtect.Desktop;
 
 public partial class MainWindow
 {
-    private sealed record NodeMetric(string Label, string Value, string Note, Brush Ink, double Size = 20);
+    private sealed record NodeMetric(string Label, string Value, string Note, Brush Ink, double Size = 20, bool ShowRiskHint = false);
     private sealed record NodeSignal(string Text, Brush Fill, Brush Ink);
     private sealed record AssessmentLine(string Label, NodeSignal[] Signals, string Detail);
     private IReadOnlyList<NodeRiskFactor> _displayedFactors = [];
@@ -58,7 +58,6 @@ public partial class MainWindow
         {
             _nodeView = null;
             DetailSections.ItemsSource = SignalChips.ItemsSource = RatingCards.ItemsSource = null;
-            SignalSummary.Text = "";
             if (live) DetailMode.Text += T("   ·   等待核实出口 IP", "   ·   Waiting for exit verification", "   ·   Проверяем IP выхода");
             return;
         }
@@ -119,7 +118,7 @@ public partial class MainWindow
         {
             new("proxycheck.io  ·  " + T("风险分", "Risk", "Риск"), i.RiskScore is int score ? $"{score} / 100" : missing,
                 i.AbuseCount is long count ? T($"滥用记录 {count:N0} 次", $"Abuse reports · {count:N0}", $"Жалобы · {count:N0}")
-                    : T("滥用记录未知", "Reports unknown", "Нет данных о жалобах"), riskInk),
+                    : T("滥用记录未知", "Reports unknown", "Нет данных о жалобах"), riskInk, ShowRiskHint: true),
             new("RIPEstat  ·  BGP", routeLabel, Display(route.Origins, T("路由前缀与起源 ASN", "Prefix and origin ASN", "Префикс и исходная AS")), InfoInk, 16),
             new(T("出口稳定性 · 本机", "Exit history · local", "История IP · локально"),
                 history == null ? missing : T($"{hours} 小时 · {history.Distinct48h} 个 IP", $"{hours} h · {history.Distinct48h} IPs", $"{hours} ч · {history.Distinct48h} IP"),
@@ -139,9 +138,6 @@ public partial class MainWindow
             Flag(T("托管", "Hosting", "Хостинг"), i.Hosting), Flag(T("匿名网络", "Anonymous", "Анонимная сеть"), i.Anonymous),
             Flag(T("爬虫", "Scraper", "Сбор данных"), i.Scraper), Flag(T("受入侵", "Compromised", "Взломан"), i.Compromised)
         };
-        SignalSummary.Text = T("标记针对出口 IP，无法据此认定本机行为。未命中仅表示该来源未报告此特征。",
-            "Flags describe the exit IP. They do not identify this device’s activity. “No” means this source did not report the flag.",
-            "Признаки относятся к IP выхода, а не к действиям на этом компьютере. «Нет» означает, что источник не указал этот признак.");
 
         static string Stamp(DateTimeOffset? at) => at?.ToLocalTime().ToString("yyyy-MM-dd HH:mm zzz") ?? "";
         static string Join(params string[] values) => string.Join(" · ", values.Where(v => v.Length > 0).Distinct());

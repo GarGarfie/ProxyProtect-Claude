@@ -126,8 +126,8 @@
     <sys:String x:Key="S_NodeLocation">Location</sys:String>
     <sys:String x:Key="S_NodeIsp">ASN and provider</sys:String>
     <sys:String x:Key="S_NodeScores">Exit overview</sys:String>
-    <sys:String x:Key="S_NodeScoresHint">Higher scores indicate more reported risk. Routing data comes from RIPEstat. History uses local records only.</sys:String>
-    <sys:String x:Key="S_NodeSignals">Network and privacy signals · proxycheck.io</sys:String>
+    <sys:String x:Key="S_NodeScoresHint">Higher scores indicate more reported risk.</sys:String>
+    <sys:String x:Key="S_NodeSignals">Network and privacy signals</sys:String>
     <sys:String x:Key="S_NodeExternal">Manual checks in your default browser</sys:String>
     <sys:String x:Key="S_NodeExternalNote">These sites see your browser’s exit IP. If it differs, look up the IP above manually.</sys:String>
     <sys:String x:Key="S_ChangeExpand">View changes ▾</sys:String>
@@ -161,7 +161,7 @@
 
     <!-- Settings Page -->
     <sys:String x:Key="S_LangAuto">Auto (System)</sys:String>
-    <sys:String x:Key="S_LangHint">Language switches immediately with no window restart and zero interruption to the active protection tunnel.</sys:String>
+    <sys:String x:Key="S_LanguageTitle">Language</sys:String>
     <sys:String x:Key="S_ServiceCardNote">Installation requires administrator rights. The service applies persistent network restrictions to Claude and the dedicated proxy for all users. It automatically verifies the Anthropic digital signature on Claude Desktop and protects verified builds. After installation, exit the portable app from the system tray and open the installed app from the Start menu.</sys:String>
     <sys:String x:Key="S_CheckCompat">Check Compatibility</sys:String>
     <sys:String x:Key="S_InstallService">Install Service</sys:String>

@@ -126,8 +126,8 @@
     <sys:String x:Key="S_NodeLocation">出口地区</sys:String>
     <sys:String x:Key="S_NodeIsp">ASN 与运营商</sys:String>
     <sys:String x:Key="S_NodeScores">出口概览</sys:String>
-    <sys:String x:Key="S_NodeScoresHint">风险分越高，服务商报告的风险越大。路由信息来自 RIPEstat，历史统计只计算本机记录。</sys:String>
-    <sys:String x:Key="S_NodeSignals">网络与隐私特征 · proxycheck.io</sys:String>
+    <sys:String x:Key="S_NodeScoresHint">风险分越高，服务商报告的风险越大。</sys:String>
+    <sys:String x:Key="S_NodeSignals">网络与隐私特征</sys:String>
     <sys:String x:Key="S_NodeExternal">手动复核 · 在默认浏览器打开</sys:String>
     <sys:String x:Key="S_NodeExternalNote">网站会看到浏览器的出口 IP。若与上方不同，请在网站中手动查询上方 IP。</sys:String>
     <sys:String x:Key="S_ChangeExpand">查看明细 ▾</sys:String>
@@ -161,7 +161,7 @@
 
     <!-- Settings Page -->
     <sys:String x:Key="S_LangAuto">自动（跟随系统）</sys:String>
-    <sys:String x:Key="S_LangHint">切换语言立即生效，无需重启窗口，也不会中断当前保护通道或检测状态。</sys:String>
+    <sys:String x:Key="S_LanguageTitle">界面语言</sys:String>
     <sys:String x:Key="S_ServiceCardNote">安装需要管理员权限。服务会为本机所有用户的 Claude 和专用代理设置持久网络限制，自动核验 Claude Desktop 的 Anthropic 数字签名并接管通过核验的版本。安装后，请从托盘退出便携版，再从开始菜单启动已安装的程序。</sys:String>
     <sys:String x:Key="S_CheckCompat">检查兼容性</sys:String>
     <sys:String x:Key="S_InstallService">安装保护服务</sys:String>

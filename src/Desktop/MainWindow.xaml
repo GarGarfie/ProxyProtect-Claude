@@ -375,12 +375,6 @@
                                 <TextBlock x:Name="RiskAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
-                        <Border x:Name="ThirdPartyOverview" Visibility="Collapsed" Style="{StaticResource Card}" Padding="18,10" Margin="0,0,0,12">
-                            <DockPanel>
-                                <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_ThirdPartyTitle}" Click="JumpToThirdPartyClicked" Margin="12,0,0,0" Padding="8,4" MinHeight="28" VerticalAlignment="Center"/>
-                                <WrapPanel x:Name="ThirdPartyBadges" VerticalAlignment="Center"/>
-                            </DockPanel>
-                        </Border>
                         <Border x:Name="ConnectionDetailsCard" Style="{StaticResource Card}" Padding="22,14" Margin="0,0,0,12">
                             <StackPanel>
                                 <DockPanel>
@@ -479,6 +473,12 @@
                                     <TextBlock x:Name="Connection" Style="{StaticResource Note}" Text="{DynamicResource S_NotObserved}" Foreground="{StaticResource Ink}"/>
                                 </DockPanel>
                             </StackPanel>
+                        </Border>
+                        <Border x:Name="ThirdPartyOverview" Visibility="Collapsed" Style="{StaticResource Card}" Padding="18,10" Margin="0,0,0,12">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_ThirdPartyTitle}" Click="JumpToThirdPartyClicked" Margin="12,0,0,0" Padding="8,4" MinHeight="28" VerticalAlignment="Center"/>
+                                <WrapPanel x:Name="ThirdPartyBadges" VerticalAlignment="Center"/>
+                            </DockPanel>
                         </Border>
                         <Border x:Name="CompStatusCard" Style="{StaticResource Card}" Padding="22,15" Margin="0,0,0,12">
                             <StackPanel>
@@ -877,31 +877,54 @@
                                 <TextBlock x:Name="LoginLimit" Style="{StaticResource Caption}" Margin="0,7,0,0"/>
                             </StackPanel>
                         </Border>
-                        <ItemsControl x:Name="RatingCards" Margin="-5,0">
+                        <ItemsControl x:Name="RatingCards" Margin="-5,0,-5,12">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate>
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Border Style="{StaticResource Card}" Margin="5,0" Padding="15,12">
-                                        <Grid>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <StackPanel>
                                             <TextBlock Text="{Binding Label}" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
-                                            <TextBlock Grid.Row="1" Text="{Binding Value}" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Ink}"
+                                            <TextBlock Text="{Binding Value}" TextWrapping="Wrap" Foreground="{Binding Ink}"
                                                        Margin="0,6" FontWeight="SemiBold" FontSize="{Binding Size}" MinHeight="27"/>
-                                            <TextBlock Grid.Row="2" Text="{Binding Note}" Style="{StaticResource Caption}"/>
-                                        </Grid>
+                                            <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}"/>
+                                            <TextBlock Text="{DynamicResource S_NodeScoresHint}" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                                       Visibility="{Binding ShowRiskHint, Converter={StaticResource BoolToVis}}"/>
+                                        </StackPanel>
                                     </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <TextBlock Text="{DynamicResource S_NodeScoresHint}" Style="{StaticResource Caption}" Margin="2,8,2,12"/>
                         <StackPanel x:Name="NodeFacts" Visibility="Collapsed">
                             <Border Style="{StaticResource Card}" Padding="17,12" Margin="0,0,0,12">
                                 <StackPanel>
                                     <TextBlock Text="{DynamicResource S_NodeSignals}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                    <ItemsControl x:Name="SignalChips" Style="{StaticResource NodeSignals}" Margin="0,7,0,4"/>
-                                    <TextBlock x:Name="SignalSummary" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                                    <ItemsControl x:Name="SignalChips" Style="{StaticResource NodeSignals}" Margin="0,7,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="AssessmentCard" Style="{StaticResource Card}" Visibility="Collapsed" Focusable="True" Margin="0,0,0,12"
+                                    AutomationProperties.Name="{DynamicResource S_AssessmentTitle}">
+                                <StackPanel>
+                                    <WrapPanel Margin="0,0,0,12">
+                                        <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_AssessmentTitle}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                        <Border Background="{Binding Background, ElementName=NodeSuitabilityBadge}" CornerRadius="6" Padding="9,3">
+                                            <TextBlock x:Name="AssessmentVerdict" FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap" Foreground="{Binding Foreground, ElementName=NodeSuitabilityText}"/>
+                                        </Border>
+                                    </WrapPanel>
+                                    <ItemsControl x:Name="AssessmentRows">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,7" ToolTip="{Binding Detail}">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="0.31*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                                        <ItemsControl Grid.Column="1" ItemsSource="{Binding Signals}" Style="{StaticResource NodeSignals}"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                 </StackPanel>
                             </Border>
                             <ItemsControl x:Name="DetailSections" Margin="-6,0">
@@ -943,30 +966,6 @@
                                     <TextBlock Text="{DynamicResource S_NodeExternalNote}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
                                 </StackPanel>
                             </DockPanel>
-                        </Border>
-                        <Border x:Name="AssessmentCard" Style="{StaticResource Card}" Visibility="Collapsed" Focusable="True"
-                                AutomationProperties.Name="{DynamicResource S_AssessmentTitle}">
-                            <StackPanel>
-                                <WrapPanel Margin="0,0,0,12">
-                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_AssessmentTitle}" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                    <Border Background="{Binding Background, ElementName=NodeSuitabilityBadge}" CornerRadius="6" Padding="9,3">
-                                        <TextBlock x:Name="AssessmentVerdict" FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap" Foreground="{Binding Foreground, ElementName=NodeSuitabilityText}"/>
-                                    </Border>
-                                </WrapPanel>
-                                <ItemsControl x:Name="AssessmentRows">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,7" ToolTip="{Binding Detail}">
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="0.31*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                                                    <ItemsControl Grid.Column="1" ItemsSource="{Binding Signals}" Style="{StaticResource NodeSignals}"/>
-                                                </Grid>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
                         </Border>
                     </StackPanel>
                     <!-- Diagnostics -->
@@ -1184,24 +1183,36 @@
 
                     <!-- Service and privacy -->
                     <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
-                        <Border x:Name="LanguageCard" Style="{StaticResource Card}">
+                        <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <DockPanel Margin="0,0,0,12">
-                                    <Border x:Name="ActiveLanguageBadge" DockPanel.Dock="Right" Background="#E9F7F3" CornerRadius="6" Padding="8,3" VerticalAlignment="Center">
-                                        <TextBlock x:Name="ActiveLanguageBadgeText" FontSize="12" FontWeight="SemiBold" Foreground="#066A55"/>
-                                    </Border>
-                                    <TextBlock Text="界面语言 · Language · Язык" Style="{StaticResource Title}" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <WrapPanel>
-                                    <RadioButton x:Name="LangAuto" GroupName="UiLanguage" Content="{DynamicResource S_LangAuto}" Click="LanguageChanged" Margin="0,0,22,6"/>
-                                    <RadioButton x:Name="LangZh" GroupName="UiLanguage" Content="简体中文" Click="LanguageChanged" Margin="0,0,22,6"/>
-                                    <RadioButton x:Name="LangEn" GroupName="UiLanguage" Content="English" Click="LanguageChanged" Margin="0,0,22,6"/>
-                                    <RadioButton x:Name="LangRu" GroupName="UiLanguage" Content="Русский" Click="LanguageChanged" Margin="0,0,0,6"/>
-                                </WrapPanel>
-                                <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_LangHint}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <TextBlock Text="{DynamicResource S_StartupExitTitle}" Style="{StaticResource Title}" Margin="0,0,0,16"/>
+                                <CheckBox x:Name="AutoStart" Content="{DynamicResource S_AutoStartCheck}" Click="SettingsOptionToggled"/>
+                                <CheckBox x:Name="Notifications" Content="{DynamicResource S_NotificationsCheck}" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
+                                <CheckBox x:Name="BlockOnExit" Content="{DynamicResource S_BlockOnExitCheck}" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,7,0,0" Text="{DynamicResource S_BlockOnExitNote}"/>
                             </StackPanel>
                         </Border>
-                        <Border Style="{StaticResource Card}">
+                        <Border x:Name="LanguageCard" Style="{StaticResource Card}" Padding="22,11">
+                            <DockPanel>
+                                <ComboBox x:Name="LanguagePicker" DockPanel.Dock="Right" Style="{StaticResource CompactSelect}"
+                                          MaxDropDownHeight="280"
+                                          AutomationProperties.Name="{DynamicResource S_LanguageTitle}"
+                                          SelectedValuePath="Tag" SelectionChanged="LanguageChanged">
+                                    <ComboBoxItem Tag="" Content="{DynamicResource S_LangAuto}"/>
+                                    <ComboBoxItem Tag="zh" Content="简体中文"/>
+                                    <ComboBoxItem Tag="en" Content="English"/>
+                                    <ComboBoxItem Tag="ru" Content="Русский"/>
+                                </ComboBox>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="M2,5 H15 M8,2 V5 M12,5 Q11,12 3,16 M5,8 Q7,13 11,15 M12,22 L17,10 L22,22 M14,18 H20"
+                                          Stretch="Uniform" Width="19" Height="19" Margin="0,0,9,0"
+                                          Stroke="{StaticResource Accent}" StrokeThickness="1.6" StrokeLineJoin="Round"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <TextBlock Text="{DynamicResource S_LanguageTitle}" Style="{StaticResource Title}"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                        <Border x:Name="ServiceSettingsCard" Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="{DynamicResource S_ServiceTitle}" Style="{StaticResource Title}"/>
                                 <TextBlock Style="{StaticResource Note}" Text="{DynamicResource S_ServiceCardNote}" Margin="0,8,0,15"/>
@@ -1434,14 +1445,8 @@
                                 </ItemsControl>
                             </StackPanel>
                         </Border>
-                        <Border Style="{StaticResource Card}">
+                        <Border x:Name="ExitPolicyCard" Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="{DynamicResource S_StartupExitTitle}" Style="{StaticResource Title}" Margin="0,0,0,16"/>
-                                <CheckBox x:Name="AutoStart" Content="{DynamicResource S_AutoStartCheck}" Click="SettingsOptionToggled"/>
-                                <CheckBox x:Name="Notifications" Content="{DynamicResource S_NotificationsCheck}" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
-                                <CheckBox x:Name="BlockOnExit" Content="{DynamicResource S_BlockOnExitCheck}" Click="SettingsOptionToggled" Margin="0,16,0,0"/>
-                                <TextBlock Style="{StaticResource Note}" Margin="26,7,0,0" Text="{DynamicResource S_BlockOnExitNote}"/>
-                                <Border Height="1" Background="{StaticResource Edge}" Margin="0,20"/>
                                 <TextBlock Text="{DynamicResource S_ExitPolicyTitle}" Style="{StaticResource Title}" Margin="0,0,0,10"/>
                                 <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,12" Text="{DynamicResource S_ExitPolicyHint}"/>
                                 <CheckBox x:Name="AutoBlockUnsafeExit" Content="{DynamicResource S_AutoBlockUnsafeCheck}" Click="SettingsOptionToggled"/>

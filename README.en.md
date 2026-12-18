@@ -13,7 +13,7 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.2.0"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.2.0"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.2.1"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.2.1"></a>
 </p>
 
 <p align="center">
@@ -26,21 +26,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-Setup-1.2.0-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.1/ProxyProtect-Claude-Setup-1.2.1-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-Setup-1.2.0-win-x64.exe.sha256">Installer SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-1.2.0-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-1.2.0-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.2.0">Release notes</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.1/ProxyProtect-Claude-Setup-1.2.1-win-x64.exe.sha256">Installer SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.1/ProxyProtect-Claude-1.2.1-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.1/ProxyProtect-Claude-1.2.1-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.2.1">Release notes</a>
 </p>
 
 ## Quick start
 
-> **v1.2.0** adds local Cowork status to the dashboard. Node details now include login route comparisons, routing, risk labels and exit history without personal API keys.
+> **v1.2.1** Startup, exit and notification controls are now at the top of Settings, followed by a language dropdown. The dashboard shows third-party apps below protection checks. In Node details, the risk assessment follows network and privacy features.
 
 1. **Install or run portable**
-   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.2.0-win-x64.exe`. The wizard installs the guard service and registers the app in Windows **Settings → Apps** for removal.
+   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.2.1-win-x64.exe`. The wizard installs the guard service and registers the app in Windows **Settings → Apps** for removal.
    - **Installation folder** — Keep the default (`C:\Program Files\ProxyProtect-Claude`) or choose a new, dedicated folder on a fixed local drive, such as `D:\ProxyProtect-Claude`. Upgrades default to the current folder.
-   - **Portable:** Extract `ProxyProtect-Claude-1.2.0-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
+   - **Portable:** Extract `ProxyProtect-Claude-1.2.1-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
 2. **Auto-detect or choose a proxy:** On first launch, the app probes running proxies automatically. You can also click **Auto-Detect Proxy** on the **Proxy** tab or choose one of the 5 modes manually.
 3. **Verify status and launch:** Once the dashboard shows green **Protected**, click **Launch Claude**, **Claude Code**, or **Safe Browser** in the top-right bar. Note: without the service installed, the app only provides diagnostics and does not block direct traffic.
 

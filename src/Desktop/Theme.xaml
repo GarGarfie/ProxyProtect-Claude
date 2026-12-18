@@ -100,6 +100,95 @@
         <Setter Property="MinHeight" Value="26"/>
         <Setter Property="Padding" Value="10,4"/>
     </Style>
+    <Style x:Key="SelectOption" TargetType="ComboBoxItem">
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="Row" CornerRadius="6" Background="Transparent" MinHeight="34" Padding="10,5" Margin="0,1">
+                        <DockPanel VerticalAlignment="Center">
+                            <Path x:Name="Check" DockPanel.Dock="Right" Data="M1,7 L5,11 L13,2" Margin="16,0,0,0"
+                                  VerticalAlignment="Center" Stroke="{StaticResource Accent}" StrokeThickness="1.8"
+                                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Hidden"/>
+                            <ContentPresenter/>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Check" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Row" Property="Background" Value="#E7F6F2"/>
+                            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Row" Property="Background" Value="#EAF0F5"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value="0.5"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="CompactSelect" TargetType="ComboBox">
+        <Setter Property="MinWidth" Value="196"/>
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        <Setter Property="ItemContainerStyle" Value="{StaticResource SelectOption}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <Grid x:Name="SelectRoot">
+                        <Border x:Name="Frame" BorderThickness="1" BorderBrush="#CFDDE4" CornerRadius="8" Background="#F8FAFC">
+                            <DockPanel Margin="12,0" VerticalAlignment="Center">
+                                <Path x:Name="Chevron" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center"
+                                      Data="M1,1 L6,6 L11,1" Stroke="{StaticResource Secondary}" StrokeThickness="1.6"
+                                      StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <ContentPresenter Content="{TemplateBinding SelectionBoxItem}"
+                                                  ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+                            </DockPanel>
+                        </Border>
+                        <ToggleButton Focusable="False" ClickMode="Press" Cursor="Hand"
+                                      IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton"><Border Background="Transparent" CornerRadius="8"/></ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                               IsOpen="{TemplateBinding IsDropDownOpen}" HorizontalOffset="-8" VerticalOffset="-4">
+                            <Grid Margin="8" MinWidth="{Binding ActualWidth, ElementName=SelectRoot}" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                <Border Background="White" BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="10">
+                                    <Border.Effect>
+                                        <DropShadowEffect Color="#1C394B" ShadowDepth="2" BlurRadius="8" Opacity="0.16"/>
+                                    </Border.Effect>
+                                </Border>
+                                <ScrollViewer Margin="5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                </ScrollViewer>
+                            </Grid>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="#87BDB6"/>
+                            <Setter TargetName="Frame" Property="Background" Value="#F1FAF8"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                        </Trigger>
+                        <Trigger Property="IsDropDownOpen" Value="True">
+                            <Setter TargetName="Frame" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                            <Setter TargetName="Frame" Property="Background" Value="White"/>
+                            <Setter TargetName="Chevron" Property="Stroke" Value="{StaticResource Accent}"/>
+                            <Setter TargetName="Chevron" Property="Data" Value="M1,6 L6,1 L11,6"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="SelectRoot" Property="Opacity" Value="0.55"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="Navigation" TargetType="RadioButton">
         <Setter Property="Foreground" Value="#526477"/>
         <Setter Property="Cursor" Value="Hand"/>

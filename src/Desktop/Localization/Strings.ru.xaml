@@ -126,8 +126,8 @@
     <sys:String x:Key="S_NodeLocation">Регион выхода</sys:String>
     <sys:String x:Key="S_NodeIsp">ASN и провайдер</sys:String>
     <sys:String x:Key="S_NodeScores">Внешнее подключение</sys:String>
-    <sys:String x:Key="S_NodeScoresHint">Чем выше балл, тем выше оценка риска. Данные маршрутизации получены от RIPEstat. История хранится на этом компьютере.</sys:String>
-    <sys:String x:Key="S_NodeSignals">Признаки сети и анонимности · proxycheck.io</sys:String>
+    <sys:String x:Key="S_NodeScoresHint">Чем выше балл, тем выше оценка риска.</sys:String>
+    <sys:String x:Key="S_NodeSignals">Признаки сети и анонимности</sys:String>
     <sys:String x:Key="S_NodeExternal">Ручная проверка в браузере по умолчанию</sys:String>
     <sys:String x:Key="S_NodeExternalNote">Сайты видят IP браузера. Если он отличается, введите указанный выше IP вручную.</sys:String>
     <sys:String x:Key="S_ChangeExpand">Показать изменения ▾</sys:String>
@@ -161,7 +161,7 @@
 
     <!-- Settings Page -->
     <sys:String x:Key="S_LangAuto">Авто (система)</sys:String>
-    <sys:String x:Key="S_LangHint">Язык применяется мгновенно без перезапуска окна и не прерывает активный защитный туннель.</sys:String>
+    <sys:String x:Key="S_LanguageTitle">Язык интерфейса</sys:String>
     <sys:String x:Key="S_ServiceCardNote">Для установки нужны права администратора. Служба устанавливает постоянные сетевые ограничения для Claude и выделенного прокси для всех пользователей. Она автоматически проверяет цифровую подпись Anthropic у Claude Desktop и берёт проверенные версии под защиту. После установки закройте портативную версию через трей и запустите установленную версию из меню «Пуск».</sys:String>
     <sys:String x:Key="S_CheckCompat">Совместимость</sys:String>
     <sys:String x:Key="S_InstallService">Установить службу</sys:String>
