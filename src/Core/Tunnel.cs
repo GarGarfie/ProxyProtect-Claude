@@ -22,10 +22,36 @@ internal sealed class Tunnel(int port) : ITunnel
     private bool disposed;
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
-    public string Location => Details.LastLocation;
+    private static readonly NodeRatingClient ratingClient = new();
+    private Task? ratingTask;
+    public ExitMetadata? ExitFor(string ip) => Details.ForAddress(ip);
     public string LastAsn => Details.LastAsn;
     public string LastOrg => Details.LastOrg;
-    public ExitIntelSnapshot LastIntel => Details.LastIntel;
+    // Guard renewals only read the cache. Extra provider I/O runs separately
+    // and is cancelled together with this tunnel, even across a node switch.
+    public NodeRatings RatingsFor(string ip)
+    {
+        if (!IPAddress.TryParse(ip, out var address) || !GuardProtocol.PublicIp(address))
+            return NodeRatings.Empty;
+        var credentials = RatingCredentialStore.Current;
+        if (!credentials.HasScamalytics && !credentials.HasAbuseIpDb) return NodeRatings.Empty;
+        var result = ratingClient.Get(address, credentials);
+        if ((result.Scamalytics.State == RatingState.Pending || result.AbuseIpDb.State == RatingState.Pending)
+            && ratingTask is not { IsCompleted: false })
+            ratingTask = Task.Run(async () =>
+            {
+                try
+                {
+                    if (lifetime.IsCancellationRequested || !Healthy || Details.ForAddress(ip) is null ||
+                        credentials != RatingCredentialStore.Current) return;
+                    using var client = ViaTunnel();
+                    await ratingClient.EnsureAsync(address, credentials, client, lifetime.Token);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception) { /* Never propagate optional provider failures or log authenticated URLs. */ }
+            });
+        return result;
+    }
     public string LastTlsIssuer => lastTlsIssuer;
     public string MitmWarning => string.IsNullOrEmpty(mitmKeyword)
         ? ""
@@ -311,6 +337,12 @@ internal sealed class Tunnel(int port) : ITunnel
         return ip is not null;
     }
 
+    // Under split routing, fallback endpoints can see a different exit.
+    // Never attach a country from another address to the observed primary IP.
+    internal static bool AcceptExitCountry(IPAddress? primary, IPAddress? candidate, string code) =>
+        candidate is not null && (primary is null || primary.Equals(candidate)) &&
+        code.Length == 2 && code.All(char.IsAsciiLetterUpper) && code != "XX";
+
     public async Task<(string Ip, string Country)> Lookup()
     {
         try
@@ -348,7 +380,7 @@ internal sealed class Tunnel(int port) : ITunnel
                     if (IPAddress.TryParse(json?["ip"]?.ToString(), out var apiIp) && GuardProtocol.PublicIp(apiIp))
                     {
                         var code = (json?["country"]?.ToString() ?? "").Trim().ToUpperInvariant();
-                        if (code.Length == 2 && code.All(char.IsAsciiLetterUpper))
+                        if (AcceptExitCountry(resolvedIp, apiIp, code))
                         {
                             resolvedIp ??= apiIp;
                             resolvedCountry = code;
@@ -368,11 +400,11 @@ internal sealed class Tunnel(int port) : ITunnel
                     if (cfResp.IsSuccessStatusCode)
                     {
                         string body = await cfResp.Content.ReadAsStringAsync(lifetime.Token);
-                        if (TryParseCloudflareTrace(body, out var cfIp, out var cfCountry))
+                        if (TryParseCloudflareTrace(body, out var cfIp, out var cfCountry) &&
+                            AcceptExitCountry(resolvedIp, cfIp, cfCountry))
                         {
                             resolvedIp ??= cfIp;
-                            if (resolvedCountry.Length != 2 && cfCountry.Length == 2)
-                                resolvedCountry = cfCountry;
+                            resolvedCountry = cfCountry;
                         }
                     }
                 }

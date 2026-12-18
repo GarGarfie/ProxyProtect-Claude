@@ -42,6 +42,7 @@
     <sys:String x:Key="S_ServiceSettings">Настройки службы</sys:String>
     <sys:String x:Key="S_ServiceSetupDesc">Служба защиты автоматически проверяет цифровую подпись Anthropic у Claude Desktop. Если Claude Desktop ещё не установлен, служба обнаружит и проверит его после установки.</sys:String>
     <sys:String x:Key="S_CleanOrphans">Очистить процессы</sys:String>
+    <sys:String x:Key="S_EndClaude">Завершить все процессы Claude</sys:String>
     <sys:String x:Key="S_ViewDetails">Подробнее</sys:String>
     <sys:String x:Key="S_ConnectionDetails">Параметры подключения</sys:String>
     <sys:String x:Key="S_FieldClient">Прокси-клиент</sys:String>
@@ -118,7 +119,14 @@
     <sys:String x:Key="S_CheckScopeNote">Быстрая проверка выполняется локально. Для доступа к claude.ai и status.claude.com нужно подтверждение. Прямые запросы STUN и IPv6 могут раскрыть сервисам проверки ваш публичный IP.</sys:String>
     <sys:String x:Key="S_AssessmentTitle">Оценка риска узла</sys:String>
     <sys:String x:Key="S_BackToConnection">К подключению</sys:String>
-    <sys:String x:Key="S_AssessmentNote">Оценка относится к текущему подключению. Чем выше балл, тем выше риск. При 50–84 баллах нужна осторожность, от 85 баллов узел не рекомендуется. Балл не показывает вероятность блокировки аккаунта.</sys:String>
+    <sys:String x:Key="S_NavNode">Об узле</sys:String>
+    <sys:String x:Key="S_NodeAddress">Внешний IP</sys:String>
+    <sys:String x:Key="S_NodeLocation">Регион выхода</sys:String>
+    <sys:String x:Key="S_NodeIsp">ASN и провайдер</sys:String>
+    <sys:String x:Key="S_NodeScores">Оценки сервисов</sys:String>
+    <sys:String x:Key="S_NodeKeys">Настроить источники</sys:String>
+    <sys:String x:Key="S_NodeScoresHint">Чем выше балл, тем выше оценка риска. Сервисы используют разные критерии, поэтому оценки показаны отдельно.</sys:String>
+    <sys:String x:Key="S_AssessmentNote">Только для proxycheck.io балл 50–84 означает, что нужна осторожность, а при 85 и выше узел не рекомендуется. Оценки не предсказывают блокировку аккаунта.</sys:String>
     <sys:String x:Key="S_ChangeExpand">Показать изменения ▾</sys:String>
     <sys:String x:Key="S_ChangeField">Изменение</sys:String>
     <sys:String x:Key="S_ChangeBefore">Прошлая проверка</sys:String>
@@ -195,7 +203,7 @@
     <sys:String x:Key="S_BlockOnExitCheck">Сохранять постоянные правила блокировки после выхода (снимите для разблокировки)</sys:String>
     <sys:String x:Key="S_BlockOnExitNote">Включено по умолчанию для защиты от случайных прямых соединений после закрытия. Если снять галочку, выход из трея снимет правила WFP до следующего запуска.</sys:String>
     <sys:String x:Key="S_ExitPolicyTitle">Контроль выхода и автоблокировка</sys:String>
-    <sys:String x:Key="S_ExitPolicyHint">Автоматически проверяет внешний IP, геолокацию и тип ASN через выделенный туннель и предупреждает при смене адреса на том же узле.</sys:String>
+    <sys:String x:Key="S_ExitPolicyHint">При подключении приложение проверяет внешний IP и регион, затем автоматически отправляет этот IP через выделенный туннель в proxycheck.io для проверки сети и репутации адреса.</sys:String>
     <sys:String x:Key="S_AutoBlockUnsafeCheck">Автоблокировка при попадании в неподдерживаемый регион или нарушении политики</sys:String>
     <sys:String x:Key="S_AutoBlockUnsafeNote">Мгновенно отключает Claude, если внешний IP попал в запрещённый регион, вышел за пределы списка стран или сменился зафиксированный IP.</sys:String>
     <sys:String x:Key="S_AllowedCountriesLabel">Разрешённые коды стран (необязательно)</sys:String>

@@ -34,9 +34,11 @@ public static class ClaudeCode
     }
 
     private const int MaxSignatureCacheEntries = 256;
+    private const long FailedSignatureRetryMs = 30_000;
     internal const int CertEUntrustedRoot = unchecked((int)0x800B0109);
     internal const int CertEChaining = unchecked((int)0x800B010A);
-    private readonly record struct SignatureCacheEntry(long Ticks, long Length, string Version, int TrustStatus, string Signer, string ProductName);
+    private readonly record struct SignatureCacheEntry(long Ticks, long Length, string Version, int TrustStatus,
+        string Signer, string ProductName, long VerifiedAt);
     private static readonly object SignatureCacheSync = new();
     private static readonly Dictionary<string, SignatureCacheEntry> SignatureCache = new(StringComparer.OrdinalIgnoreCase);
     private static long signatureCacheHits;
@@ -239,7 +241,11 @@ public static class ClaudeCode
         VerifyAnthropicSignature(exePath, allowMsixColdChainFallback: false);
 
     public static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(
-        string exePath, bool allowMsixColdChainFallback)
+        string exePath, bool allowMsixColdChainFallback) =>
+        VerifyAnthropicSignature(exePath, allowMsixColdChainFallback, static () => Environment.TickCount64);
+
+    internal static (bool Valid, string Version, string Detail) VerifyAnthropicSignature(
+        string exePath, bool allowMsixColdChainFallback, Func<long> monotonicMilliseconds)
     {
         string version = "";
         try
@@ -257,14 +263,21 @@ public static class ClaudeCode
             }
             catch { return (false, "", L10n.T("文件不存在或路径不受信任", "File not found or untrusted path", "Файл не найден или путь не является доверенным")); }
 
+            string cacheKey = (allowMsixColdChainFallback ? "msix:" : "std:") + full;
             lock (SignatureCacheSync)
             {
-                if (SignatureCache.TryGetValue(full, out var hit) &&
+                if (SignatureCache.TryGetValue(cacheKey, out var hit) &&
                     hit.Ticks == ticksBefore && hit.Length == lengthBefore)
                 {
-                    Interlocked.Increment(ref signatureCacheHits);
                     var (hitValid, hitOutcome) = EvaluateTrustOutcome(hit.TrustStatus, hit.Signer, hit.ProductName, allowMsixColdChainFallback);
-                    return (hitValid, hit.Version, FormatOutcome(hitOutcome, hit.TrustStatus));
+                    // During an update, Windows can temporarily fail to build the signing chain
+                    // without changing the executable. Reads do not extend the retry deadline.
+                    if (hitValid || monotonicMilliseconds() - hit.VerifiedAt is >= 0 and < FailedSignatureRetryMs)
+                    {
+                        Interlocked.Increment(ref signatureCacheHits);
+                        return (hitValid, hit.Version, FormatOutcome(hitOutcome, hit.TrustStatus));
+                    }
+                    SignatureCache.Remove(cacheKey);
                 }
             }
 
@@ -330,9 +343,10 @@ public static class ClaudeCode
                     return (false, version, L10n.T("文件在签名校验期间发生变化", "File changed during signature verification", "Файл изменился во время проверки подписи"));
                 lock (SignatureCacheSync)
                 {
-                    if (SignatureCache.Count >= MaxSignatureCacheEntries && !SignatureCache.ContainsKey(full))
+                    if (SignatureCache.Count >= MaxSignatureCacheEntries && !SignatureCache.ContainsKey(cacheKey))
                         SignatureCache.Clear();
-                    SignatureCache[full] = new SignatureCacheEntry(ticksBefore, lengthBefore, version, trustStatus, signer, productName);
+                    SignatureCache[cacheKey] = new SignatureCacheEntry(ticksBefore, lengthBefore, version, trustStatus,
+                        signer, productName, monotonicMilliseconds());
                 }
             }
             catch

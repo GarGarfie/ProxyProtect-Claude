@@ -135,8 +135,8 @@ public partial class MainWindow : Window
     {
         _controller = controller;
         InitializeComponent();
-        _tabs = [HomeNav, ProxyNav, CheckNav, LogNav, SettingsNav];
-        _pages = [HomePage, ProxyPage, CheckPage, LogPage, SettingsPage];
+        _tabs = [HomeNav, ProxyNav, CheckNav, LogNav, SettingsNav, NodeNav];
+        _pages = [HomePage, ProxyPage, CheckPage, LogPage, SettingsPage, NodePage];
         var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         Version.Text = SettingsVersion.Text = "v" + version?.Split('+')[0];
         _notice.Tick += Dismiss;
@@ -199,7 +199,7 @@ public partial class MainWindow : Window
         menu.Items.Add(_trayLaunchCode);
         _trayLaunchBrowser = new Forms.ToolStripMenuItem("", null, (_, _) => RequestLaunchBrowser());
         menu.Items.Add(_trayLaunchBrowser);
-        _trayCheck = new Forms.ToolStripMenuItem("", null, (_, _) => { Restore(); StartChecks("local"); });
+        _trayCheck = new Forms.ToolStripMenuItem("", null, (_, _) => { Restore(); QuickCheck(); });
         menu.Items.Add(_trayCheck);
         menu.Items.Add(new Forms.ToolStripSeparator());
         _trayBlock = new Forms.ToolStripMenuItem("", null, (_, _) => ToggleBlock());
@@ -225,7 +225,12 @@ public partial class MainWindow : Window
     {
         if (_trayOpen is not null) _trayOpen.Text = L10n.T("打开 ProxyProtect-Claude", "Open ProxyProtect-Claude", "Открыть ProxyProtect-Claude");
         if (_trayLaunchBrowser is not null) _trayLaunchBrowser.Text = L10n.T("安全登录浏览器", "Safe Login Browser", "Безопасный браузер");
-        if (_trayCheck is not null) _trayCheck.Text = L10n.T("本机快检", "Local Quick Check", "Быстрая проверка");
+        bool recovery = NeedsDesktopRecovery(_state);
+        if (_trayCheck is not null) _trayCheck.Text = recovery
+            ? L10n.T("重新核验 Claude", "Verify Claude again", "Проверить Claude ещё раз")
+            : L10n.T("本机快检", "Local Quick Check", "Быстрая проверка");
+        if (recovery) SelfTest.ToolTip = L10n.T("重新核验 Claude 安装与保护状态", "Verify the Claude installation and protection status", "Проверить установку Claude и состояние защиты");
+        else SelfTest.SetResourceReference(ToolTipProperty, "S_QuickCheckTip");
         if (_trayExit is not null) _trayExit.Text = L10n.T("退出程序", "Exit", "Выход");
     }
 
@@ -377,7 +382,7 @@ public partial class MainWindow : Window
             _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
         PageTitle.Text = _tabs[index].Content?.ToString();
         Report.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        if (index != 2) AssessmentCard.Visibility = Visibility.Collapsed;
+        if (sender == NodeNav) RenderNodeDetails();
         SelfTest.Visibility = index == 2 ? Visibility.Collapsed : Visibility.Visible;
         if (index == 0)
         {
@@ -782,6 +787,7 @@ public partial class MainWindow : Window
         var before = Verified(previous);
         var current = Verified(next);
         _state = next;
+        if (NeedsDesktopRecovery(previous) != NeedsDesktopRecovery(next)) UpdateTrayLabels();
         RefreshThirdPartyState();
         // Use the same verified state for the illustration, controls and tray.
         ShowBanner(current);
@@ -793,7 +799,7 @@ public partial class MainWindow : Window
             GuardState.Blocked when next.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel
                 => L10n.T("查看进程连接", "View connections", "Соединения"),
             GuardState.Blocked when next.Issue == GuardIssue.HttpsProbe => L10n.T("立即重试", "Retry now", "Повторить"),
-            GuardState.Blocked when next.Issue == GuardIssue.AppVerification => L10n.T("查看服务设置", "Service settings", "Настройки службы"),
+            _ when NeedsDesktopRecovery(next) => L10n.T("重新核验", "Verify again", "Проверить снова"),
             GuardState.Blocked when next.ProcessOk => L10n.T("检查代理设置", "Check Proxy Settings", "Настройки прокси"),
             GuardState.Unknown when !next.RulesOk => L10n.T("设置保护服务", "Set Up Service", "Настроить службу"),
             _ => L10n.T("查看检测详情", "View Diagnostics", "Диагностика")
@@ -834,9 +840,10 @@ public partial class MainWindow : Window
         string rawConn = string.Equals(next.Connection, "未观测", StringComparison.Ordinal) ? "" : next.Connection;
         Connection.Text = Display(rawConn, L10n.T("未观测", "Not observed", "Нет данных"));
         UpdateHeroGuide(current, next);
-        ServiceSetupCard.Visibility = (next.RulesOk || _serviceInstalled) ? Visibility.Collapsed : Visibility.Visible;
+        ServiceSetupCard.Visibility = (next.RulesOk || _serviceInstalled || NeedsDesktopRecovery(next)) ? Visibility.Collapsed : Visibility.Visible;
         ServiceRunningBadge.Visibility = next.RulesOk ? Visibility.Visible : Visibility.Collapsed;
-        bool showHygiene = !string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0;
+        RenderDesktopRecovery(next);
+        bool showHygiene = !NeedsDesktopRecovery(next) && (!string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0);
         HygieneAlertBar.Visibility = showHygiene ? Visibility.Visible : Visibility.Collapsed;
         CleanOrphansButton.Visibility = next.OrphanCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         HygieneAlertText.Text = !string.IsNullOrWhiteSpace(next.HygieneAlert)
@@ -1114,7 +1121,7 @@ public partial class MainWindow : Window
         DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
         RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
         SaveClient.IsEnabled = SelfTest.IsEnabled = !_busy;
-        bool alreadyInstalled = _serviceInstalled || _state.RulesOk;
+        bool alreadyInstalled = _serviceInstalled || _state.RulesOk || NeedsDesktopRecovery(_state);
         bool canInstall = _controller is not null && !_busy && !_blocking && !_updating && !_confirming && _hasLocalInstaller && !alreadyInstalled;
         Install.IsEnabled = HomeInstallService.IsEnabled = canInstall;
         Install.ToolTip = HomeInstallService.ToolTip = _controller is null
@@ -1137,14 +1144,18 @@ public partial class MainWindow : Window
                 "Установленная фоновая служба защиты не обнаружена.");
         CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
         RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
-        RouteAction.IsEnabled = _state.Issue == GuardIssue.HttpsProbe
+        bool canManageClaude = canClean && !_exiting && !_confirming && !_updating;
+        DetailsEndClaude.IsEnabled = canManageClaude;
+        EndClaude.IsEnabled = canManageClaude && NeedsDesktopRecovery(_state) && (_state.ClaudeRunning || _state.ClaudeCodeRunning);
+        RestartGuard.IsEnabled = canManageClaude && NeedsDesktopRecovery(_state) && !_state.ClaudeRunning && !_state.ClaudeCodeRunning;
+        RouteAction.IsEnabled = _state.Issue == GuardIssue.HttpsProbe || NeedsDesktopRecovery(_state)
             ? _controller is not null && !_busy && !_blocking && !_exiting && !_confirming
             : !(_busy && !Block.IsEnabled);
     }
 
     private void UpdateHeroGuide(GuardState current, Dashboard next)
     {
-        if (current is not (GuardState.Audit or GuardState.Blocked))
+        if (NeedsDesktopRecovery(next) || current is not (GuardState.Audit or GuardState.Blocked))
         {
             if (HeroGuideBar.Visibility == Visibility.Visible)
                 HeroGuideToggle.IsChecked = false;
@@ -1199,16 +1210,6 @@ public partial class MainWindow : Window
                     "The HTTPS check for claude.ai failed through the dedicated tunnel. Check the selected proxy or VPN, then choose Retry now.",
                     "Не удалось проверить HTTPS-соединение с claude.ai через туннель. Проверьте выбранный прокси или VPN, затем нажмите «Повторить».");
             }
-            else if (next.Issue == GuardIssue.AppVerification)
-            {
-                HeroGuideHint.Text = L10n.T("应用身份尚未确认", "App identity unconfirmed", "Подлинность приложения не подтверждена");
-                HeroGuideText.Text = L10n.T(
-                    "默认情况下，服务会自动核验 Claude Desktop 的 Anthropic 数字签名。若近期更新了 Claude，请等更新结束后重新检查。若仍未通过，请检查安装来源和服务状态。",
-                    "By default, the service checks the Anthropic signature on Claude Desktop automatically. Wait for any update to finish, then check again. If verification still fails, check the installation source and service status.",
-                    "По умолчанию служба автоматически проверяет подпись Anthropic у Claude Desktop. Дождитесь окончания обновления и повторите проверку. Если ошибка осталась, проверьте источник установки и состояние службы.");
-                HeroGuideProxyBtn.Visibility = Visibility.Collapsed;
-                HeroGuideSettingsBtn.Visibility = Visibility.Visible;
-            }
             else if (next.Issue == GuardIssue.ExitPolicy)
             {
                 HeroGuideHint.Text = L10n.T(
@@ -1240,6 +1241,8 @@ public partial class MainWindow : Window
     {
         bool live = Verified(_state) is GuardState.Protected or GuardState.Audit;
         string querying = L10n.T("查询中…", "Querying…", "Запрос…");
+        string unavailable = L10n.T("出口暂未核实", "Exit unverified", "Выход не проверен");
+        if (_state.LastKnownExit.HasValue) querying = unavailable;
         Country.Text = !live ? L10n.T("未连接", "Disconnected", "Не подключено") : Display(LocationFormatter.CountryName(_state.Country), querying);
         Ip.Text = !live ? "—" :
             IPAddress.TryParse(_state.Ip, out var address) ? address.ToString() : querying;
@@ -1251,7 +1254,15 @@ public partial class MainWindow : Window
                 : _state.Asn > 0 ? $"AS{_state.Asn}"
                 : !string.IsNullOrWhiteSpace(_state.AsnOrg) ? _state.AsnOrg.Trim()
                 : "";
-            if (location.Length > 0 && asnPart.Length > 0)
+            if (_state.LastKnownExit is { } prior)
+            {
+                IpMetaText.Text = prior.Ip.Length > 0
+                    ? L10n.T($"上次核实 {prior.Ip} · {prior.Country}", $"Last verified {prior.Ip} · {prior.Country}", $"Последняя проверка {prior.Ip} · {prior.Country}")
+                    : L10n.T("稍后自动重试", "Will retry automatically", "Повторим автоматически");
+                IpMetaText.ToolTip = IpMetaText.Text;
+                IpMetaText.Visibility = Visibility.Visible;
+            }
+            else if (location.Length > 0 && asnPart.Length > 0)
             {
                 IpMetaText.Text = $"{location}\n{asnPart}";
                 IpMetaText.ToolTip = $"{location} · {asnPart}";
@@ -1307,7 +1318,8 @@ public partial class MainWindow : Window
         }
         else if (live)
         {
-            NodeLocation.Text = L10n.T("正在查询节点位置…", "Looking up location…", "Поиск локации узла…");
+            NodeLocation.Text = _state.LastKnownExit.HasValue ? unavailable
+                : L10n.T("正在查询节点位置…", "Looking up location…", "Поиск локации узла…");
             NodeLocation.Foreground = (Brush)FindResource("Secondary");
             NodeLocation.Visibility = Visibility.Visible;
         }
@@ -1316,7 +1328,7 @@ public partial class MainWindow : Window
             NodeLocation.Text = "";
             NodeLocation.Visibility = Visibility.Collapsed;
         }
-        if (!live)
+        if (!live || _state.LastKnownExit.HasValue)
         {
             NodeSuitabilityBadge.Visibility = Visibility.Collapsed;
             NodeSuitabilityBadge.ToolTip = null;
@@ -1345,42 +1357,26 @@ public partial class MainWindow : Window
             NodeSuitabilityBadge.Visibility = Visibility.Visible;
             AutomationProperties.SetName(NodeSuitabilityBadge, badgeText);
         }
-        if (AssessmentCard.Visibility == Visibility.Visible) RenderNodeAssessment(live);
+        if (NodeNav.IsChecked == true) RenderNodeDetails();
     }
 
     private void OpenNodeAssessment(object sender, RoutedEventArgs e)
     {
-        CheckNav.IsChecked = true;
-        AssessmentCard.Visibility = Visibility.Visible;
-        RenderNodeAssessment(Verified(_state) is GuardState.Protected or GuardState.Audit);
+        NodeNav.IsChecked = true;
         Viewport.ScrollToHome();
-        AssessmentCard.Focus();
-    }
-
-    private void RenderNodeAssessment(bool live)
-    {
-        // Reuse the same live evaluation as the dashboard. Opening details never starts a network check.
-        AssessmentVerdict.Text = live ? NodeSuitabilityText.Text : L10n.T("未连接", "Disconnected", "Нет подключения");
-        AssessmentExit.Text = live
-            ? string.Join("  ·  ", new[] { _state.Node, _state.Ip, _state.Country }.Where(s => !string.IsNullOrWhiteSpace(s)))
-            : L10n.T("连接恢复后将重新评估。", "Assessment resumes on reconnect.", "Оценка возобновится после подключения.");
-        if (!live || _state.SuitabilityFactors.Count == 0)
-            AssessmentRows.ItemsSource = null;
-        else if (AssessmentRows.ItemsSource is not IReadOnlyList<NodeRiskFactor> old || !old.SequenceEqual(_state.SuitabilityFactors))
-            AssessmentRows.ItemsSource = _state.SuitabilityFactors;
+        NodeOverview.Focus();
     }
 
     private void BackToConnection(object sender, RoutedEventArgs e) => JumpToHomeCard(ConnectionDetailsCard, highlight: false);
 
     private void RouteClicked(object sender, RoutedEventArgs e)
     {
-        if (!_state.RulesOk) SettingsNav.IsChecked = true;
+        if (NeedsDesktopRecovery(_state)) RecheckDesktop();
+        else if (!_state.RulesOk) SettingsNav.IsChecked = true;
         else if (Verified(_state) == GuardState.Blocked && _state.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel)
             JumpToHomeCard(CompStatusCard, highlight: true);
         else if (Verified(_state) == GuardState.Blocked && _state.Issue == GuardIssue.HttpsProbe)
             RefreshProtectionClicked(sender, e);
-        else if (Verified(_state) == GuardState.Blocked && _state.Issue == GuardIssue.AppVerification)
-            JumpToServiceSettingsClicked(sender, e);
         else if (Verified(_state) == GuardState.Blocked && _state.ProcessOk) ProxyNav.IsChecked = true;
         else OpenChecks(sender, e);
     }
@@ -1398,7 +1394,7 @@ public partial class MainWindow : Window
         ProtectionDetails.IsExpanded = true;
         CheckNav.IsChecked = true;
     }
-    private void CheckClicked(object sender, RoutedEventArgs e) => StartChecks("local");
+    private void CheckClicked(object sender, RoutedEventArgs e) => QuickCheck();
     private void RefreshProtectionClicked(object sender, RoutedEventArgs e)
     {
         if (_controller is not null) Run(_controller.CheckAsync);
@@ -1480,7 +1476,7 @@ public partial class MainWindow : Window
         {
             var res = await Task.Run(controller.CleanOrphanClaudeProcesses);
             if (_exiting) return;
-            try { await controller.CheckAsync(); }
+            try { await Task.Run(controller.RefreshClaudeProcesses); }
             catch (Exception) { }
             if (_exiting) return;
             Update(controller.Current);
@@ -2634,7 +2630,7 @@ public partial class MainWindow : Window
             if (_serviceInstalled != installed)
             {
                 _serviceInstalled = installed;
-                ServiceSetupCard.Visibility = (_state.RulesOk || _serviceInstalled) ? Visibility.Collapsed : Visibility.Visible;
+                ServiceSetupCard.Visibility = (_state.RulesOk || _serviceInstalled || NeedsDesktopRecovery(_state)) ? Visibility.Collapsed : Visibility.Visible;
                 UpdateActions();
             }
         }
@@ -3917,20 +3913,46 @@ public partial class MainWindow : Window
             double.TryParse(tab[(at + 1)..], out scrollOffset);
             tab = tab[..at];
         }
-        if (tab is "0-risk" or "2-risk")
+        if (tab is "0-update" or "0-closed" or "2-update")
         {
+            Update(_state with
+            {
+                State = GuardState.Unknown, Issue = GuardIssue.AppUpdate, ClaudeRunning = tab != "0-closed", ClaudeCodeRunning = false,
+                InstalledDesktopVersion = "19.39161.1.0", ServiceDesktopVersion = "19.9903.1.0",
+                Reason = L10n.T("当前 Claude 与保护服务记录的安装路径不一致。请先暂停使用，等待重新核验。",
+                    "The installed Claude path differs from the service record. Wait for verification before using Claude.",
+                    "Путь к Claude не совпадает с записью службы. Дождитесь проверки, прежде чем использовать Claude.")
+            });
+            if (tab == "2-update") CheckNav.IsChecked = true;
+            RouteAction.IsEnabled = true;
+            EndClaude.IsEnabled = _state.ClaudeRunning;
+            RestartGuard.IsEnabled = !_state.ClaudeRunning;
+        }
+        else if (tab is "0-risk" or "2-risk" or "5" or "5-keys" or "5-error")
+        {
+            var stamp = new DateTimeOffset(2026, 12, 18, 14, 26, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 18)));
+            var intel = new ExitIntelSnapshot("JP", "Residential", RiskScore: 15, AbuseCount: 0, HasProfile: true);
             var risk = ExitPolicy.EvaluateSuitability("198.51.100.42", "JP", "AS64512", "Example ISP", 200, "",
-                new ExitIntelSnapshot("JP", "Residential", RiskScore: 15, AbuseCount: 0, HasProfile: true),
+                intel,
                 ExitPolicy.CheckGeoVelocity([(DateTime.UtcNow.AddMinutes(-45), "SG")], "JP"), false);
             Update(_state with
             {
                 State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 34567,
                 Node = "Tokyo 02", Ip = "198.51.100.42", Country = "JP", CheckedAt = DateTime.Now,
+                Location = L10n.T("日本 · 东京", "Japan · Tokyo", "Япония · Токио"),
+                Mode = "Shadowsocks", Asn = 64512, AsnOrg = "Example ISP",
+                ExitIntel = intel, ReputationCheckedAt = stamp,
+                Ratings = tab switch
+                {
+                    "5-keys" => NodeRatings.Empty,
+                    "5-error" => new(new(RatingState.Limited), new(RatingState.Unauthorized)),
+                    _ => new(new(RatingState.Ready, 27, stamp), new(RatingState.Ready, 0, stamp, 0))
+                },
                 Reason = L10n.T("专用通道已就绪，应用和保护规则已通过核验。", "The tunnel is ready. The app and rules were verified.", "Туннель готов. Приложение и правила проверены."),
                 SuitabilityLevel = risk.Level, SuitabilityBadge = risk.BadgeText, SuitabilityDetail = risk.DetailTooltip,
                 SuitabilityFactors = risk.Factors
             });
-            if (tab == "2-risk") NodeSuitabilityBadge.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (tab != "0-risk") NodeSuitabilityBadge.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }
         else if (tab == "2-changes")
         {

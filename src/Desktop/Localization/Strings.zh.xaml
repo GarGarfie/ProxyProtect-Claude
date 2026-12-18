@@ -42,6 +42,7 @@
     <sys:String x:Key="S_ServiceSettings">保护服务设置</sys:String>
     <sys:String x:Key="S_ServiceSetupDesc">安装保护服务后，服务会自动核验 Claude Desktop 的 Anthropic 数字签名。尚未安装 Claude Desktop 时，服务会在检测到安装后自动接管。</sys:String>
     <sys:String x:Key="S_CleanOrphans">清理残留进程</sys:String>
+    <sys:String x:Key="S_EndClaude">结束所有 Claude 进程</sys:String>
     <sys:String x:Key="S_ViewDetails">查看详情</sys:String>
     <sys:String x:Key="S_ConnectionDetails">连接详情</sys:String>
     <sys:String x:Key="S_FieldClient">代理客户端</sys:String>
@@ -118,7 +119,14 @@
     <sys:String x:Key="S_CheckScopeNote">本机快检只检查本机。访问 claude.ai 或 status.claude.com 前会请求确认。STUN 和 IPv6 防漏检测会尝试直连，检测服务可能看到本机公网 IP。</sys:String>
     <sys:String x:Key="S_AssessmentTitle">节点风险评估</sys:String>
     <sys:String x:Key="S_BackToConnection">返回连接详情</sys:String>
-    <sys:String x:Key="S_AssessmentNote">结果来自当前连接。IP 风险分越高，风险越大。50–84 分提示谨慎使用，85 分及以上不建议使用。该分数不代表账号被封的概率。</sys:String>
+    <sys:String x:Key="S_NavNode">节点详情</sys:String>
+    <sys:String x:Key="S_NodeAddress">出口 IP</sys:String>
+    <sys:String x:Key="S_NodeLocation">出口地区</sys:String>
+    <sys:String x:Key="S_NodeIsp">ASN 与运营商</sys:String>
+    <sys:String x:Key="S_NodeScores">第三方评分</sys:String>
+    <sys:String x:Key="S_NodeKeys">配置评分来源</sys:String>
+    <sys:String x:Key="S_NodeScoresHint">分数越高，来源报告的风险越大。各家评分依据不同，分开展示，不计算平均值。</sys:String>
+    <sys:String x:Key="S_AssessmentNote">仅对 proxycheck.io 的 IP 风险分应用以下提示，50–84 分为谨慎使用，85 分及以上为不建议使用。评分不能预测账号是否会被封。</sys:String>
     <sys:String x:Key="S_ChangeExpand">查看明细 ▾</sys:String>
     <sys:String x:Key="S_ChangeField">变化项</sys:String>
     <sys:String x:Key="S_ChangeBefore">上次验证</sys:String>
@@ -195,7 +203,7 @@
     <sys:String x:Key="S_BlockOnExitCheck">退出后保持持久阻断规则（关闭后，退出程序时自动解除阻断）</sys:String>
     <sys:String x:Key="S_BlockOnExitNote">默认开启以防退出后 Claude 意外直连。取消勾选后，从托盘退出程序将自动清除本机 WFP 阻断规则，下次启动本程序时自动恢复保护。</sys:String>
     <sys:String x:Key="S_ExitPolicyTitle">出口风控与自动熔断</sys:String>
-    <sys:String x:Key="S_ExitPolicyHint">连接就绪后自动通过专用代理通道查询出口 IP、节点位置与网络属性（ASN），并在同一节点出口变化时提醒。</sys:String>
+    <sys:String x:Key="S_ExitPolicyHint">专用通道就绪后，程序会自动核对出口 IP 和所在地区，并通过该通道将出口 IP 发送给 proxycheck.io，查询网络归属和 IP 信誉。</sys:String>
     <sys:String x:Key="S_AutoBlockUnsafeCheck">出口进入禁区或偏离策略时自动熔断阻断</sys:String>
     <sys:String x:Key="S_AutoBlockUnsafeNote">开启后将自动核对出口 IP；命中不支持地区、白名单外国家或锁定 IP 变更时立即切断连接。</sys:String>
     <sys:String x:Key="S_AllowedCountriesLabel">允许出口国家/地区代码（选填）</sys:String>

@@ -885,6 +885,9 @@ public static class UpgradeCases
             IPAddress.Parse("1.1.1.1").Equals(ip3) && c3 == "", "T1 loc must yield empty country");
         Check(!Tunnel.TryParseCloudflareTrace("ip=192.168.1.1\nloc=US\n", out _, out _), "private IP accepted in trace");
         Check(!Tunnel.TryParseCloudflareTrace("", out _, out _), "empty trace accepted");
+        Check(Tunnel.AcceptExitCountry(null, ip1, "US") && Tunnel.AcceptExitCountry(ip2, ip3, "TW") &&
+              !Tunnel.AcceptExitCountry(ip1, ip2, "TW") && !Tunnel.AcceptExitCountry(ip1, ip1, "XX"),
+            "fallback country must belong to the same exit when the primary IP is known");
 
         using var challenge403 = new HttpResponseMessage(HttpStatusCode.Forbidden);
         challenge403.Headers.Add("cf-mitigated", "challenge");
@@ -944,9 +947,28 @@ public static class UpgradeCases
 
             var r4 = ClaudeCode.VerifyAnthropicSignature(exe);
             Check(r4 == r3 && ClaudeCode.SignatureCacheHits == 2, "second verify after modification must hit updated cache");
+
+            // Simulate frequent polls during an update, with unchanged file metadata.
+            foreach (bool allowMsix in new[] { false, true })
+            {
+                ClaudeCode.ClearSignatureCache();
+                long now = 123_456;
+                bool Verify(bool fallback) => ClaudeCode.VerifyAnthropicSignature(exe, fallback, () => now).Valid;
+                Check(!Verify(allowMsix) && !Verify(!allowMsix) && ClaudeCode.SignatureCacheHits == 0,
+                    "strict and MSIX signature caches must be independent");
+                now += 29_999;
+                Check(!Verify(allowMsix) && ClaudeCode.SignatureCacheHits == 1,
+                    "unchanged invalid signature should stay cached during cooldown");
+                now++;
+                Check(!Verify(allowMsix) && ClaudeCode.SignatureCacheHits == 1,
+                    "polls must not extend cooldown and expiry must reverify rather than grant trust");
+                Check(!Verify(allowMsix) && ClaudeCode.SignatureCacheHits == 2,
+                    "a repeated verification failure must start a fresh cooldown");
+            }
         }
         finally
         {
+            ClaudeCode.ClearSignatureCache();
             try { temp.Delete(recursive: true); } catch { }
         }
 

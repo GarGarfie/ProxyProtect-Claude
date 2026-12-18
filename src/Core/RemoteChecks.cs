@@ -234,41 +234,107 @@ internal static class RemoteChecks
     private static string AddressLabel(IPAddress ip) =>
         ip.AddressFamily == AddressFamily.InterNetwork ? $"IPv4 {ip}" : $"IPv6 {ip}";
 
-    // Cache only parsed labels for the other view of the same query, scoped to this worker.
-    internal sealed class ExitDetails
-    {
-        private readonly SemaphoreSlim gate = new(1);
-        private (IPAddress Address, long Time, Finding Other)? cached;
-        private (IPAddress Address, string? Code, string? Country, string? Region, string? City, string Asn, string Org, ExitIntelSnapshot Intel)? geoCache;
-        private volatile string lastCode = "", lastCountry = "", lastRegion = "", lastCity = "", lastAsn = "", lastOrg = "";
-        private volatile ExitIntelSnapshot lastIntel = new();
-        internal string LastLocation => LocationFormatter.Format(lastCode, lastCountry, lastRegion, lastCity);
-        internal string LastAsn => lastAsn;
-        internal string LastOrg => lastOrg;
-        internal ExitIntelSnapshot LastIntel => lastIntel;
+    // Keep only validated fields, never the provider's raw JSON. Format them in the
+    // current UI language when a diagnostic result is requested.
+    private sealed record ExitProfile(DateTimeOffset CheckedAt, string? Code, string? Country,
+        string? Region, string? City, string? Asn, string? Org, ExitIntelSnapshot Intel);
 
-        private (string Asn, string Org) CaptureNetworkMeta(JsonElement data)
+    private static ExitProfile ReadProfile(JsonElement data, DateTimeOffset checkedAt)
+    {
+        if (data.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
+        var net = Field(data, "network");
+        string? asn = Label(Field(net, "asn"));
+        if (asn is null || !asn.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ||
+            !uint.TryParse(asn.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            asn = null;
+        string? org = Label(Field(net, "provider")) ?? Label(Field(net, "organisation"));
+        var place = ExtractLocationParts(data);
+        return new(checkedAt, place.Code, place.Country, place.Region, place.City, asn, org, ExtractExitIntel(data));
+    }
+
+    internal sealed class ExitDetails(Func<DateTimeOffset>? utcNow = null)
+    {
+        // A worker may see different exit IPs at claude.ai and api.country.is.
+        // Only ResolveLocation binds the dashboard. Manual checks can update
+        // that same IP, never select a different one for the dashboard.
+        private sealed record Display(IPAddress Ip, string? Fallback, ExitProfile? Profile);
+        private volatile Display? display;
+        private readonly SemaphoreSlim gate = new(1);
+        private readonly Dictionary<IPAddress, (ExitProfile? Profile, DateTimeOffset RetryAt)> entries = new();
+        private DateTimeOffset serviceRetryAt;
+        private DateTimeOffset Now => utcNow?.Invoke() ?? DateTimeOffset.UtcNow;
+        private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(CheckCatalog.Lifetime("22"));
+
+        internal string LastLocation
         {
-            var net = Field(data, "network");
-            string asn = Label(Field(net, "asn")) ?? "";
-            if (asn.Length > 0 && (!asn.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ||
-                !uint.TryParse(asn.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out _)))
-                asn = "";
-            string org = Label(Field(net, "provider")) ?? Label(Field(net, "organisation")) ?? "";
-            if (asn.Length > 0) lastAsn = asn;
-            if (org.Length > 0) lastOrg = org;
-            return (asn, org);
+            get
+            {
+                var current = display;
+                var p = current?.Profile;
+                return LocationFormatter.Format(p?.Code ?? current?.Fallback, p?.Country, p?.Region, p?.City);
+            }
+        }
+        internal string LastAsn => display?.Profile?.Asn ?? "";
+        internal string LastOrg => display?.Profile?.Org ?? "";
+        internal ExitIntelSnapshot LastIntel => display?.Profile?.Intel ?? new();
+
+        // Capture the labels, timestamp and score together. A lookup can finish
+        // between guard ticks while the dashboard still refers to the old IP.
+        internal ExitMetadata? ForAddress(string address)
+        {
+            var current = display;
+            if (current is null || current.Ip.ToString() != address) return null;
+            var p = current.Profile;
+            return new(p?.Asn ?? "", p?.Org ?? "",
+                LocationFormatter.Format(p?.Code ?? current.Fallback, p?.Country, p?.Region, p?.City),
+                p?.Intel ?? new(), p?.CheckedAt);
         }
 
-        private void CapturePlace(string? code, string? country, string? region, string? city)
+        // Called only under gate. Bound the history of rotating addresses per tunnel.
+        private void Remember(IPAddress ip, ExitProfile? profile, DateTimeOffset retryAt)
         {
-            if (string.IsNullOrEmpty(code) && string.IsNullOrEmpty(country) &&
-                string.IsNullOrEmpty(region) && string.IsNullOrEmpty(city))
-                return;
-            lastCode = code ?? "";
-            lastCountry = country ?? "";
-            lastRegion = region ?? "";
-            lastCity = city ?? "";
+            if (entries.Count >= 16 && !entries.ContainsKey(ip))
+            {
+                var oldest = entries.Where(p => !p.Key.Equals(display?.Ip))
+                    .MinBy(p => p.Value.Profile?.CheckedAt ?? p.Value.RetryAt);
+                entries.Remove(oldest.Key);
+            }
+            entries[ip] = (profile, retryAt);
+        }
+
+        private async Task<ExitProfile> Fetch(IPAddress ip, HttpClient client, CancellationToken token)
+        {
+            try
+            {
+                using var response = await client.GetAsync(Network + ip, token);
+                if (!response.IsSuccessStatusCode)
+                {
+                    var retry = response.Headers.RetryAfter;
+                    if (response.StatusCode == HttpStatusCode.TooManyRequests || retry != null)
+                    {
+                        var now = Now;
+                        var until = retry?.Date ?? now + (retry?.Delta ?? RefreshInterval);
+                        serviceRetryAt = until > now + RefreshInterval ? until : now + RefreshInterval;
+                    }
+                    response.EnsureSuccessStatusCode();
+                }
+                using var doc = Parse(await response.Content.ReadAsStringAsync(token));
+                if (Field(doc.RootElement, "status").GetString() is not ("ok" or "warning"))
+                    throw new InvalidDataException();
+                var data = doc.RootElement.EnumerateObject().Single(p =>
+                    IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
+                var profile = ReadProfile(data, Now);
+                Remember(ip, profile, default);
+                return profile;
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch
+            {
+                // Do not discard a previously confirmed profile on a failed manual refresh.
+                entries.TryGetValue(ip, out var previous);
+                Remember(ip, previous.Profile, Now + RefreshInterval);
+                throw;
+            }
         }
 
         internal async Task<Finding> Query(string id, IPAddress ip, HttpClient client, CancellationToken token)
@@ -276,34 +342,30 @@ internal static class RemoteChecks
             await gate.WaitAsync(token);
             try
             {
-                string src = L10n.Current == AppLanguage.Zh ? InternetSource : "api.country.is, proxycheck.io";
-                if (cached is { } previous && previous.Other.Id == id && previous.Address.Equals(ip)
-                    && Stopwatch.GetElapsedTime(previous.Time) < TimeSpan.FromSeconds(30))
+                entries.TryGetValue(ip, out var entry);
+                var profile = entry.Profile;
+                var now = Now;
+                bool cached = true;
+                if (profile == null || now - profile.CheckedAt >= RefreshInterval)
                 {
-                    cached = null;
-                    return previous.Other with { Source = src + L10n.T("（30 秒内同出口结果）", " (cached within 30s)", " (кэш 30 с)") };
+                    if (now < serviceRetryAt || now < entry.RetryAt)
+                        return new(id, "未知", L10n.T(
+                            "上次查询失败或服务限流，已暂停重复查询，请稍后重试。",
+                            "The previous query failed or was rate limited. Please try again later.",
+                            "Запрос не удался или превышен лимит. Повторите попытку позже."), "proxycheck.io");
+                    profile = await Fetch(ip, client, token);
+                    cached = false;
                 }
-                cached = null;
-                using var response = await client.GetAsync(Network + ip, token);
-                response.EnsureSuccessStatusCode();
-                using var doc = Parse(await response.Content.ReadAsStringAsync(token));
-                if (Field(doc.RootElement, "status").GetString() is not ("ok" or "warning"))
-                    throw new InvalidDataException();
-                var data = doc.RootElement.EnumerateObject().Single(p =>
-                    IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
-                var place = ExtractLocationParts(data);
-                var (asn, org) = CaptureNetworkMeta(data);
-                var intel = ExtractExitIntel(data);
-                lastIntel = intel;
-                if (!string.IsNullOrEmpty(place.Code) || !string.IsNullOrEmpty(place.Country) || !string.IsNullOrEmpty(place.City) || intel.HasProfile)
+                if (display is { } current && current.Ip.Equals(ip))
+                    display = current with { Profile = profile };
+
+                var result = id == "13" ? NetworkInfo(profile, ip) : Reputation(profile.Intel, ip);
+                return result with
                 {
-                    CapturePlace(place.Code, place.Country, place.Region, place.City);
-                    geoCache = (ip, place.Code, place.Country, place.Region, place.City, asn, org, intel);
-                }
-                var info = NetworkInfo(data, ip);
-                var labels = Reputation(data, ip);
-                cached = (ip, Stopwatch.GetTimestamp(), id == "13" ? labels : info);
-                return id == "13" ? info : labels;
+                    CheckedAt = profile.CheckedAt.LocalDateTime,
+                    ExpiresAt = (profile.CheckedAt + RefreshInterval).LocalDateTime,
+                    Source = cached ? result.Source + L10n.T("（同一出口的缓存）", " (cached for this IP)", " (кэш для этого IP)") : result.Source
+                };
             }
             finally { gate.Release(); }
         }
@@ -313,42 +375,19 @@ internal static class RemoteChecks
             await gate.WaitAsync(token);
             try
             {
-                if (geoCache is { } hit && hit.Address.Equals(ip))
+                entries.TryGetValue(ip, out var entry);
+                var profile = entry.Profile;
+                // A valid profile lasts for this tunnel. A response without usable
+                // reputation data can be retried after the same cooldown as an error.
+                var now = Now;
+                bool needsProfile = profile is null || (!profile.Intel.HasProfile && now - profile.CheckedAt >= RefreshInterval);
+                if (needsProfile && now >= entry.RetryAt && now >= serviceRetryAt)
                 {
-                    CapturePlace(hit.Code ?? countryCode, hit.Country, hit.Region, hit.City);
-                    if (hit.Asn.Length > 0) lastAsn = hit.Asn;
-                    if (hit.Org.Length > 0) lastOrg = hit.Org;
-                    lastIntel = hit.Intel;
-                    return LastLocation;
+                    try { profile = await Fetch(ip, client, token); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch { /* Optional enrichment must not prevent an exit check. */ }
                 }
-                string? code = countryCode, country = null, region = null, city = null;
-                string asn = "", org = "";
-                var intel = new ExitIntelSnapshot();
-                try
-                {
-                    using var response = await client.GetAsync(Network + ip, token);
-                    response.EnsureSuccessStatusCode();
-                    using var doc = Parse(await response.Content.ReadAsStringAsync(token));
-                    if (Field(doc.RootElement, "status").GetString() is "ok" or "warning")
-                    {
-                        var data = doc.RootElement.EnumerateObject().Single(p =>
-                            IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
-                        var parsed = ExtractLocationParts(data, countryCode);
-                        code = parsed.Code ?? countryCode;
-                        country = parsed.Country;
-                        region = parsed.Region;
-                        city = parsed.City;
-                        (asn, org) = CaptureNetworkMeta(data);
-                        intel = ExtractExitIntel(data);
-                        geoCache = (ip, code, country, region, city, asn, org, intel);
-                    }
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                catch { }
-                lastAsn = asn;
-                lastOrg = org;
-                lastIntel = intel;
-                CapturePlace(code, country, region, city);
+                display = new(ip, countryCode, profile);
                 return LastLocation;
             }
             finally { gate.Release(); }
@@ -400,9 +439,13 @@ internal static class RemoteChecks
                 riskScore = r;
         }
 
+        bool hasDetections = hosting.HasValue || proxy.HasValue || vpn.HasValue || tor.HasValue ||
+            compromised.HasValue || scraper.HasValue || riskScore.HasValue;
         long? abuseCount = null;
         var history = Field(data, "attack_history");
-        if (history.ValueKind == JsonValueKind.Null && flags.ValueKind == JsonValueKind.Object)
+        // A null history means zero reports only alongside a usable detection result.
+        // Empty or malformed detections cannot establish a clean reputation.
+        if (history.ValueKind == JsonValueKind.Null && hasDetections)
         {
             abuseCount = 0;
         }
@@ -416,7 +459,7 @@ internal static class RemoteChecks
                 abuseCount = counts.Sum(v => (long)v.GetUInt32());
         }
 
-        bool hasProfile = net.ValueKind == JsonValueKind.Object || flags.ValueKind == JsonValueKind.Object;
+        bool hasProfile = networkType.Length > 0 || hasDetections || abuseCount.HasValue;
         return new ExitIntelSnapshot(rawGeoCode, networkType, hosting, proxy, vpn, tor, compromised, scraper,
             riskScore, abuseCount, hasProfile);
     }
@@ -457,17 +500,13 @@ internal static class RemoteChecks
         return LocationFormatter.Format(parts.Code, parts.Country, parts.Region, parts.City);
     }
 
-    private static Finding NetworkInfo(JsonElement data, IPAddress ip)
+    private static Finding NetworkInfo(ExitProfile profile, IPAddress ip)
     {
-        var net = Field(data, "network");
-        var place = Field(data, "location");
-        string? area = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
-        string? city = Label(Field(place, "city_name")) ?? Label(Field(place, "city"));
-        string? isp = Label(Field(net, "provider")) ?? Label(Field(net, "organisation"));
-        string? asn = Label(Field(net, "asn"));
-        if (asn is null || !asn.StartsWith("AS", StringComparison.Ordinal)
-            || !uint.TryParse(asn.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out _)) asn = null;
-        var type = Label(Field(net, "type")) switch
+        var area = profile.Country;
+        var city = profile.City;
+        var isp = profile.Org;
+        var asn = profile.Asn;
+        var type = profile.Intel.NetworkType switch
         {
             "Residential" => L10n.T("住宅", "Residential", "Резидентный"),
             "Business" => L10n.T("企业", "Business", "Корпоративный"),
@@ -483,41 +522,27 @@ internal static class RemoteChecks
             $"{AddressLabel(ip)}, {area ?? "регион неизв."} / {city ?? "город неизв."}, {isp ?? "провайдер неизв."}, {asn ?? "ASN неизв."}, {type ?? "тип неизв."}."), src);
     }
 
-    private static Finding Reputation(JsonElement data, IPAddress ip)
+    private static Finding Reputation(ExitIntelSnapshot intel, IPAddress ip)
     {
-        var flags = Field(data, "detections");
-        string yes = L10n.T("是", "Yes", "Да");
-        string no = L10n.T("否", "No", "Нет");
         string unk = L10n.T("未知", "Unknown", "Неизв.");
-        string Flag(string name) => Field(flags, name).ValueKind switch
+        string Flag(bool? value) => value switch
         {
-            JsonValueKind.True => yes, JsonValueKind.False => no, _ => unk
+            true => L10n.T("是", "Yes", "Да"),
+            false => L10n.T("否", "No", "Нет"),
+            _ => unk
         };
-        var history = Field(data, "attack_history");
-        string count = unk;
-        if (history.ValueKind == JsonValueKind.Null && flags.ValueKind == JsonValueKind.Object)
-        {
-            count = L10n.T("0 次", "0", "0");
-        }
-        else if (history.ValueKind == JsonValueKind.Object)
-        {
-            var total = Field(history, "total");
-            var counts = total.ValueKind == JsonValueKind.Undefined
-                ? history.EnumerateObject().Select(p => p.Value).ToArray() : [total];
-            if (counts.Length > 0 && counts.All(v => v.ValueKind == JsonValueKind.Number
-                && v.TryGetUInt32(out _)))
-            {
-                long sum = counts.Sum(v => (long)v.GetUInt32());
-                count = L10n.T($"{sum} 次", $"{sum}", $"{sum}");
-            }
-        }
-        string[] tags = [Flag("hosting"), Flag("proxy"), Flag("tor"), Flag("vpn")];
-        string level = tags.All(t => t == unk) && count == unk ? "未知" : "信息";
+        string count = intel.AbuseCount is long sum ? L10n.T($"{sum} 次", $"{sum}", $"{sum}") : unk;
+        string[] tags = [Flag(intel.Hosting), Flag(intel.Proxy), Flag(intel.Tor), Flag(intel.Vpn)];
+        string level = tags.All(t => t == unk) && count == unk && !intel.Scraper.HasValue &&
+            !intel.Compromised.HasValue && !intel.RiskScore.HasValue ? "未知" : "信息";
         string src = L10n.Current == AppLanguage.Zh ? InternetSource : "api.country.is, proxycheck.io";
-        return new("22", level, L10n.T(
-            $"{AddressLabel(ip)}，托管 {tags[0]}，代理 {tags[1]}，Tor {tags[2]}，VPN {tags[3]}，第三方滥用记录 {count}。仅供参考。",
-            $"{AddressLabel(ip)}: Hosting {tags[0]}, Proxy {tags[1]}, Tor {tags[2]}, VPN {tags[3]}, Abuse reports {count}. For reference only.",
-            $"{AddressLabel(ip)}: Хостинг {tags[0]}, Прокси {tags[1]}, Tor {tags[2]}, VPN {tags[3]}, Жалобы {count}. Только для справки."), src);
+        string risk = intel.RiskScore is int score ? $"{score}/100" : unk;
+        string detail = L10n.T(
+            $"{AddressLabel(ip)}，第三方 IP 风险分 {risk}，第三方滥用记录 {count}。托管 {tags[0]}，代理 {tags[1]}，Tor {tags[2]}，VPN {tags[3]}，爬虫标签 {Flag(intel.Scraper)}，失陷 {Flag(intel.Compromised)}。",
+            $"{AddressLabel(ip)} · IP risk {risk}, abuse reports {count}. Hosting {tags[0]}, proxy {tags[1]}, Tor {tags[2]}, VPN {tags[3]}, scraper label {Flag(intel.Scraper)}, compromised {Flag(intel.Compromised)}.",
+            $"{AddressLabel(ip)} · Риск IP {risk}, жалоб {count}. Хостинг {tags[0]}, прокси {tags[1]}, Tor {tags[2]}, VPN {tags[3]}, метка «Скрапер» {Flag(intel.Scraper)}, компрометация {Flag(intel.Compromised)}.");
+        if (intel.Scraper == true) detail += ExitPolicy.ScraperNote;
+        return new("22", level, detail, src);
     }
 
     private static async Task<Finding> Measure(Tunnel tunnel, CancellationToken token)

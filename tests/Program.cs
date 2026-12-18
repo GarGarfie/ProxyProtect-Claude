@@ -76,7 +76,11 @@ Console.WriteLine("PASS desktop apps and Hermes, OpenCode, Goose host detection,
 UpdateCases.Run();
 Console.WriteLine("PASS SemVer comparison, GitHub release parsing, SHA-256 verification and Zip-Slip defense");
 UpgradeCases.Run();
+ServiceSignatureCases.Run();
+Console.WriteLine("PASS Claude Code service signature recovery and revocation");
 Console.WriteLine("PASS ExitPolicy, STUN RFC 5389 probe, ProcessHygiene, ProtectedBrowser and CliIntegration");
+await ClaudeExitCases.Run();
+Console.WriteLine("PASS scoped Claude exit, confirmation snapshot and graceful shutdown (simulated)");
 AdapterCases.Run();
 Console.WriteLine("PASS v2rayN and Mihomo selections, DIRECT and ambiguous nodes, unsafe config, system proxy");
 await TrafficCases.Run();
@@ -85,6 +89,9 @@ await RecoveryCases.Run();
 Console.WriteLine("PASS periodic HTTPS recheck, automatic TCP drain recovery and stable blocked-state launch audit");
 await RemoteCases.Run();
 Console.WriteLine("PASS offline fixtures for address families, service status, latency, reputation and refusal");
+await NodeRatingCases.Run();
+RatingCredentialsCases.Run();
+Console.WriteLine("PASS node rating sources and local credentials (offline fixtures)");
 await DiagnosticCases.Run();
 Console.WriteLine("PASS diagnostic levels, closed channel, local fault simulation, reporting, history and expiry");
 foreach (var ip in new[] { "::", "::1", "::ffff:1.1.1.1", "fc00::1", "fe80::1", "0.0.0.0", "127.0.0.2", "192.168.1.1", "172.21.1.1", "169.254.169.254", "100.64.0.1", "198.18.1.1", "224.0.0.1" })
@@ -202,9 +209,12 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
     var s2 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
     Check(s2.State == GuardState.Protected && s2.Ip == "1.1.1.1" && s2.Country == "US", "initial exit lookup");
     var s3 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
-    Check(s3.State == GuardState.Protected && s3.Ip == "1.1.1.1" && s3.Country == "US", "transient empty lookup erased lastExit");
+    Check(s3.State == GuardState.Protected && s3.LastKnownExit == ("1.1.1.1", "US") &&
+        s3.Ip == "" && s3.Country == "" && s3.Ratings == NodeRatings.Empty,
+        "a failed non-strict refresh must retain only a historical exit, without current scores");
     var s4 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
-    Check(s4.State == GuardState.Protected && s4.Ip == "8.8.8.8" && s4.Country == "JP", "subsequent valid lookup did not update lastExit");
+    Check(s4.State == GuardState.Protected && s4.Ip == "8.8.8.8" && s4.Country == "JP" && s4.LastKnownExit is null,
+        "subsequent valid lookup did not update lastExit");
     Check(lookups.Count == 0, "expected all lookups consumed");
     exitEnv.Node = "B";
     var s5 = await exitSession.Step(querySettings, false, true, true, _ => { }, default);
@@ -430,6 +440,28 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         ("203.0.113.42", "US"));
     Check(usPass.State == GuardState.Protected, "matching allowed exit was falsely auto-cut");
 
+    foreach (var failure in new[] { "empty", "region", "fault", "cancel" })
+    {
+        var guard = new SimulatedGuard();
+        var env = new SimulatedEnvironment { NextLookup = () => ("1.1.1.1", "US") };
+        var strict = new Settings { AutoBlockUnsafeExit = true, AllowedCountries = "US", LockedExitIp = "1.1.1.1" };
+        using var strictSession = new Session(guard, env);
+        async Task<Dashboard> StepStrict(bool manualCheck = false) =>
+            await strictSession.Step(strict, false, true, manualCheck, _ => { }, default);
+        Check((await StepStrict()).State == GuardState.Switching && (await StepStrict()).State == GuardState.Protected,
+            "strict recheck startup");
+        var pending = new TaskCompletionSource<(string, string)>();
+        env.Worker!.PendingLookup = pending.Task;
+        Check((await StepStrict(true)).State == GuardState.Protected && guard.Enabled, "pending lookup blocked prematurely");
+        if (failure == "fault") pending.SetException(new IOException("lookup failed"));
+        else if (failure == "cancel") pending.SetCanceled();
+        else pending.SetResult(failure == "empty" ? ("", "") : ("1.1.1.1", "XX"));
+        var cut = await StepStrict();
+        Check(cut.State == GuardState.Blocked && cut.Issue == GuardIssue.ExitPolicy && !guard.Enabled && cut.Ip == "",
+            $"strict refresh reused a previously allowed exit after {failure}");
+        Check((await StepStrict()).State == GuardState.Blocked && guard.EnableCalls == 1,
+            "regular monitoring must not clear the policy block");
+    }
     // Always-on exit lookup even with default Settings (QueryIp=true by default)
     {
         var gAuto = new SimulatedGuard();
@@ -516,6 +548,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         var e403Warn = new SimulatedEnvironment
         {
             NextStatusCode = 403,
+            NextLookup = () => ("203.0.113.50", "US"),
             NextMitmWarning = "检测到可疑 TLS 证书签发者（Charles）。",
             NextAsn = "AS64512",
             NextOrg = "Example ISP"
@@ -526,7 +559,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         var warned403 = await s403Warn.Step(warnSettings, false, true, false, _ => { }, default);
         Check(warned403.State == GuardState.Protected && warned403.Alert.Contains("HTTP 403") &&
             warned403.MitmWarning.Contains("Charles") &&
-            warned403.Asn == 64512 && warned403.AsnOrg == "Example ISP",
+            warned403.Ip == "203.0.113.50" && warned403.Asn == 64512 && warned403.AsnOrg == "Example ISP",
             "HTTP 403 warning, MitmWarning, or Asn/AsnOrg not exposed on Dashboard");
     }
 
@@ -862,6 +895,11 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         const string sampleDesktop = @"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
         string ThrowHash(string _) => throw new InvalidOperationException("hash should not be called");
         bool ThrowSig(string _) => throw new InvalidOperationException("sig should not be called");
+        Check(!GuardService.NeedsSignedAdoption(sampleDesktop, sampleDesktop, false) &&
+              GuardService.NeedsSignedAdoption(sampleDesktop, sampleDesktop, true) &&
+              GuardService.NeedsSignedAdoption("previous", sampleDesktop, false) &&
+              !GuardService.NeedsSignedAdoption(sampleDesktop, "", true),
+            "stale signed package must retry adoption only with a rediscovered executable");
 
         Check(GuardService.EvaluateReleaseMode("signed", false, "", ThrowHash, ThrowSig) == (true, false, true),
             "signed + empty appPath must approve pre-protection");
@@ -940,7 +978,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
             preGuard.ClaudePath = sampleDesktop;
             preGuard.Mode = "Unverified";
             var p7 = await preSession.Step(new(), false, true, true, _ => { }, default);
-            Check(p7.State == GuardState.Blocked && p7.ClaudeInstalled && !preGuard.Enabled,
+            Check(p7.State == GuardState.Blocked && p7.Issue == GuardIssue.AppVerification && p7.ClaudeInstalled && !preGuard.Enabled,
                 "unverified newly installed Desktop must fail closed to Blocked");
 
             // Fail-closed when service has NOT adopted Desktop (strict mode mismatch)
@@ -1400,7 +1438,8 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
         // Session IdentityOk mismatch backoff avoids hammering Deny() twice per second
         long idNow = 500_000;
         var idGuard = new SimulatedGuard { ClaudePath = "" };
-        var idEnv = new SimulatedEnvironment { Package = "" };
+        const string nativeCode = @"C:\Users\test\.local\share\claude\versions\2.0.1.exe";
+        var idEnv = new SimulatedEnvironment { Package = "", DiscoveredCode = [new(nativeCode, true, "native", "", "")] };
         using var idSession = new Session(idGuard, idEnv, clock: () => idNow);
         Check((await idSession.Step(new(), false, true, false, _ => { }, default)).State == GuardState.Switching, "id backoff startup");
         Check((await idSession.Step(new(), false, true, false, _ => { }, default)).State == GuardState.Protected && idGuard.Enabled, "id backoff protected");
@@ -1409,7 +1448,9 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
         idEnv.Package = @"C:\Program Files\WindowsApps\Claude_2.0.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe";
         // First mismatch while enabled MUST immediately revoke via Deny()
         var m1 = await idSession.Step(new(), false, true, false, _ => { }, default);
-        Check(m1.State == GuardState.Unknown && !idGuard.Enabled && idGuard.BlockCalls == blocksBefore + 1,
+        Check(m1.State == GuardState.Unknown && m1.Issue == GuardIssue.AppUpdate &&
+            m1.InstalledDesktopVersion == "2.0.0.0" && m1.ServiceDesktopVersion == "" &&
+            !idGuard.Enabled && idGuard.BlockCalls == blocksBefore + 1,
             "IdentityOk mismatch while enabled must immediately call Deny()");
         // Next 8 background 500ms ticks (total 4s < 5s) must NOT hammer Deny()
         for (int i = 0; i < 8; i++)
@@ -1429,6 +1470,25 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
         var mProtected = await idSession.Step(new(), false, true, false, _ => { }, default);
         Check(mProtected.State == GuardState.Protected && mProtected.ClaudeInstalled && idGuard.Enabled,
             "IdentityOk recovery must reach Protected after adoption");
+
+        // An explicit recheck must bypass the poll cooldown, never the identity check.
+        idEnv.Package = idEnv.Package!.Replace("2.0.0.0", "3.0.0.0");
+        idEnv.RunningNativeCode = nativeCode;
+        var changed = await idSession.Step(new(), false, true, false, _ => { }, default);
+        Check(changed is { Issue: GuardIssue.AppUpdate, InstalledDesktopVersion: "3.0.0.0",
+            ClaudeCodeRunning: true, ServiceDesktopVersion: "2.0.0.0" } && !idGuard.Enabled,
+            "mismatch must expose both versions and a running Code session");
+        idEnv.RunningNativeCode = null;
+        var attempts = idGuard.BlockCalls;
+        var retry = await idSession.Step(new(), false, true, true, _ => { }, default);
+        Check(retry.Issue == GuardIssue.AppUpdate && !retry.ClaudeCodeRunning &&
+            idGuard.BlockCalls == attempts + 1 && !idGuard.Enabled,
+            "recheck after Code exits must update running state and stay closed on mismatch");
+        idGuard.ClaudePath = idEnv.Package;
+        var approved = await idSession.Step(new(), false, true, true, _ => { }, default);
+        Check(approved.State == GuardState.Switching && !idGuard.Enabled &&
+            (await idSession.Step(new(), false, true, false, _ => { }, default)).State == GuardState.Protected && idGuard.Enabled,
+            "successful manual recheck must still verify tunnel before enabling");
     }
     Console.WriteLine("PASS MSIX cold-chain signature fallback predicate and Session IdentityOk mismatch backoff");
 
@@ -1722,8 +1782,9 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", AbuseCount: 5, HasProfile: true), "", false);
             var sRisk85 = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", RiskScore: 85, HasProfile: true), "", false);
-            Check(sAbuse5.Level == NodeSuitabilityLevel.Unsuitable && sAbuse5.BadgeText == "不建议使用 · 不良记录较多" &&
-                  sRisk85.Level == NodeSuitabilityLevel.Unsuitable && sRisk85.BadgeText == "不建议使用 · 不良记录较多",
+            Check(sAbuse5.Level == NodeSuitabilityLevel.Unsuitable && sAbuse5.BadgeText == "不建议使用 · 滥用记录较多" &&
+                  sRisk85.Level == NodeSuitabilityLevel.Unsuitable && sRisk85.BadgeText == "不建议使用 · 第三方风险分高" &&
+                  !sRisk85.Factors[3].Detail.Contains("滥用记录"),
                 $"High abuse/risk suitability mismatch: {sAbuse5.BadgeText} / {sRisk85.BadgeText}");
 
             // Caution (Amber): broadcast geo-mismatch, M247 high-risk DC, abuse 1..4 / risk 50..84 / scraper, proxy/vpn, unstable exit
@@ -1743,14 +1804,16 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", Scraper: true, HasProfile: true), "", false);
             Check(sAbuse2.Level == NodeSuitabilityLevel.Caution && sAbuse2.BadgeText == "谨慎使用 · 纯净度存疑" &&
                   sRisk60.Level == NodeSuitabilityLevel.Caution && sRisk60.BadgeText == "谨慎使用 · 纯净度存疑" &&
-                  sScraper.Level == NodeSuitabilityLevel.Caution && sScraper.BadgeText == "谨慎使用 · 纯净度存疑",
+                  sScraper.Level == NodeSuitabilityLevel.Caution && sScraper.BadgeText == "谨慎使用 · IP 爬虫标签" &&
+                  sScraper.Factors[3].Detail.Contains("proxycheck.io") && !sScraper.Factors[3].Detail.Contains("风险分"),
                 $"Mixed purity suitability mismatch: {sAbuse2.BadgeText}");
             var sVpn = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", Vpn: true, HasProfile: true), "", false);
             var sProxy = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", Proxy: true, HasProfile: true), "", false);
-            Check(sVpn.Level == NodeSuitabilityLevel.Caution && sVpn.BadgeText == "谨慎使用 · 公开代理标记" &&
-                  sProxy.Level == NodeSuitabilityLevel.Caution && sProxy.BadgeText == "谨慎使用 · 公开代理标记",
+            Check(sVpn.Level == NodeSuitabilityLevel.Caution && sVpn.BadgeText == "谨慎使用 · VPN/代理标记" &&
+                  sProxy.Level == NodeSuitabilityLevel.Caution && sProxy.BadgeText == "谨慎使用 · VPN/代理标记" &&
+                  !sProxy.DetailTooltip.Contains("公开代理") && !sProxy.DetailTooltip.Contains("爬虫"),
                 $"Flagged VPN/Proxy suitability mismatch: {sVpn.BadgeText}");
             var sUnstable = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", true, "48h内切换5个IP");
@@ -1759,11 +1822,34 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
             Check(sUnstable.Factors.Count == 5 && sUnstable.Factors[4].Detail.Contains("48h内切换5个IP") &&
                   sUnstable.Factors.All(factor => sUnstable.DetailTooltip.Contains(factor.Detail)),
                 "assessment details disagree with the instability badge");
-            var maxRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "",
-                new ExitIntelSnapshot(RiskScore: 100, HasProfile: true), "", false);
-            Check(maxRisk.Level == NodeSuitabilityLevel.Unsuitable &&
-                  maxRisk.Factors[3].Detail.Contains("100/100（分数越高风险越大）"),
-                "risk score scale missing in node assessment");
+            var flaggedExit = new ExitIntelSnapshot(Proxy: true, Scraper: true, RiskScore: 100, AbuseCount: 0, HasProfile: true);
+            var maxRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "", flaggedExit, "", false);
+            string riskDetail = maxRisk.Factors[3].Detail;
+            Check(maxRisk.Level == NodeSuitabilityLevel.Unsuitable && maxRisk.BadgeText == sRisk85.BadgeText &&
+                  riskDetail.Contains("proxycheck.io") && riskDetail.Contains("出口 IP 标签「爬虫」「代理」") &&
+                  riskDetail.Contains("IP 风险分 100/100（分数越高风险越大）") && riskDetail.Contains("滥用记录 0 次") &&
+                  riskDetail.Contains("无法证明本机") && maxRisk.DetailTooltip.Contains(riskDetail),
+                $"provider risk, labels or abuse history conflated: {maxRisk.DetailTooltip}");
+
+            // A missing third-party profile must not hide known warnings or imply the IP is safe.
+            foreach (var (asn, org, profile) in new (string, string, ExitIntelSnapshot?)[]
+            {
+                ("AS3462", "Chunghwa Telecom", null),
+                ("AS16509", "Amazon AWS", new ExitIntelSnapshot()),
+                ("", "", null)
+            })
+            {
+                var missing = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", asn, org, 200, "", profile, "", false);
+                Check(missing.Level == NodeSuitabilityLevel.Unknown && missing.BadgeText == "IP 信誉未评估" &&
+                      missing.Factors.Count == 5 && missing.Factors[3].Detail.Contains("IP 信誉查询"),
+                    $"missing profile incorrectly graded or left pending: {missing.BadgeText}");
+            }
+            var noProfileWarning = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "", "", 200, "", null, "", true);
+            var noProfileRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "", "", 200, "",
+                new ExitIntelSnapshot(RiskScore: 85), "", false);
+            Check(noProfileWarning.BadgeText == sUnstable.BadgeText && noProfileRisk.BadgeText == sRisk85.BadgeText &&
+                  noProfileRisk.Factors[3].Detail.Contains("85/100"),
+                "missing profile suppressed known risk signals");
 
             // Optimal (Green): native residential, UK/GB equivalence, native business, wireless, fallback ISP
             var sNativeRes = ExitPolicy.EvaluateSuitability("1.1.1.1", "GB", "AS2856", "British Telecom", 200, "",
@@ -1776,26 +1862,27 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
                 new ExitIntelSnapshot(RawGeoCountryCode: "JP", NetworkType: "Business", HasProfile: true), "", false);
             var sWireless = ExitPolicy.EvaluateSuitability("1.1.1.1", "JP", "AS9605", "NTT Docomo", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "JP", NetworkType: "Wireless", HasProfile: true), "", false);
-            var sFallbackIsp = ExitPolicy.EvaluateSuitability("1.1.1.1", "TW", "AS3462", "Chunghwa Telecom", 200, "", null, "", false);
+            var sFallbackIsp = ExitPolicy.EvaluateSuitability("1.1.1.1", "TW", "AS3462", "Chunghwa Telecom", 200, "",
+                new ExitIntelSnapshot(RiskScore: 10, HasProfile: true), "", false);
             Check(sNativeBiz.Level == NodeSuitabilityLevel.Optimal && sNativeBiz.BadgeText == "适合使用 · 原生商宽" &&
                   sWireless.Level == NodeSuitabilityLevel.Optimal && sWireless.BadgeText == "适合使用 · 原生移动网络" &&
                   sFallbackIsp.Level == NodeSuitabilityLevel.Optimal && sFallbackIsp.BadgeText == "适合使用 · 住宅/ISP",
                 $"Optimal ISP variants mismatch: {sNativeBiz.BadgeText} / {sWireless.BadgeText} / {sFallbackIsp.BadgeText}");
 
-            // Good (Teal): Hosting overriding unlisted/unknown ASN, Commercial Cloud, Standard Node
+            // Good (Teal): Hosting overriding unlisted/unknown ASN
             var sHostingOverride = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS49999", "Unknown Net Ltd", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Hosting", Hosting: true, AbuseCount: 0, HasProfile: true), "", false);
             Check(sHostingOverride.Level == NodeSuitabilityLevel.Good && sHostingOverride.BadgeText == "可以使用 · 纯净机房" &&
                   sHostingOverride.EffectiveAsnTier == ExitPolicy.TierCommercialDatacenter,
                 $"Hosting override on unlisted ASN mismatch: {sHostingOverride.BadgeText} / {sHostingOverride.EffectiveAsnTier}");
-            var sCloud = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "", null, "", false);
-            var sStd = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "", "", 200, "", null, "", false);
-            Check(sCloud.Level == NodeSuitabilityLevel.Good && sCloud.BadgeText == "可以使用 · 商业机房" &&
-                  sStd.Level == NodeSuitabilityLevel.Good && sStd.BadgeText == "可以使用 · 常规节点",
-                $"Good datacenter/standard variants mismatch: {sCloud.BadgeText} / {sStd.BadgeText}");
 
             // En & Ru localization check
             L10n.SetLanguage(AppLanguage.En);
+            var enRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "", flaggedExit, "", false);
+            Check(enRisk.BadgeText == "Not Recommended · High IP Risk Score" &&
+                  enRisk.Factors[3].Detail.Contains("proxycheck.io") && enRisk.Factors[3].Detail.Contains("IP risk 100/100") &&
+                  enRisk.Factors[3].Detail.Contains("Abuse reports — 0") && enRisk.Factors[3].Detail.Contains("this device"),
+                $"En risk labels mismatch: {enRisk.DetailTooltip}");
             var enOpt = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS7922", "Comcast", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", false);
             var enCau = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS7922", "Comcast", 200, "",
@@ -1807,6 +1894,11 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
                 $"En suitability localization mismatch: {enOpt.BadgeText} / {enCau.BadgeText} / {enUns.BadgeText}");
 
             L10n.SetLanguage(AppLanguage.Ru);
+            var ruRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "", flaggedExit, "", false);
+            Check(ruRisk.BadgeText == "Не рекомендуется · Высокий балл риска IP" &&
+                  ruRisk.Factors[3].Detail.Contains("proxycheck.io") && ruRisk.Factors[3].Detail.Contains("Риск IP 100/100") &&
+                  ruRisk.Factors[3].Detail.Contains("Жалоб на IP — 0") && ruRisk.Factors[3].Detail.Contains("не доказывает"),
+                $"Ru risk labels mismatch: {ruRisk.DetailTooltip}");
             var ruOpt = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS7922", "Comcast", 200, "",
                 new ExitIntelSnapshot(RawGeoCountryCode: "US", NetworkType: "Residential", HasProfile: true), "", false);
             var ruGood = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS16509", "Amazon AWS", 200, "",
@@ -2112,7 +2204,9 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public SimulatedTunnel? Worker;
     public override string? CurrentPackage() => Package;
     public override bool ClaudeRunning() => Running;
-    public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => CodeRunning;
+    public string? RunningNativeCode;
+    public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) =>
+        CodeRunning || (RunningNativeCode is not null && extraPaths?.Contains(RunningNativeCode) == true);
     public override bool ServiceRunning() => ServiceOnline;
     public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => DiscoveredCode;
     public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token)
@@ -2169,8 +2263,9 @@ sealed class SimulatedTunnel(string node, bool failStart = false, Func<(string I
         if (confirm) Confirmations++;
         return Task.FromResult(Healthy && (probe is null || probe()) ? ProbeResult.Ok : Failure);
     }
+    public Task<(string Ip, string Country)>? PendingLookup { get; set; }
     public Task<(string Ip, string Country)> Lookup() =>
-        Task.FromResult(lookup is not null ? lookup() : ("", ""));
+        PendingLookup ?? Task.FromResult(lookup is not null ? lookup() : ("", ""));
     public void Dispose() { Healthy = false; if (markExitedOnDispose) Exited = true; }
 }
 

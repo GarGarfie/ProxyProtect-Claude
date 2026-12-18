@@ -664,6 +664,15 @@ public sealed partial class DesktopController : IDisposable
 
     public HygieneReport AuditDesktopHygiene() => RefreshHygiene(session.DesktopLaunchPort);
 
+    public void RefreshClaudeProcesses()
+    {
+        // Closing processes is not a request to retry a blocked exit or reset
+        // the network failure cooldown. Let the normal monitor refresh the UI.
+        ProcessTableCache.Invalidate();
+        try { AuditDesktopHygiene(); }
+        finally { Wake(); }
+    }
+
     private HygieneReport RefreshHygiene(int expectedPort)
     {
         var fresh = auditDesktop(expectedPort);

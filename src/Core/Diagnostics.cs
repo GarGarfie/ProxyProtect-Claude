@@ -59,10 +59,10 @@ public sealed partial class DesktopController
                 if (incomingAlert.Length > 0 && !value.Alert.Contains(incomingAlert, StringComparison.Ordinal))
                     value = value with { Alert = value.Alert.Length > 0 ? value.Alert + " " + incomingAlert : incomingAlert };
                 string ipStabilityAlert = "";
-                if (value.TunnelOk)
+                if (value.TunnelOk && value.LastKnownExit is null)
                 {
-                    var (asn, org) = session.LastExitNetwork();
-                    var intel = session.LastExitIntel();
+                    string asn = value.Asn > 0 ? $"AS{value.Asn}" : "", org = value.AsnOrg;
+                    var intel = value.ExitIntel;
                     int claudeStatus = session.LastClaudeStatus();
                     string asnTier = value.AsnTier;
                     string geoVelocityAlert = "";

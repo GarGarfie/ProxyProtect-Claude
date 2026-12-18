@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 namespace RouteProtect.Core;
 
 public enum GuardState { Unknown, Blocked, Switching, Protected, Manual, Audit }
-public enum GuardIssue { None, PendingConnections, OffTunnel, HttpsProbe, ExitPolicy, AppVerification }
+public enum GuardIssue { None, PendingConnections, OffTunnel, HttpsProbe, ExitPolicy, AppVerification, AppUpdate }
 public enum NodeSuitabilityLevel { Unknown = 0, Optimal = 1, Good = 2, Caution = 3, Unsuitable = 4 }
 
 public sealed record ExitIntelSnapshot(
@@ -21,6 +21,8 @@ public sealed record ExitIntelSnapshot(
 
 public sealed record NodeRiskFactor(string Label, string Detail);
 
+internal sealed record ExitMetadata(string Asn, string Org, string Location, ExitIntelSnapshot Intel, DateTimeOffset? CheckedAt);
+
 public sealed record NodeSuitabilityReport(
     NodeSuitabilityLevel Level,
     string BadgeText,
@@ -34,6 +36,10 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     string Country, DateTime? CheckedAt, bool RulesOk, bool TunnelOk, bool ProcessOk, bool ClaudeRunning)
 {
     public GuardIssue Issue { get; init; }
+    public string InstalledDesktopVersion { get; init; } = "";
+    public string ServiceDesktopVersion { get; init; } = "";
+    // On a failed refresh the previous exit is display-only, never a current IP for policy or diagnostics.
+    public (string Ip, string Country)? LastKnownExit { get; init; }
     public string Connection { get; init; } = "未观测";
     public string Alert { get; init; } = "";
     public string Location { get; init; } = "";
@@ -53,6 +59,9 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public string AsnTier { get; init; } = "";
     public int Asn { get; init; }
     public string AsnOrg { get; init; } = "";
+    public ExitIntelSnapshot ExitIntel { get; init; } = new();
+    public DateTimeOffset? ReputationCheckedAt { get; init; }
+    public NodeRatings Ratings { get; init; } = NodeRatings.Empty;
     public string IpStabilityAlert { get; init; } = "";
     public int ChildLeakCount { get; init; }
     public int HighRiskChildLeakCount { get; init; }

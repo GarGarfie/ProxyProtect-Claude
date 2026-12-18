@@ -13,7 +13,7 @@
 <p align="center"> 检测到代理中断、直连或网卡断开时禁止 Claude 联网，保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.8"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.9"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.9"></a>
 </p>
 
 <p align="center">
@@ -26,21 +26,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-Setup-1.1.9-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe.sha256">安装程序 SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip.sha256">SHA-256</a>） ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8">发行说明</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-Setup-1.1.9-win-x64.exe.sha256">安装程序 SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-1.1.9-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-1.1.9-win-x64.zip.sha256">SHA-256</a>） ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.9">发行说明</a>
 </p>
 
 ## 快速开始
 
-> **v1.1.8** 修复从托盘退出后图标可能残留的问题，减少退出时的等待。清理 Claude Desktop 残留子进程时，无法确认退出的进程会计入失败。
+> **v1.1.9** 新增节点详情与多来源评分。Claude 更新后可在首页查看版本差异、结束进程并重新核验。开启出口自动阻断后，复查失败会暂停联网。
 
 1. **安装或便携运行**
-   - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.1.8-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
+   - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.1.9-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
    - **安装目录** 默认为 `C:\Program Files\ProxyProtect-Claude`，也可在本地固定磁盘上新建专用目录，如 `D:\ProxyProtect-Claude`。升级默认沿用原目录。
-   - **便携版**：解压 `ProxyProtect-Claude-1.1.8-win-x64.zip`，运行 `app\ProxyProtect-Claude.exe`（首页可直接一键安装保护服务）。
+   - **便携版**：解压 `ProxyProtect-Claude-1.1.9-win-x64.zip`，运行 `app\ProxyProtect-Claude.exe`（首页可直接一键安装保护服务）。
 2. **自动识别或选择代理**：首次启动会自动探测运行中的代理；也可在「代理管理」点击 **「自动识别本机代理」**，或手动选择 5 种接入模式之一。
 3. **确认状态并启动**：待仪表盘显示绿色 **「已保护」** 后，点击右上角「启动 Claude」「启动 Claude Code」或「安全登录浏览器」即可。注意，未安装服务时仅能提供诊断服务，不会阻断直连。
 
@@ -55,6 +55,9 @@
 - **第三方应用保护** 在「设置 → 第三方应用保护」中按需勾选 Orca、Cursor 或 Windsurf。完全退出所选应用及其后台进程，待仪表盘显示「规则生效」后点击「通过代理启动」。规则会限制所列程序的所有模型、更新和本地连接。应用升级或专用端口变化后请重新检查。新路径在识别前可能联网，独立工具、WSL 和远程主机不在此范围内。域名提示来自 TCP 连接与本机 DNS 缓存的比对，共享 IP 可能误报。
 - **命令行工具 · Agent Harness** 在「设置 → 第三方应用保护」中切换到命令行工具，可选择 Hermes Agent、OpenCode CLI 或 Goose CLI。退出原来的会话并等待规则生效，点击「通过代理启动」选择项目文件夹。仅覆盖识别到的 Windows 专属程序路径。Hermes 需要能核实的独立 Python 运行时。共享 Python、Node.js、WSL、容器和外部工具不受这些规则保护。常见 npm 安装的 OpenClaw、Pi 仅提供识别提示。
 - **实时状态与 21 项网络检测**：仪表盘一屏查看出口地区、IP 与运营商、受保护组件、活跃连接、实时拦截日志及外连风险；「网络检测」包含本机快检、通道检测（含 STUN/WebRTC 和公网 IPv6 检查）与联网深检（出口交叉核验、证书劫持检查、异常自动断流）。
+- **节点详情** 可从侧栏或首页风险标签打开。程序会通过专用通道将出口 IP 发送给 proxycheck.io。点击「配置评分来源」填入个人密钥后，程序也会自动向所配置的 Scamalytics 或 AbuseIPDB 查询同一 IP，消耗相应额度。密钥保存在当前用户的 Windows 凭据管理器中。各来源独立显示，评分不代表账号被封的概率。
+- **Claude 更新后** 若首页提示重新核验，请保存工作，从托盘退出 Claude 并结束 Claude Code 会话。也可以点「结束所有 Claude 进程」。确认后，工具会强制结束当前用户会话中仍在运行且已核验的 Claude Desktop 和 Claude Code 进程，未保存的内容可能丢失。这个按钮也在「网络检测 → 保护状态与验证详情」中。
+- 进程退出后，工具会自动重新核验。如果 Claude 已完成更新但保护服务仍未接管，点击「重启保护服务」并确认管理员提示。等首页显示「已保护」后再启动 Claude。
 - **辅助工具**：内置独立配置的「安全登录浏览器」（禁用 QUIC、非代理 WebRTC 和扩展）、一键清理残留进程、先盘点后确认的桌面登录痕迹清理，以及自动检查更新。
 
 ## 支持范围与代理方法

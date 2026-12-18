@@ -82,7 +82,7 @@ internal static class ClaudePackage
         return end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsDesktopImage(string image)
+    internal static bool IsDesktopImage(string image)
     {
         if (IsMsixPath(image)) return true;
         if (!image.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase)) return false;

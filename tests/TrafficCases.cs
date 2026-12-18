@@ -231,25 +231,25 @@ internal static class TrafficCases
         Check(!Capture("", 0, 0, null, 0).Available, "unknown identity accepted");
         Check(Inspect("", 0, 0, null, 0, null).All(row => row.Level == "未知"), "missing app/permissions");
 
-        // Binary Decode + live OS check: PID 0 / PID 4 sockets must never be misclassified as OldWorker when workerPid == 0
+        // Isolate system sockets from any real MSIX Claude or worker connections on this PC.
         var v4Pid0 = new byte[4 + 24 * 2];
         BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(0, 4), 2);
         BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(4, 4), 6); // FIN_WAIT1, pid = 0
         BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(28, 4), 5); // ESTABLISHED, pid = 4
         BinaryPrimitives.WriteInt32LittleEndian(v4Pid0.AsSpan(48, 4), 4);
         var pid0Rows = new List<Connection>();
-        Decode(v4Pid0, false, p => IdentifyOwner(zeroScope, p, 0, false, null), pid0Rows);
-        Check(pid0Rows.Count == 0, "Decode + IdentifyOwner must ignore PID 0 and PID 4 sockets");
+        static Role UnexpectedOwner(int pid) => throw new InvalidOperationException($"System PID {pid} reached owner lookup");
+        Decode(v4Pid0, false, UnexpectedOwner, pid0Rows);
+        foreach (byte pid in new byte[] { 0, 4 })
+        {
+            bytes[56] = pid;
+            Decode(bytes, true, UnexpectedOwner, pid0Rows);
+        }
+        Check(pid0Rows.Count == 0 && !Evaluate(pid0Rows, 0, 0, null, 0).Unsafe,
+            "IPv4 and IPv6 system sockets alone must not make workerPid=0 unsafe");
 
         var liveZero = Capture(@"C:\__routeprotect_absent__\Claude.exe", 0, 0, null, 0);
         Check(liveZero.Available, "live OS Capture with workerPid=0 must remain available");
-        bool hostHasLiveWorker = System.Diagnostics.Process.GetProcessesByName("sing-box").Any(p =>
-        {
-            try { return string.Equals(Image(p.Id), GuardProtocol.Worker, StringComparison.OrdinalIgnoreCase); }
-            finally { p.Dispose(); }
-        });
-        if (!hostHasLiveWorker)
-            Check(!liveZero.Unsafe, "live OS Capture with workerPid=0 misclassified system/PID-0 sockets as Unsafe");
     }
 }
 

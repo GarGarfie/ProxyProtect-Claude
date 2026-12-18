@@ -33,10 +33,10 @@ internal interface ITunnel : IDisposable
     bool Healthy { get; }
     int Pid { get; }
     bool Exited => false;
-    string Location => "";
     string LastAsn => "";
     string LastOrg => "";
-    ExitIntelSnapshot LastIntel => new();
+    ExitMetadata? ExitFor(string ip) => new(LastAsn, LastOrg, "", new(), null);
+    NodeRatings RatingsFor(string ip) => NodeRatings.Empty;
     string LastTlsIssuer => "";
     string MitmWarning => "";
     int LastClaudeStatusCode => 0;
@@ -111,6 +111,7 @@ internal sealed class Session : IDisposable
     private IPAddress[] workerLocalIps = [];
     private string connection = "";
     private (string Ip,string Country) lastExit = ("","");
+    private bool exitLookupFailed;
     private bool lastBootGuard, bootGuardActive, eventsSubscribed;
     private long totalDrops, lastFetchedDrops = -1;
     private WfpDropEvent[] recentDrops = [];
@@ -138,8 +139,6 @@ internal sealed class Session : IDisposable
     internal bool HasNewDrops => guard.Connected && totalDrops != lastFetchedDrops;
     internal (long Total, WfpDropEvent[] Recent, bool Subscribed, bool BootGuard) EventsSnapshot() =>
         (totalDrops, recentDrops, eventsSubscribed, bootGuardActive);
-    internal (string Asn, string Org) LastExitNetwork() => (tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "");
-    internal ExitIntelSnapshot LastExitIntel() => tunnel?.LastIntel ?? new();
     internal int LastClaudeStatus() => tunnel?.LastClaudeStatusCode ?? 0;
     private bool IdentityOk => baseline is { Ok: true } &&
         string.Equals(environment.CurrentPackage() ?? "", baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
@@ -231,6 +230,7 @@ internal sealed class Session : IDisposable
             previousPid = !closingTunnel.Exited && closedPid > 4 ? closedPid : 0;
         connection = "";
         lastExit = ("","");
+        exitLookupFailed = false;
         upstream = null;
         upstreamPort = 0;
         upstreamMode = "direct";
@@ -313,16 +313,24 @@ internal sealed class Session : IDisposable
         ClaudeCodeRunning = ClaudePackage.CodeRunning()
     };
 
+    internal static string DesktopPackageVersion(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        var folder = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)));
+        return folder?.Split('_') is ["Claude", var version, ..] && Version.TryParse(version, out var parsed)
+            ? parsed.ToString() : "";
+    }
+
     private Dashboard Status(GuardState state, string reason, ProxySnapshot? candidate = null, GuardIssue issue = GuardIssue.None)
     {
-        if (location is { IsCompletedSuccessfully: true } && location.Result.Ip.Length > 0) lastExit = location.Result;
-        var display = lastExit;
-        string loc = tunnel?.Location is { Length: > 0 } resolved
+        var display = exitLookupFailed ? (Ip: "", Country: "") : lastExit;
+        var metadata = Live && display.Ip.Length != 0 ? tunnel?.ExitFor(display.Ip) : null;
+        string loc = metadata?.Location is { Length: > 0 } resolved
             ? resolved
             : (display.Item2.Length == 2 ? LocationFormatter.CountryName(display.Item2) : "");
         int allowedCode = baseline is { Ok: true } ? baseline.ClaudeCodeAllowed : discoveredCode.Count(b => b.SignatureValid);
         int invalidCode = baseline is { Ok: true } ? baseline.ClaudeCodeInvalid : discoveredCode.Count(b => !b.SignatureValid);
-        string asn = tunnel?.LastAsn ?? "", org = tunnel?.LastOrg ?? "";
+        string asn = metadata?.Asn ?? "", org = metadata?.Org ?? "";
         string asnTier = Live && (asn.Length > 0 || org.Length > 0) ? ExitPolicy.ClassifyAsn(asn, org) : "";
         int asnNum = Live ? ParseAsnNumber(asn) : 0;
         string asnOrg = Live ? org : "";
@@ -338,6 +346,7 @@ internal sealed class Session : IDisposable
             environment.ClaudeRunning())
         {
             Issue = issue,
+            LastKnownExit = exitLookupFailed ? lastExit : null,
             Connection = string.IsNullOrEmpty(connection) ? L10n.T("未观测", "Not observed", "Не наблюдалось") : connection,
             Alert = http403Alert,
             Location = Live ? loc : "",
@@ -345,7 +354,8 @@ internal sealed class Session : IDisposable
             ClaudeInstalled = baseline is { Ok: true }
                 ? !string.IsNullOrEmpty(baseline.ClaudePath)
                 : !string.IsNullOrEmpty(environment.CurrentPackage()),
-            ClaudeCodeRunning = environment.ClaudeCodeRunning(lastExtraPaths),
+            ClaudeCodeRunning = issue == GuardIssue.AppVerification
+                ? RecoveryCodeRunning() : environment.ClaudeCodeRunning(lastExtraPaths),
             ClaudeCodeAllowed = allowedCode,
             ClaudeCodeInvalid = invalidCode,
             ThirdPartySelection = baseline?.ThirdPartySelection,
@@ -357,6 +367,10 @@ internal sealed class Session : IDisposable
             AsnTier = asnTier,
             Asn = asnNum,
             AsnOrg = asnOrg,
+            ExitIntel = metadata?.Intel ?? new(),
+            ReputationCheckedAt = metadata?.CheckedAt,
+            Ratings = metadata != null && state is (GuardState.Protected or GuardState.Audit)
+                ? tunnel!.RatingsFor(display.Ip) : NodeRatings.Empty,
             DesktopPolicyActive = Live && desktopPolicyActive,
             MitmWarning = mitmWarning,
             NodeKey = candidate is null ? "" : EnvironmentStamp.Node(candidate),
@@ -373,6 +387,10 @@ internal sealed class Session : IDisposable
         return int.TryParse(span, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int num) && num > 0
             ? num : 0;
     }
+
+    // Native Code installations may run a versioned executable instead of claude.exe.
+    private bool RecoveryCodeRunning() => environment.ClaudeCodeRunning(
+        lastExtraPaths.Concat(discoveredCode.Select(c => c.Path)));
 
     private void RefreshCodeCache(Settings settings, string[] extraPaths)
     {
@@ -444,17 +462,28 @@ internal sealed class Session : IDisposable
 
     private void CheckExitPolicy(Settings settings)
     {
-        if (location is { IsCompletedSuccessfully: true } && location.Result.Ip.Length > 0)
-            lastExit = location.Result;
+        // Consume each completed lookup once. A pending probe may keep the last
+        // verified result, but an unsuccessful refresh must invalidate it.
+        if (location is { IsCompleted: true } completed)
+        {
+            location = null;
+            _ = completed.Exception;
+            exitLookupFailed = !completed.IsCompletedSuccessfully ||
+                !IPAddress.TryParse(completed.Result.Ip, out var ip) ||
+                !Tunnel.AcceptExitCountry(null, ip, completed.Result.Country);
+            if (!exitLookupFailed) lastExit = completed.Result;
+        }
         if (!settings.AutoBlockUnsafeExit) return;
         if (tunnel?.LastClaudeStatusCode == 403)
             throw new PolicyViolationError(L10n.T(
                 "出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。",
                 "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.",
                 "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
-        if (lastExit.Ip.Length == 0) return;
+        if (exitLookupFailed || lastExit.Ip.Length == 0)
+            throw new PolicyViolationError(L10n.T("出口风控已自动熔断：无法核对当前出口地区或 IP。", "Exit risk breaker triggered: unable to verify current exit country or IP.", "Сработала автоблокировка выхода: не удалось определить регион или IP выхода."));
+        var metadata = tunnel?.ExitFor(lastExit.Ip);
         var verdict = ExitPolicy.Evaluate(lastExit.Ip, lastExit.Country,
-            tunnel?.LastAsn ?? "", tunnel?.LastOrg ?? "",
+            metadata?.Asn ?? "", metadata?.Org ?? "",
             settings.AllowedCountries, settings.LockedExitIp, []);
         if (verdict.Violation)
             throw new PolicyViolationError(L10n.T("出口风控已自动熔断：", "Exit risk breaker triggered: ", "Сработала автоблокировка выхода: ") + verdict.Reason);
@@ -585,10 +614,24 @@ internal sealed class Session : IDisposable
                 {
                     if (nowTick >= nextIdentityCheck)
                         nextIdentityCheck = nowTick + 5000;
-                    return Unknown(L10n.T(
-                        "Claude 版本或安装路径已变化，请退出 Claude 并重新验证安装。",
-                        "Claude version or install path changed. Quit Claude and re-verify the installation.",
-                        "Версия или путь установки Claude изменились. Закройте Claude и повторите проверку."));
+                    if (baseline is not { Ok: true })
+                        return Unknown(L10n.T("未收到保护服务的有效响应，请检查服务状态。",
+                            "No valid response from the guard service. Check its status.",
+                            "Служба защиты не ответила. Проверьте её состояние."));
+                    var path = environment.CurrentPackage();
+                    RefreshCodeCache(settings, extraPaths);
+                    return new Dashboard(GuardState.Unknown, L10n.T(
+                        "当前 Claude 与保护服务记录的安装路径不一致。请先暂停使用，等待重新核验。",
+                        "The installed Claude path differs from the service record. Wait for verification before using Claude.",
+                        "Путь к Claude не совпадает с записью службы. Дождитесь проверки, прежде чем использовать Claude."),
+                        "", "", "", "", DateTime.Now, false, false, false, environment.ClaudeRunning())
+                    {
+                        Issue = GuardIssue.AppUpdate,
+                        InstalledDesktopVersion = DesktopPackageVersion(path),
+                        ServiceDesktopVersion = DesktopPackageVersion(baseline.ClaudePath),
+                        ClaudeInstalled = !string.IsNullOrEmpty(path),
+                        ClaudeCodeRunning = RecoveryCodeRunning()
+                    };
                 }
                 nextIdentityCheck = 0;
             }
@@ -626,6 +669,7 @@ internal sealed class Session : IDisposable
             if (baseline!.Code == "Unverified")
             {
                 await Deny(extraPaths, settings.BootGuard);
+                RefreshCodeCache(settings, extraPaths);
                 return Status(guard.Connected && IdentityOk ? GuardState.Blocked : GuardState.Unknown,
                     L10n.T(
                         "保护服务未能核验 Claude Desktop。请确认已安装 Anthropic 官方版本，并检查后台保护服务。",
@@ -780,7 +824,6 @@ internal sealed class Session : IDisposable
                         throw new PolicyViolationError(L10n.T("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。", "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.", "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
                     if (exit.Ip.Length == 0 || exit.Country.Length != 2)
                         throw new PolicyViolationError(L10n.T("出口风控已自动熔断：无法核对当前出口地区或 IP。", "Exit risk breaker triggered: unable to verify current exit country or IP.", "Сработала автоблокировка выхода: не удалось определить регион или IP выхода."));
-                    lastExit = exit;
                     CheckExitPolicy(settings);
                 }
                 var latest = await environment.Read(settings, ct);
@@ -795,7 +838,10 @@ internal sealed class Session : IDisposable
                 Volatile.Write(ref nextProbe, clock() + 30000);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
                 if (!settings.AutoBlockUnsafeExit)
+                {
                     location = tunnel.Lookup();
+                    CheckExitPolicy(settings);
+                }
             }
             else
             {
@@ -851,12 +897,8 @@ internal sealed class Session : IDisposable
                     bool confirm = previousProbe is ProbeResult.Timeout or ProbeResult.Transport;
                     probe = tunnel!.Probe(CancellationToken.None, confirm);
                     Volatile.Write(ref nextProbe, clock() + 30000);
-                    if (netChanged || (previousProbe == ProbeResult.Ok && location?.IsCompleted != false))
+                    if (netChanged || (previousProbe == ProbeResult.Ok && location is null))
                         location = tunnel.Lookup();
-                }
-                else if (location is null)
-                {
-                    location = tunnel!.Lookup();
                 }
                 CheckExitPolicy(settings);
                 SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);

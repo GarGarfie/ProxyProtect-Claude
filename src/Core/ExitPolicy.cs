@@ -624,8 +624,10 @@ public static class ExitPolicy
             redTag = L10n.T("TLS 证书异常", "TLS Interception", "Перехват TLS");
         else if (intel?.Tor == true || intel?.Compromised == true)
             redTag = L10n.T("高危风险 IP", "Compromised / Tor IP", "Опасный IP");
-        else if ((intel?.AbuseCount ?? 0) >= 5 || (intel?.RiskScore ?? 0) >= 85)
-            redTag = L10n.T("不良记录较多", "Poor Reputation", "Плохая репутация");
+        else if (intel?.AbuseCount is >= 5)
+            redTag = L10n.T("滥用记录较多", "Multiple Abuse Reports", "Много жалоб");
+        else if (intel?.RiskScore is >= 85)
+            redTag = L10n.T("第三方风险分高", "High IP Risk Score", "Высокий балл риска IP");
 
         if (redTag is not null)
         {
@@ -640,10 +642,12 @@ public static class ExitPolicy
                 amberTag = L10n.T("广播/非原生 IP", "Non-Native / Broadcast", "Ненативный IP");
             else if (effectiveTier == TierHighRiskDatacenter)
                 amberTag = L10n.T("共享机房", "Shared Datacenter", "Массовый ДЦ");
-            else if ((intel?.AbuseCount is >= 1 and < 5) || (intel?.RiskScore is >= 50 and < 85) || intel?.Scraper == true)
+            else if ((intel?.AbuseCount is >= 1 and < 5) || (intel?.RiskScore is >= 50 and < 85))
                 amberTag = L10n.T("纯净度存疑", "Mixed Purity", "Сомнительная чистота");
+            else if (intel?.Scraper == true)
+                amberTag = L10n.T("IP 爬虫标签", "Scraper IP Label", "Метка «Скрапер»");
             else if (intel?.Proxy == true || intel?.Vpn == true)
-                amberTag = L10n.T("公开代理标记", "Flagged VPN/Proxy", "Метка VPN/прокси");
+                amberTag = L10n.T("VPN/代理标记", "Flagged VPN/Proxy", "Метка VPN/прокси");
             else if (!string.IsNullOrWhiteSpace(geoVelocityAlert) || ipStabilityWarning)
                 amberTag = L10n.T("出口频繁变动", "Unstable Exit", "Частая смена IP");
 
@@ -652,20 +656,26 @@ public static class ExitPolicy
                 level = NodeSuitabilityLevel.Caution;
                 badge = L10n.T($"谨慎使用 · {amberTag}", $"Use with Caution · {amberTag}", $"С осторожностью · {amberTag}");
             }
+            else if (intel is not { HasProfile: true })
+            {
+                // Show a neutral assessment until third-party data is available.
+                level = NodeSuitabilityLevel.Unknown;
+                badge = L10n.T("IP 信誉未评估", "IP Reputation Unassessed", "Репутация IP не оценена");
+            }
             else
             {
                 // Tier 1: Optimal (Mint Green) vs Tier 2: Good (Soft Teal)
-                bool isIspOrRes = intel?.NetworkType is "Residential" or "Wireless" or "Business" ||
+                bool isIspOrRes = intel.NetworkType is "Residential" or "Wireless" or "Business" ||
                     (effectiveTier == TierResidentialIsp && !isHostingSignal);
                 if (isIspOrRes)
                 {
-                    string greenTag = intel?.NetworkType switch
+                    string greenTag = intel.NetworkType switch
                     {
                         "Business" => hasRawGeo
                             ? L10n.T("原生商宽", "Native Business ISP", "Нативный бизнес-ISP")
                             : L10n.T("企业/ISP", "Business / ISP", "Бизнес / ISP"),
                         "Wireless" => L10n.T("原生移动网络", "Native Wireless", "Мобильный ISP"),
-                        _ => intel is { HasProfile: true } && hasRawGeo
+                        _ => hasRawGeo
                             ? L10n.T("原生住宅", "Native Residential", "Нативный резидентный")
                             : L10n.T("住宅/ISP", "Residential / ISP", "Резидентный / ISP")
                     };
@@ -674,11 +684,7 @@ public static class ExitPolicy
                 }
                 else
                 {
-                    string tealTag = intel is { HasProfile: true }
-                        ? L10n.T("纯净机房", "Clean Datacenter", "Чистый ДЦ")
-                        : effectiveTier == TierCommercialDatacenter
-                            ? L10n.T("商业机房", "Commercial Cloud", "Облачный ДЦ")
-                            : L10n.T("常规节点", "Standard Node", "Обычный узел");
+                    string tealTag = L10n.T("纯净机房", "Clean Datacenter", "Чистый ДЦ");
                     level = NodeSuitabilityLevel.Good;
                     badge = L10n.T($"可以使用 · {tealTag}", $"Usable · {tealTag}", $"Допустимо · {tealTag}");
                 }
@@ -730,15 +736,15 @@ public static class ExitPolicy
         // 2. Native Geo Consistency
         string line2Body = hasRawGeo
             ? (geoMismatch
-                ? L10n.T($"广播/非原生 IP（Claude 识别 {claudeCode} ≠ IP 库 {rawGeo}）",
-                    $"Non-native / broadcast IP (Claude {claudeCode} ≠ GeoDB {rawGeo})",
-                    $"Ненативный IP (Claude {claudeCode} ≠ GeoDB {rawGeo})")
-                : L10n.T($"原生一致（Claude {claudeCode} / IP 库 {rawGeo}）",
-                    $"Native match (Claude {claudeCode} / GeoDB {rawGeo})",
-                    $"Совпадает (Claude {claudeCode} / GeoDB {rawGeo})"))
-            : L10n.T($"仅观测到 Claude 地区 {claudeCode}（IP 库暂未返回归属）",
-                $"Observed Claude {claudeCode} only (GeoDB country unavailable)",
-                $"Только регион Claude {claudeCode} (данные GeoDB недоступны)");
+                ? L10n.T($"地区不一致（实测出口 {claudeCode} ≠ IP 库 {rawGeo}）",
+                    $"Region mismatch (observed {claudeCode} ≠ GeoDB {rawGeo})",
+                    $"Регионы различаются (выход {claudeCode} ≠ GeoDB {rawGeo})")
+                : L10n.T($"地区一致（实测出口 {claudeCode} / IP 库 {rawGeo}）",
+                    $"Region match (observed {claudeCode} / GeoDB {rawGeo})",
+                    $"Регионы совпадают (выход {claudeCode} / GeoDB {rawGeo})"))
+            : L10n.T($"实测出口 {claudeCode}（IP 库暂未返回归属）",
+                $"Observed exit {claudeCode} (GeoDB country unavailable)",
+                $"Регион выхода {claudeCode} (данные GeoDB недоступны)");
 
         // 3. Network Type & ASN
         string netTypeLabel = intel?.NetworkType switch
@@ -760,29 +766,32 @@ public static class ExitPolicy
 
         // 4. IP Purity & Abuse History
         string line4Body;
-        if (intel is { HasProfile: true })
+        var flags = new List<string>();
+        if (intel?.Tor == true) flags.Add("Tor");
+        if (intel?.Compromised == true) flags.Add(L10n.T("失陷", "Compromised", "Компрометация"));
+        if (intel?.Scraper == true) flags.Add(L10n.T("爬虫", "Scraper", "Скрапер"));
+        if (intel?.Vpn == true) flags.Add("VPN");
+        if (intel?.Proxy == true) flags.Add(L10n.T("代理", "Proxy", "Прокси"));
+        if (intel is not null && (intel.HasProfile || flags.Count > 0 || intel.RiskScore.HasValue || intel.AbuseCount.HasValue))
         {
-            var flags = new List<string>();
-            if (intel.Tor == true) flags.Add("Tor");
-            if (intel.Compromised == true) flags.Add(L10n.T("失陷", "Compromised", "Компрометация"));
-            if (intel.Scraper == true) flags.Add(L10n.T("爬虫", "Scraper", "Скрапер"));
-            if (intel.Vpn == true) flags.Add("VPN");
-            if (intel.Proxy == true) flags.Add(L10n.T("公开代理", "Proxy", "Прокси"));
-
-            var purityParts = new List<string>();
+            var purityParts = new List<string> { "proxycheck.io" };
             purityParts.Add(flags.Count > 0
-                ? L10n.T($"命中标记：{string.Join("、", flags)}", $"Flags: {string.Join(", ", flags)}", $"Метки: {string.Join(", ", flags)}")
-                : L10n.T("无高危/代理标记", "No high-risk or proxy flags", "Без опасных меток"));
+                ? L10n.T($"出口 IP 标签「{string.Join("」「", flags)}」",
+                    $"IP labels “{string.Join("”, “", flags)}”", $"Метки IP «{string.Join("», «", flags)}»")
+                : L10n.T("未返回风险标签", "No risk labels returned", "Метки риска не получены"));
             if (intel.RiskScore is int risk)
-                purityParts.Add(L10n.T($"风险分 {risk}/100（分数越高风险越大）",
-                    $"Risk {risk}/100 (higher means greater risk)", $"Риск {risk}/100 (чем выше балл, тем выше риск)"));
+                purityParts.Add(L10n.T($"IP 风险分 {risk}/100（分数越高风险越大）",
+                    $"IP risk {risk}/100 (higher means greater risk)", $"Риск IP {risk}/100 (чем выше балл, тем выше риск)"));
             if (intel.AbuseCount is long abuse)
-                purityParts.Add(L10n.T($"滥用记录 {abuse} 次", $"Abuse reports: {abuse}", $"Жалобы: {abuse}"));
-            line4Body = string.Join(L10n.T("，", ", ", ", "), purityParts);
+                purityParts.Add(L10n.T($"滥用记录 {abuse} 次", $"Abuse reports — {abuse}", $"Жалоб на IP — {abuse}"));
+            line4Body = string.Join(" · ", purityParts);
+            if (intel.Scraper == true) line4Body += L10n.T("。", ".", ".") + ScraperNote;
         }
         else
         {
-            line4Body = L10n.T("暂未获取到第三方 IP 纯净度画像", "Third-party IP purity profile unavailable", "Профиль чистоты IP недоступен");
+            line4Body = L10n.T("暂无此出口 IP 的第三方信誉数据。可在网络检测中手动运行第 22 项「IP 信誉查询」。",
+                "No third-party reputation data for this exit IP. Run check 22 (IP Reputation Check) for details.",
+                "Нет сторонних данных о репутации этого IP. Запустите проверку № 22 «Проверка репутации IP».");
         }
 
         // 5. Exit Stability
@@ -806,6 +815,10 @@ public static class ExitPolicy
             new(L10n.T("出口稳定性", "Exit Stability", "Стабильность выхода"), line5Body)
         ];
     }
+
+    internal static string ScraperNote => L10n.T("「爬虫」标签无法证明本机运行过爬虫。",
+        " The scraper label alone cannot establish whether this device ran a scraper.",
+        " Метка «Скрапер» не доказывает, что на этом устройстве запускали скрапер.");
 
     private static string CanonicalCountry(string? country)
     {

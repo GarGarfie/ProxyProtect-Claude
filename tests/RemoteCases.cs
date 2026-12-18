@@ -79,8 +79,21 @@ internal static class RemoteCases
         handler.Ip = "8.8.8.8";
         handler.Profile = """{"network":{},"detections":{}}""";
         Assert((await Check("22")).Level == "未知" && handler.Queries == 2, "stale profile or false negative");
-        handler.Ip = "1.1.1.1";
-        Assert((await Check("13")).Level == "未知" && handler.Queries == 3, "must recheck after exit change");
+        foreach (var payload in new[]
+        {
+            handler.Profile,
+            """{"detections":{},"attack_history":null}""",
+            """{"detections":{"risk":150,"proxy":"false"},"attack_history":null}"""
+        })
+        {
+            using var blank = System.Text.Json.JsonDocument.Parse(payload);
+            var intel = RemoteChecks.ExtractExitIntel(blank.RootElement);
+            var rating = ExitPolicy.EvaluateSuitability(handler.Ip, "US", "", "", 200, "", intel, "", false);
+            Assert(!intel.HasProfile && intel.AbuseCount is null && intel.RiskScore is null &&
+                rating.Level == NodeSuitabilityLevel.Unknown, "missing or invalid detections cannot imply a clean IP");
+        }
+        handler.Ip = "1.1.1.2";
+        Assert((await Check("13")).Level == "未知" && handler.Queries == 3, "must recheck for an unseen exit IP");
         handler.Ip = "9.9.9.9";
         handler.Profile = """
             {"network":{"asn":"AS9009","provider":"M247 Europe S.R.L.","type":"Hosting"},
@@ -90,8 +103,8 @@ internal static class RemoteCases
         var v3Net = await Check("13");
         Assert(v3Net.Level == "信息" && v3Net.Detail.Contains("Japan") && v3Net.Detail.Contains("Tokyo")
             && v3Net.Detail.Contains("M247 Europe S.R.L.") && v3Net.Detail.Contains("AS9009") && handler.Queries == 4
-            && cache.LastLocation == "日本 · 东京",
-            "proxycheck v3 location fields, LastLocation and ISP with digits and dots");
+            && cache.LastLocation == "" && !cache.LastIntel.HasProfile,
+            "manual v3 location and ISP labels must not choose the live exit");
         var v3Rep = await Check("22");
         Assert(handler.Queries == 4 && v3Rep.Level == "信息" && v3Rep.Detail.Contains("0 次")
             && v3Rep.Detail.Contains("托管 是") && v3Rep.Detail.Contains("VPN 否"),
@@ -123,12 +136,14 @@ internal static class RemoteCases
         var v6Net = await Check("13");
         Assert(handler.Queries == 7 && v6Net.Level == "信息" && v6Net.Detail.Contains("IPv6 2606:4700:4700::1111")
             && v6Net.Detail.Contains("United States") && v6Net.Detail.Contains("San Jose")
-            && v6Net.Detail.Contains("Cloudflare, Inc.") && cache.LastLocation == "美国 · 圣何塞",
-            "IPv6 proxycheck v3 GET query and LastLocation");
+            && v6Net.Detail.Contains("Cloudflare, Inc.") && cache.LastLocation == "",
+            "IPv6 proxycheck v3 GET query must not choose the live exit");
         var v6Rep = await Check("22");
         Assert(handler.Queries == 7 && v6Rep.Level == "信息" && v6Rep.Detail.Contains("IPv6 2606:4700:4700::1111")
-            && v6Rep.Detail.Contains("0 次") && v6Rep.Source.Contains("30 秒内同出口结果"),
+            && v6Rep.Detail.Contains("0 次") && v6Rep.Source.Contains("同一出口的缓存"),
             "IPv6 shared cached query for 13 and 22");
+
+        await TestExitProfileCache();
 
         Assert(LocationFormatter.Format("TW", null, null, "Hsinchu") == "台湾 · 新竹市", "TW Hsinchu");
         Assert(LocationFormatter.Format("SG", "Singapore", "Singapore", "Singapore") == "新加坡", "SG dedupe");
@@ -232,11 +247,109 @@ internal static class RemoteCases
         }
     }
 
+    private static async Task TestExitProfileCache()
+    {
+        using var handler = new Fixture();
+        using var client = new HttpClient(handler);
+        var now = DateTimeOffset.UtcNow;
+        var details = new RemoteChecks.ExitDetails(() => now);
+        var a = IPAddress.Parse(handler.Ip);
+        var b = IPAddress.Parse("8.8.8.8");
+        Task<Finding> Inspect(string id) => RemoteChecks.Inspect(id, client, details, default);
+
+        await details.ResolveLocation(a, "AU", client, default);
+        Assert(handler.Queries == 1 && details.LastAsn == "AS13335" && details.LastIntel.AbuseCount == 3,
+            "first exit lookup automatically retrieves network and reputation data");
+        var first = await Inspect("13");
+        Assert(handler.Queries == 1 && first.Source.Contains("缓存"),
+            "manual check reuses the automatic lookup for the same IP");
+        var originalLocation = details.LastLocation;
+        now = now.AddMinutes(4);
+        var hits = await Task.WhenAll(Inspect("22"), Inspect("13"), Inspect("22"));
+        Assert(handler.Queries == 1 && first.CheckedAt.HasValue && hits.All(f =>
+            f.Source.Contains("缓存") && f.Stamp().CheckedAt == first.CheckedAt && f.Stamp().ExpiresAt == first.ExpiresAt),
+            "same and alternate cached checks keep the original timestamps and provenance");
+        handler.Ip = b.ToString();
+        handler.Profile = """
+            {"network":{"asn":"AS15169","provider":"Example ISP"},"location":{"country_code":"US"},
+             "detections":{"scraper":true,"proxy":true,"risk":100},"attack_history":null}
+            """;
+        var other = await Inspect("22");
+        Assert(other.Level == "信息" && other.Detail.Contains("IP 风险分 100/100") &&
+            other.Detail.Contains("滥用记录 0 次") && other.Detail.Contains("爬虫标签 是") &&
+            other.Detail.Contains("代理 是") && other.Detail.Contains("无法证明本机"),
+            "manual reputation must separate score, IP labels, and abuse history");
+        Assert(handler.Queries == 2 && other.Detail.Contains(handler.Ip) && details.LastAsn == "AS13335"
+            && details.LastOrg == "" && details.LastLocation == originalLocation && details.LastIntel.AbuseCount == 3
+            && details.LastIntel.RiskScore is null, "a different manual exit cannot overwrite the dashboard");
+        await details.ResolveLocation(b, "US", client, default);
+        Assert(handler.Queries == 2 && details.LastAsn == "AS15169" && details.LastIntel.RiskScore == 100,
+            "dashboard may reuse the matching manual result without a new request");
+        Assert(details.ForAddress(a.ToString()) is null && details.ForAddress(b.ToString()) is
+            { Asn: "AS15169", Intel.RiskScore: 100, CheckedAt: { } at } && at == now,
+            "node details snapshot must match the verified IP and the provider observation time");
+        await details.ResolveLocation(a, "AU", client, default);
+        Assert(handler.Queries == 2 && details.LastAsn == "AS13335" && details.LastOrg == ""
+            && details.LastIntel.RiskScore is null, "returning to a prior IP restores only its own metadata");
+        now = now.AddMinutes(2);
+        handler.Ip = a.ToString();
+        await details.ResolveLocation(a, "AU", client, default);
+        Assert(handler.Queries == 2, "the periodic check never refreshes successful profiles solely due to age");
+        var refreshed = await Inspect("13");
+        Assert(handler.Queries == 3 && refreshed.CheckedAt == now.LocalDateTime && !refreshed.Source.Contains("缓存"),
+            "an explicit check may refresh expired data");
+
+        var freshTunnel = new RemoteChecks.ExitDetails(() => now);
+        await freshTunnel.ResolveLocation(a, "AU", client, default);
+        var rep = await RemoteChecks.Inspect("22", client, freshTunnel, default);
+        Assert(handler.Queries == 4 && rep.Source.Contains("缓存"),
+            "separate tunnel has an independent cache shared by automatic and manual requests");
+
+        handler.Ip = b.ToString();
+        handler.NetworkCode = 503;
+        await freshTunnel.ResolveLocation(b, "GB", client, default);
+        await freshTunnel.ResolveLocation(b, "GB", client, default);
+        var unavailable = await RemoteChecks.Inspect("13", client, freshTunnel, default);
+        Assert(handler.Queries == 5 && unavailable.Level == "未知" && freshTunnel.LastAsn == ""
+            && freshTunnel.LastOrg == "" && !freshTunnel.LastIntel.HasProfile
+            && freshTunnel.LastLocation == LocationFormatter.CountryName("GB"),
+            "failure clears other-IP data and prevents immediate background and manual retries");
+        now = now.AddMinutes(5);
+        handler.NetworkCode = 429;
+        handler.RetryAfterSeconds = 600;
+        await freshTunnel.ResolveLocation(b, "GB", client, default);
+        now = now.AddMinutes(6);
+        handler.NetworkCode = 200;
+        var c = IPAddress.Parse("1.1.1.2");
+        handler.Ip = c.ToString();
+        await freshTunnel.ResolveLocation(c, "FR", client, default);
+        var limited = await RemoteChecks.Inspect("22", client, freshTunnel, default);
+        Assert(handler.Queries == 6 && limited.Level == "未知" && !freshTunnel.LastIntel.HasProfile,
+            "Retry-After is honored across exit changes and diagnostic types");
+        now = now.AddMinutes(4);
+        await freshTunnel.ResolveLocation(c, "FR", client, default);
+        Assert(handler.Queries == 7 && freshTunnel.LastIntel.RiskScore == 100, "service recovers after cooldown");
+
+        var incomplete = new RemoteChecks.ExitDetails(() => now);
+        handler.Profile = """{"detections":{},"attack_history":null}""";
+        await incomplete.ResolveLocation(c, "FR", client, default);
+        now = now.AddMinutes(4);
+        await incomplete.ResolveLocation(c, "FR", client, default);
+        var unknown = await RemoteChecks.Inspect("22", client, incomplete, default);
+        Assert(handler.Queries == 8 && unknown.Level == "未知" && unknown.Detail.Contains("第三方滥用记录 未知"),
+            "an empty response does not imply zero reports or trigger repeated calls");
+        now = now.AddMinutes(1);
+        handler.Profile = """{"detections":{"risk":100},"attack_history":null}""";
+        await incomplete.ResolveLocation(c, "FR", client, default);
+        Assert(handler.Queries == 9 && incomplete.LastIntel is { RiskScore: 100, AbuseCount: 0 },
+            "empty responses must not suppress valid reputation data for the lifetime of the tunnel");
+    }
+
     // These tests must never open a socket, even if a URL changes.
     private sealed class Fixture : HttpMessageHandler
     {
         public string Ip = "1.1.1.1", Trace = "h=claude.ai\nip=1.1.1.1\n";
-        public int Code = 200, Queries;
+        public int Code = 200, Queries, NetworkCode = 200, RetryAfterSeconds;
         public bool Challenge;
         public string Status = """{"page":{"updated_at":"2026-12-13T02:00:00Z"},"status":{"indicator":"major"}}""";
         public string Profile = """
@@ -258,6 +371,13 @@ internal static class RemoteCases
                     Assert(request.Method == HttpMethod.Get && request.Content == null,
                         "unexpected request to reputation service");
                     Queries++;
+                    if (NetworkCode != 200)
+                    {
+                        var failure = new HttpResponseMessage((HttpStatusCode)NetworkCode);
+                        if (RetryAfterSeconds > 0)
+                            failure.Headers.RetryAfter = new(TimeSpan.FromSeconds(RetryAfterSeconds));
+                        return Task.FromResult(failure);
+                    }
                     body = "{\"status\":\"ok\",\"" + Ip + "\":" + Profile + "}";
                     break;
                 case "https://claude.ai/":

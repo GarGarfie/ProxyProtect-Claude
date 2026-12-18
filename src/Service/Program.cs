@@ -17,9 +17,8 @@ internal sealed class GuardService : ServiceBase
     private readonly CancellationTokenSource stop = new();
     private readonly SemaphoreSlim packageWake = new(0, 1);
     private readonly object stateSync = new();
-    private readonly object codeCacheSync = new();
+    private readonly object codePathsSync = new();
     private readonly object watcherSync = new();
-    private readonly Dictionary<string, (long Ticks, long Length, bool Valid)> codeCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileSystemWatcher> watchers = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> appliedCodeDeny = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> appliedCodeAllow = new(StringComparer.OrdinalIgnoreCase);
@@ -143,7 +142,7 @@ internal sealed class GuardService : ServiceBase
     }
 
     private static readonly object DesktopSigCacheSync = new();
-    private static readonly Dictionary<string, (long Ticks, long Length, bool Valid)> DesktopSigCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, (long Ticks, long Length)> DesktopSigCache = new(StringComparer.OrdinalIgnoreCase);
 
     private static bool VerifyDesktopSignatureCached(string path, bool msixColdChainFallback)
     {
@@ -163,12 +162,15 @@ internal sealed class GuardService : ServiceBase
         {
             if (DesktopSigCache.TryGetValue(key, out var cached) &&
                 cached.Ticks == ticks && cached.Length == len)
-                return cached.Valid;
+                return true;
         }
 
         bool valid = msixColdChainFallback
             ? ClaudeCode.IsSafeLocalFile(path) && ClaudeCode.VerifyAnthropicSignature(path, allowMsixColdChainFallback: true).Valid
             : ClaudeCode.IsValidAnthropicDesktopExe(path);
+        // The inner verifier limits retries on transient trust failures. A second
+        // permanent negative cache here would prevent recovery until service restart.
+        if (!valid) return false;
 
         try
         {
@@ -178,13 +180,16 @@ internal sealed class GuardService : ServiceBase
             lock (DesktopSigCacheSync)
             {
                 if (DesktopSigCache.Count >= 16) DesktopSigCache.Clear();
-                DesktopSigCache[key] = (ticks, len, valid);
+                DesktopSigCache[key] = (ticks, len);
             }
         }
         catch { return false; }
 
-        return valid;
+        return true;
     }
+
+    internal static bool NeedsSignedAdoption(string current, string discovered, bool stale) =>
+        !string.IsNullOrEmpty(discovered) && (stale || !string.Equals(discovered, current, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsValidSignedDesktop(string path)
     {
@@ -514,19 +519,7 @@ internal sealed class GuardService : ServiceBase
         {
             throw new InvalidDataException("Claude package identity changed.");
         }
-        var initialCode = ClaudeCode.Discover(ownerProfile, null, owner);
-        List<string> denyCode = [], allowCode = [];
-        foreach (var item in initialCode)
-        {
-            denyCode.Add(item.Path);
-            if (item.SignatureValid) allowCode.Add(item.Path);
-            try
-            {
-                var fi = new FileInfo(item.Path);
-                if (fi.Exists) codeCache[item.Path] = (fi.LastWriteTimeUtc.Ticks, fi.Length, item.SignatureValid);
-            }
-            catch { }
-        }
+        var (denyCode, allowCode) = ScanClaudeCode();
         appliedCodeDeny.UnionWith(denyCode);
         appliedCodeAllow.UnionWith(allowCode);
         claudeCodeAllowedCount = allowCode.Count;
@@ -700,7 +693,7 @@ internal sealed class GuardService : ServiceBase
     private (List<string> Deny, List<string> Allow) ScanClaudeCode(string[]? extra = null)
     {
         string[] activeExtra;
-        lock (codeCacheSync)
+        lock (codePathsSync)
         {
             if (extra is not null)
                 extraCodePaths = ClaudeCode.ParseExtraPaths(string.Join('\n', extra));
@@ -708,44 +701,19 @@ internal sealed class GuardService : ServiceBase
         }
 
         var candidates = ClaudeCode.EnumerateCandidates(ownerProfile, activeExtra, owner).Select(x => x.Path);
+        // The shared verifier caches by file identity and retries transient trust failures.
+        // Caching a second verdict here would keep unchanged binaries blocked after recovery.
+        return ClassifyClaudeCode(candidates, static path => ClaudeCode.VerifyAnthropicSignature(path).Valid);
+    }
+
+    internal static (List<string> Deny, List<string> Allow) ClassifyClaudeCode(
+        IEnumerable<string> candidates, Func<string, bool> signatureValid)
+    {
         List<string> deny = [], allow = [];
         foreach (var path in candidates)
         {
-            FileInfo fi;
-            try
-            {
-                fi = new FileInfo(path);
-                if (!fi.Exists) continue;
-            }
-            catch { continue; }
-
-            long ticks = fi.LastWriteTimeUtc.Ticks;
-            long len = fi.Length;
-            bool valid = false;
-            bool hit = false;
-            lock (codeCacheSync)
-            {
-                if (codeCache.TryGetValue(path, out var cached) && cached.Ticks == ticks && cached.Length == len)
-                {
-                    valid = cached.Valid;
-                    hit = true;
-                }
-            }
-            if (!hit)
-            {
-                valid = ClaudeCode.VerifyAnthropicSignature(path).Valid;
-                try
-                {
-                    var after = new FileInfo(path);
-                    if (!after.Exists || after.LastWriteTimeUtc.Ticks != ticks || after.Length != len)
-                        valid = false;
-                    else
-                        lock (codeCacheSync) codeCache[path] = (ticks, len, valid);
-                }
-                catch { valid = false; }
-            }
             deny.Add(path);
-            if (valid) allow.Add(path);
+            if (signatureValid(path)) allow.Add(path);
         }
         return (deny, allow);
     }
@@ -842,12 +810,14 @@ internal sealed class GuardService : ServiceBase
                 string currentApp;
                 bool currentIsMsix;
                 bool currentSignedMode;
+                bool currentStale;
                 lock (stateSync)
                 {
                     if (suspended) continue;
                     currentApp = app;
                     currentIsMsix = isMsixApp;
                     currentSignedMode = signedMode;
+                    currentStale = stale;
                 }
 
                 if (string.IsNullOrEmpty(currentApp))
@@ -880,7 +850,7 @@ internal sealed class GuardService : ServiceBase
                         }
                     }
                     else if (found is { Path: var foundPath, IsMsix: var foundIsMsix } &&
-                        !string.Equals(foundPath, currentApp, StringComparison.OrdinalIgnoreCase))
+                        NeedsSignedAdoption(currentApp, foundPath, currentStale))
                     {
                         bool sigOk = IsValidSignedDesktop(foundPath);
 
@@ -894,6 +864,9 @@ internal sealed class GuardService : ServiceBase
                             if (sigOk && File.Exists(foundPath))
                             {
                                 guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
+                                // A transient scan failure also invalidates an unchanged path.
+                                // Only leave the stale state after validating the rebuilt rules.
+                                if (!guard.Check()) throw new InvalidOperationException("Desktop block rules unavailable.");
                                 events?.SyncSubscription(guard.ProtectedAppIds());
                                 desktopGeneration++;
                                 app = foundPath;

@@ -14,6 +14,8 @@ public sealed record Finding(string Id, string Level, string Detail, string Sour
     public bool Stale => ExpiresAt is { } time && time <= DateTime.Now;
     internal Finding Stamp()
     {
+        // A cached result keeps its original observation time and expiry.
+        if (CheckedAt.HasValue && ExpiresAt.HasValue) return this;
         var now = DateTime.Now;
         return this with { CheckedAt = now, ExpiresAt = now.AddSeconds(CheckCatalog.Lifetime(Id)) };
     }

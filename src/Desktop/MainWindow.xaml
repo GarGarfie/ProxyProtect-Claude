@@ -8,6 +8,18 @@
         TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <Geometry x:Key="NodeIcon">M12,2 A10,10 0 1 1 11.99,2 Z M2,12 H22 M12,2 C5,7 5,17 12,22 C19,17 19,7 12,2 Z</Geometry>
+        <Style x:Key="ExitLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#B6D8DD"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="ExitValue" TargetType="TextBlock" BasedOn="{StaticResource ExitLabel}">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,3,0,0"/>
+        </Style>
         <Style x:Key="GuideToggle" TargetType="ToggleButton">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="MinHeight" Value="0"/>
@@ -194,6 +206,7 @@
                 </StackPanel>
                 <StackPanel>
                     <RadioButton x:Name="HomeNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavHome}" Tag="{StaticResource GridIcon}" Checked="Navigate"/>
+                    <RadioButton x:Name="NodeNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavNode}" Tag="{StaticResource NodeIcon}" Checked="Navigate"/>
                     <RadioButton x:Name="ProxyNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavProxy}" Tag="{StaticResource RouteIcon}" Checked="Navigate"/>
                     <RadioButton x:Name="CheckNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavCheck}" Tag="{StaticResource HealthIcon}" Checked="Navigate"/>
                     <RadioButton x:Name="LogNav" Style="{StaticResource Navigation}" Content="{DynamicResource S_NavLog}" Tag="{StaticResource ClockIcon}" Checked="Navigate"/>
@@ -320,6 +333,19 @@
                                     <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" Foreground="{StaticResource Ink}" Text="{DynamicResource S_ServiceSetupDesc}"/>
                                 </StackPanel>
                             </DockPanel>
+                        </Border>
+                        <Border x:Name="RecoveryPanel" Visibility="Collapsed" Style="{StaticResource Card}" BorderBrush="#EACB93"
+                                Padding="18,15" Margin="0,0,0,12" Background="#FFFAF1">
+                            <StackPanel>
+                                <TextBlock x:Name="RecoveryTitle" Style="{StaticResource Title}" Foreground="#78410A" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="RecoveryVersions" FontWeight="SemiBold" Foreground="#795328" FontSize="13" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                <TextBlock x:Name="RecoveryHelp" Style="{StaticResource Note}" Foreground="#654A2B" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                <WrapPanel>
+                                    <Button x:Name="EndClaude" Content="{DynamicResource S_EndClaude}" Click="EndClaudeClicked" MinHeight="30" Padding="12,6" Margin="0,10,10,0"/>
+                                    <Button x:Name="RestartGuard" Click="RestartGuardClicked" MinHeight="30" Padding="12,6" Margin="0,10,10,0" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="RecoverySettings" Click="JumpToServiceSettingsClicked" Style="{StaticResource Link}" Margin="0,10,0,0"/>
+                                </WrapPanel>
+                            </StackPanel>
                         </Border>
                         <Border x:Name="HygieneAlertBar" Visibility="Collapsed" Background="#FFF3DA" BorderBrush="#F0D09A" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,12">
                             <DockPanel>
@@ -754,20 +780,92 @@
                         <Button x:Name="SaveClient" Style="{StaticResource Primary}" Content="{DynamicResource S_SaveAndCheck}" Click="SaveProxy" HorizontalAlignment="Left"/>
                     </StackPanel>
 
-                    <!-- Diagnostics -->
-                    <StackPanel x:Name="CheckPage" Visibility="Collapsed">
+                    <!-- Node details -->
+                    <StackPanel x:Name="NodePage" Visibility="Collapsed">
+                        <Border CornerRadius="14" Padding="21,17" Focusable="True" x:Name="NodeOverview"
+                                AutomationProperties.Name="{DynamicResource S_NavNode}">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.5">
+                                    <GradientStop Color="#152F45" Offset="0"/>
+                                    <GradientStop Color="#105B61" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <StackPanel>
+                                <DockPanel LastChildFill="True">
+                                    <Button DockPanel.Dock="Right" Content="{DynamicResource S_BackToConnection}" Click="BackToConnection"
+                                            Foreground="#DAFFFA" BorderBrush="#51FFFFFF" Background="#0CFFFFFF"
+                                            Padding="11,5" MinHeight="28" FontSize="12" Margin="12,0,0,0"/>
+                                    <Path DockPanel.Dock="Left" Data="{StaticResource NodeIcon}" Style="{StaticResource Glyph}"
+                                          Stroke="#83DFD3" Height="21" Width="21" Margin="0,0,10,0"/>
+                                    <TextBlock x:Name="DetailNode" Style="{StaticResource ExitValue}" FontSize="20" Margin="0" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <TextBlock x:Name="DetailMode" Style="{StaticResource ExitLabel}" Margin="0,4,0,0"/>
+                                <Border Height="1" Background="#30FFFFFF" Margin="0,14,0,12"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.1*"/><ColumnDefinition Width="1*"/><ColumnDefinition Width="1.25*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,12,0">
+                                        <TextBlock Text="{DynamicResource S_NodeAddress}" Style="{StaticResource ExitLabel}"/>
+                                        <TextBlock x:Name="DetailIp" FontFamily="Consolas" FontSize="16" Style="{StaticResource ExitValue}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                                        <TextBlock Text="{DynamicResource S_NodeLocation}" Style="{StaticResource ExitLabel}"/>
+                                        <TextBlock x:Name="DetailRegion" Style="{StaticResource ExitValue}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="{DynamicResource S_NodeIsp}" Style="{StaticResource ExitLabel}"/>
+                                        <TextBlock x:Name="DetailNetwork" Style="{StaticResource ExitValue}"/>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        <DockPanel Margin="1,18,1,10">
+                            <Button DockPanel.Dock="Right" Content="{DynamicResource S_NodeKeys}" Click="EditRatingKeys"
+                                    FontSize="12.5" Padding="12,6" MinHeight="30" Margin="10,0,0,0"/>
+                            <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_NodeScores}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="RatingCards" Margin="-5,0">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource Card}" Margin="5,0" Padding="16,14" AutomationProperties.Name="{Binding Description}">
+                                        <Grid>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Source}" FontSize="15" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding Metric}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Row="1" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Ink}"
+                                                       Margin="0,7,0,6" FontWeight="SemiBold" FontSize="{Binding Size}" MinHeight="34">
+                                                <Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding Scale, Mode=OneWay}" FontSize="12" Foreground="{StaticResource Secondary}" FontWeight="Normal"/>
+                                            </TextBlock>
+                                            <StackPanel Grid.Row="2">
+                                                <Border Height="5" Background="#E8EEF1" CornerRadius="2.5">
+                                                    <Border Background="{Binding Meter}" CornerRadius="2.5" RenderTransformOrigin="0,0.5">
+                                                        <Border.RenderTransform><ScaleTransform ScaleX="{Binding Fraction}"/></Border.RenderTransform>
+                                                    </Border>
+                                                </Border>
+                                                <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" Margin="0,9,0,0"/>
+                                                <TextBlock Text="{Binding Stamp}" Style="{StaticResource Caption}" ToolTip="{Binding TimeDetail}"
+                                                           Visibility="{Binding ShowStamp}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="{DynamicResource S_NodeScoresHint}" Style="{StaticResource Caption}" Margin="2,9,2,16"/>
                         <Border x:Name="AssessmentCard" Style="{StaticResource Card}" Visibility="Collapsed" Focusable="True"
                                 AutomationProperties.Name="{DynamicResource S_AssessmentTitle}">
                             <StackPanel>
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_BackToConnection}" Click="BackToConnection"/>
-                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_AssessmentTitle}" VerticalAlignment="Center"/>
-                                </DockPanel>
-                                <WrapPanel Margin="0,10,0,10">
-                                    <Border Background="{Binding Background, ElementName=NodeSuitabilityBadge}" CornerRadius="6" Padding="9,3" Margin="0,0,10,0">
-                                        <TextBlock x:Name="AssessmentVerdict" FontWeight="SemiBold" FontSize="12" Foreground="{Binding Foreground, ElementName=NodeSuitabilityText}"/>
+                                <WrapPanel Margin="0,0,0,12">
+                                    <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_AssessmentTitle}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <Border Background="{Binding Background, ElementName=NodeSuitabilityBadge}" CornerRadius="6" Padding="9,3">
+                                        <TextBlock x:Name="AssessmentVerdict" FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap" Foreground="{Binding Foreground, ElementName=NodeSuitabilityText}"/>
                                     </Border>
-                                    <TextBlock x:Name="AssessmentExit" Style="{StaticResource Note}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                                 </WrapPanel>
                                 <ItemsControl x:Name="AssessmentRows">
                                     <ItemsControl.ItemTemplate>
@@ -784,6 +882,16 @@
                                 </ItemsControl>
                                 <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_AssessmentNote}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <!-- Diagnostics -->
+                    <StackPanel x:Name="CheckPage" Visibility="Collapsed">
+                        <Border x:Name="CheckRecovery" Visibility="Collapsed" Background="#FFF3DA" BorderBrush="#F0D09A"
+                                BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,12">
+                            <DockPanel>
+                                <Button x:Name="RecoveryLink" Click="OpenRecovery" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                <TextBlock x:Name="RecoveryNotice" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center"/>
+                            </DockPanel>
                         </Border>
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
@@ -826,10 +934,11 @@
                         <Expander x:Name="ProtectionDetails" Header="{DynamicResource S_ProtectionDetailsExpander}" Foreground="{StaticResource Ink}" FontSize="13" Margin="0,0,0,14">
                             <Border Style="{StaticResource Card}" Margin="0,10,0,0">
                                 <StackPanel>
-                                    <DockPanel>
-                                        <Button x:Name="RefreshProtection" Content="{DynamicResource S_RefreshProtection}" DockPanel.Dock="Right" Click="RefreshProtectionClicked" Margin="9,0,0,10"/>
-                                        <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource Note}" Margin="0,0,0,10"/>
-                                    </DockPanel>
+                                    <TextBlock x:Name="DiagnosticStatus" Style="{StaticResource Note}" Margin="0,0,0,10"/>
+                                    <WrapPanel>
+                                        <Button x:Name="RefreshProtection" Content="{DynamicResource S_RefreshProtection}" Click="RefreshProtectionClicked" Margin="0,0,9,10"/>
+                                        <Button x:Name="DetailsEndClaude" Content="{DynamicResource S_EndClaude}" Click="EndClaudeClicked" Margin="0,0,0,10"/>
+                                    </WrapPanel>
                                     <ItemsControl x:Name="CheckDetails">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>

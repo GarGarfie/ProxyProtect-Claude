@@ -11,6 +11,7 @@ namespace RouteProtect.Desktop;
 public partial class MainWindow
 {
     private GuardState? _shownBanner;
+    private bool _shownDesktopUpdate;
     private AppLanguage? _shownBannerLang;
     private readonly Dictionary<GuardState, BitmapImage> _portraits = new();
 
@@ -42,7 +43,9 @@ public partial class MainWindow
     private void ShowBanner(GuardState state)
     {
         var lang = L10n.Current;
-        if (_shownBanner == state && _shownBannerLang == lang) return;
+        bool update = _state.Issue == GuardIssue.AppUpdate;
+        if (_shownBanner == state && _shownBannerLang == lang && _shownDesktopUpdate == update) return;
+        _shownDesktopUpdate = update;
         bool stateChanged = _shownBanner != state;
         _shownBanner = state;
         _shownBannerLang = lang;
@@ -76,6 +79,11 @@ public partial class MainWindow
                 "M6.5 6.8 C6.9 3.8 11.6 4.5 11.5 7 Q11.5 8.1 10 8.9 Q9 9.3 9 10.2 M9 12.8 V12.9")
         };
 
+        if (update)
+        {
+            label = L10n.T("保护待确认", "Protection unverified", "Защита не подтверждена");
+            title = L10n.T("需要重新核验 Claude", "Verify Claude again", "Проверьте Claude ещё раз");
+        }
         StatusLabel.Text = label;
         Headline.Text = title;
         if (!stateChanged) return;

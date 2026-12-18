@@ -42,6 +42,7 @@
     <sys:String x:Key="S_ServiceSettings">Service Settings</sys:String>
     <sys:String x:Key="S_ServiceSetupDesc">The guard service automatically checks the Anthropic digital signature on Claude Desktop. If Claude Desktop is not installed yet, the service will detect and verify it after installation.</sys:String>
     <sys:String x:Key="S_CleanOrphans">Clean Orphans</sys:String>
+    <sys:String x:Key="S_EndClaude">End all Claude processes</sys:String>
     <sys:String x:Key="S_ViewDetails">Details</sys:String>
     <sys:String x:Key="S_ConnectionDetails">Connection Details</sys:String>
     <sys:String x:Key="S_FieldClient">Proxy Client</sys:String>
@@ -118,7 +119,14 @@
     <sys:String x:Key="S_CheckScopeNote">Quick Check stays local. Checks that contact claude.ai or status.claude.com ask first. STUN and IPv6 probes try direct connections and may reveal your public IP to the test services.</sys:String>
     <sys:String x:Key="S_AssessmentTitle">Node risk assessment</sys:String>
     <sys:String x:Key="S_BackToConnection">Back to connection</sys:String>
-    <sys:String x:Key="S_AssessmentNote">This assessment uses the current connection. Higher IP risk scores mean greater risk. Use caution at 50–84. Scores of 85 or more are not recommended. This score does not predict the chance of an account ban.</sys:String>
+    <sys:String x:Key="S_NavNode">Node details</sys:String>
+    <sys:String x:Key="S_NodeAddress">Exit IP</sys:String>
+    <sys:String x:Key="S_NodeLocation">Location</sys:String>
+    <sys:String x:Key="S_NodeIsp">ASN and provider</sys:String>
+    <sys:String x:Key="S_NodeScores">Third-party scores</sys:String>
+    <sys:String x:Key="S_NodeKeys">Configure sources</sys:String>
+    <sys:String x:Key="S_NodeScoresHint">Higher scores indicate greater reported risk. Each provider uses different signals, so scores are shown separately.</sys:String>
+    <sys:String x:Key="S_AssessmentNote">For proxycheck.io only, 50–84 calls for caution and 85 or higher is not recommended. These scores do not predict account bans.</sys:String>
     <sys:String x:Key="S_ChangeExpand">View changes ▾</sys:String>
     <sys:String x:Key="S_ChangeField">Changed</sys:String>
     <sys:String x:Key="S_ChangeBefore">Last verified</sys:String>
@@ -195,7 +203,7 @@
     <sys:String x:Key="S_BlockOnExitCheck">Keep persistent WFP block rules after exiting (uncheck to unblock on exit)</sys:String>
     <sys:String x:Key="S_BlockOnExitNote">Enabled by default to prevent accidental direct leaks after closing the app. When unchecked, exiting from the tray removes WFP block rules until next launch.</sys:String>
     <sys:String x:Key="S_ExitPolicyTitle">Exit Risk &amp; Circuit Breaker</sys:String>
-    <sys:String x:Key="S_ExitPolicyHint">Automatically queries exit IP, location, and ASN tier via the dedicated tunnel once ready, alerting if the exit changes on the same node.</sys:String>
+    <sys:String x:Key="S_ExitPolicyHint">Once the dedicated tunnel is ready, the app checks the exit IP and region, then automatically sends the exit IP through the tunnel to proxycheck.io for network and reputation information.</sys:String>
     <sys:String x:Key="S_AutoBlockUnsafeCheck">Auto-block when exit enters an unsupported region or violates policy</sys:String>
     <sys:String x:Key="S_AutoBlockUnsafeNote">Immediately cuts off Claude when the exit IP lands in an unsupported region, outside the country allowlist, or deviates from the locked IP.</sys:String>
     <sys:String x:Key="S_AllowedCountriesLabel">Allowed Exit Country Codes (Optional)</sys:String>

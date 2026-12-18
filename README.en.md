@@ -13,7 +13,7 @@
 <p align="center">The guard service supports v2rayN, the Clash / Mihomo family, generic sing-box, generic local proxies, and VPN virtual adapters, pausing Claude traffic when the proxy drops, switches to DIRECT, or the VPN interface disconnects.</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.8"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.9"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.9"></a>
 </p>
 
 <p align="center">
@@ -26,21 +26,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-Setup-1.1.9-win-x64.exe"><img src="docs/readme/download-en.svg" alt="Download Windows x64 Installer"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-Setup-1.1.8-win-x64.exe.sha256">Installer SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.8/ProxyProtect-Claude-1.1.8-win-x64.zip.sha256">SHA-256</a>) ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.8">Release notes</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-Setup-1.1.9-win-x64.exe.sha256">Installer SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-1.1.9-win-x64.zip">Portable ZIP</a> (<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-1.1.9-win-x64.zip.sha256">SHA-256</a>) ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.9">Release notes</a>
 </p>
 
 ## Quick start
 
-> **v1.1.8** Fixes a lingering tray icon and reduces delays when quitting. When you clean up orphaned Claude Desktop child processes, the app now counts unconfirmed exits as failures.
+> **v1.1.9** adds node details and separate reputation scores. After a Claude update, compare versions, close Claude processes and verify again from the dashboard. With automatic exit blocking enabled, a failed exit recheck now pauses access.
 
 1. **Install or run portable**
-   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.8-win-x64.exe`. The wizard installs the guard service and registers the app in Windows **Settings → Apps** for removal.
+   - **Installer (recommended):** Download and run `ProxyProtect-Claude-Setup-1.1.9-win-x64.exe`. The wizard installs the guard service and registers the app in Windows **Settings → Apps** for removal.
    - **Installation folder** — Keep the default (`C:\Program Files\ProxyProtect-Claude`) or choose a new, dedicated folder on a fixed local drive, such as `D:\ProxyProtect-Claude`. Upgrades default to the current folder.
-   - **Portable:** Extract `ProxyProtect-Claude-1.1.8-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
+   - **Portable:** Extract `ProxyProtect-Claude-1.1.9-win-x64.zip` and run `app\ProxyProtect-Claude.exe` (the dashboard includes a one-click **Install Service** button).
 2. **Auto-detect or choose a proxy:** On first launch, the app probes running proxies automatically. You can also click **Auto-Detect Proxy** on the **Proxy** tab or choose one of the 5 modes manually.
 3. **Verify status and launch:** Once the dashboard shows green **Protected**, click **Launch Claude**, **Claude Code**, or **Safe Browser** in the top-right bar. Note: without the service installed, the app only provides diagnostics and does not block direct traffic.
 
@@ -55,6 +55,9 @@ Click the node rating beside **Connection Details** to review five risk factors.
 - **Third-party apps** In Settings → Third-party apps, select Orca, Cursor or Windsurf. Exit the app and its background processes, wait for “Rules active” on the dashboard, then choose “Start with proxy”. Restrictions affect other models, updates and local connections of the listed executables. Check again after an update or port change. A new executable may connect before detection. Separate tools, WSL and remote hosts are outside this scope. Domain hints compare TCP connections with the local DNS cache and may match shared IPs.
 - **CLI tools · Agent harnesses** Under Settings → Third-party apps, switch to CLI tools and choose Hermes Agent, OpenCode CLI or Goose CLI. Close existing sessions, wait for the rules to become active, then choose “Start with proxy” and select your project folder. Only identified Windows executable paths are covered. Hermes needs a verifiable private Python runtime. Shared Python, Node.js, WSL, containers and external tools are outside these rules. Detection of standard npm installs of OpenClaw and Pi is informational only.
 - **Live status and 21 network checks:** View exit region, IP/ISP, protected components, active connections, real-time block logs, and outbound risks on the **Dashboard**. **Diagnostics** includes local checks, tunnel checks (STUN/WebRTC and public IPv6), and deep checks (multi-source exit verification, certificate check, and automatic cut-off on policy mismatch).
+- **Node details** opens from the sidebar or the dashboard risk badge. The app sends the exit IP through the dedicated tunnel to proxycheck.io. Add personal keys in **Configure sources** to also check that IP automatically with Scamalytics or AbuseIPDB. These requests use your quota. Keys are stored in Windows Credential Manager for the current user. Each score is shown separately and cannot predict account bans.
+- **After a Claude update**, if verification is required, save your work, quit Claude from the tray and close Claude Code sessions. You can also select **End all Claude processes** on the dashboard or under **Diagnostics → Protection & Verification Details**. Once you confirm, the tool forcibly stops remaining verified Claude Desktop and Claude Code processes in your Windows session. Unsaved work may be lost.
+- Verification retries automatically after exit. If the update is complete and the service still hasn't recognized Claude, select **Restart guard service** and approve the administrator prompt. Wait for **Protected** before launching Claude from the dashboard.
 - **Helper tools:** Built-in isolated **Safe Browser** (disables QUIC, non-proxied WebRTC, and extensions), one-click orphan process cleanup, preview-before-confirm Desktop login-residue cleanup, and automatic update checks.
 
 ## Supported scope and proxy modes
