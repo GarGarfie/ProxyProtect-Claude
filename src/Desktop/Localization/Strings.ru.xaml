@@ -43,6 +43,7 @@
     <sys:String x:Key="S_ServiceSetupDesc">Служба защиты автоматически проверяет цифровую подпись Anthropic у Claude Desktop. Если Claude Desktop ещё не установлен, служба обнаружит и проверит его после установки.</sys:String>
     <sys:String x:Key="S_CleanOrphans">Очистить процессы</sys:String>
     <sys:String x:Key="S_EndClaude">Завершить все процессы Claude</sys:String>
+    <sys:String x:Key="S_QuitClaude">Полностью закрыть Claude</sys:String>
     <sys:String x:Key="S_ViewDetails">Подробнее</sys:String>
     <sys:String x:Key="S_ConnectionDetails">Параметры подключения</sys:String>
     <sys:String x:Key="S_FieldClient">Прокси-клиент</sys:String>

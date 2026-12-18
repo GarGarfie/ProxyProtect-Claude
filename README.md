@@ -58,6 +58,7 @@
 - 在「节点详情 → 出口概览」点击 **检查登录路径**。程序通过已核验的 Windows 本机系统代理和 Claude 专用通道分别查询 `icanhazip.com`，必要时改用 `api.ipify.org`。无法确认系统代理时跳过该路径，不会改用直连。检测结果保留两分钟。日常浏览器不受 Claude 的自动阻断规则保护，扩展和分流规则可能改变登录时的实际出口。
 - **节点详情** 展示归属、时区、网络与隐私特征、路由和本机出口历史，无需个人密钥。确认出口后，程序通过专用通道将出口 IP 提交给 [proxycheck.io](https://proxycheck.io/api/) 和 [RIPEstat](https://stat.ripe.net/docs/data-api/api-endpoints/network-info.html)。风险分越高表示该来源报告的风险越大，不能据此预测封号。RIPEstat 提供 BGP 前缀和起源 ASN，使用时请遵守[服务条款](https://www.ripe.net/about-us/legal/ripestat-service-terms-and-conditions/)。
 - **手动复核** 点 [IPFinal](https://ipfinal.com/) 或 [IPIP.LA](https://ipip.la/) 会在默认浏览器打开网站首页。网站看到的是浏览器出口，程序不会自动抓取网页或把节点 IP 拼入链接。
+- **更新本工具** 请先保存工作。可在「设置 → 版本与更新」点「完全退出 Claude」，也可以直接点「退出 Claude 并更新」。确认后先下载并校验，再关闭当前会话中的 Claude Desktop 和 Claude Code。未能正常退出的进程会被强制结束。使用 v1.1.9 时请先在「网络检测 → 保护状态与验证详情」点击「结束所有 Claude 进程」。
 - **Claude 更新后** 若首页提示重新核验，请保存工作，从托盘退出 Claude 并结束 Claude Code 会话。也可以点「结束所有 Claude 进程」。确认后，工具会强制结束当前用户会话中仍在运行且已核验的 Claude Desktop 和 Claude Code 进程，未保存的内容可能丢失。这个按钮也在「网络检测 → 保护状态与验证详情」中。
 - 进程退出后，工具会自动重新核验。如果 Claude 已完成更新但保护服务仍未接管，点击「重启保护服务」并确认管理员提示。等首页显示「已保护」后再启动 Claude。
 - **辅助工具**：内置独立配置的「安全登录浏览器」（禁用 QUIC、非代理 WebRTC 和扩展）、一键清理残留进程、先盘点后确认的桌面登录痕迹清理，以及自动检查更新。

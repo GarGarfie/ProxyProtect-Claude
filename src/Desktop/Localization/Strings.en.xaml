@@ -43,6 +43,7 @@
     <sys:String x:Key="S_ServiceSetupDesc">The guard service automatically checks the Anthropic digital signature on Claude Desktop. If Claude Desktop is not installed yet, the service will detect and verify it after installation.</sys:String>
     <sys:String x:Key="S_CleanOrphans">Clean Orphans</sys:String>
     <sys:String x:Key="S_EndClaude">End all Claude processes</sys:String>
+    <sys:String x:Key="S_QuitClaude">Quit Claude completely</sys:String>
     <sys:String x:Key="S_ViewDetails">Details</sys:String>
     <sys:String x:Key="S_ConnectionDetails">Connection Details</sys:String>
     <sys:String x:Key="S_FieldClient">Proxy Client</sys:String>

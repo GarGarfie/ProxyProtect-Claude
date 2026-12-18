@@ -1104,15 +1104,23 @@ public sealed partial class DesktopController : IDisposable
     public async Task<PreparedUpdate> PrepareUpdateAsync(UpdateCheckResult update, Action<UpdateProgress>? progress,
         CancellationToken token = default)
     {
-        if (ClaudePackage.Running() || ClaudePackage.CodeRunning(ClaudeCode.ParseExtraPaths(Settings.ClaudeCodePaths)))
-            throw new InvalidOperationException(L10n.T("更新前请先完全退出 Claude Desktop 与 Claude Code。", "Quit Claude Desktop and Claude Code completely before updating.", "Полностью закройте Claude Desktop и Claude Code перед обновлением."));
+        // Staging never changes the installed application. Only interrupt Claude
+        // after the download, SHA-256 check and package validation all succeed.
         int? tunnelPort = session.Live && Current.TunnelPort is >= 30000 and <= 46000 ? Current.TunnelPort : null;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
         var localProxy = await TryClientProxyAsync(Settings, linked.Token);
         return await AppUpdater.DownloadAndPrepareAsync(update, tunnelPort, localProxy?.Port, progress, linked.Token);
     }
 
-    public void LaunchUpdate(PreparedUpdate prepared) => AppUpdater.LaunchPrepared(prepared);
+    public void LaunchUpdate(PreparedUpdate prepared)
+    {
+        ProcessTableCache.Invalidate();
+        if (ClaudePackage.Running() || ClaudePackage.CodeRunning(ClaudeCode.ParseExtraPaths(Settings.ClaudeCodePaths)))
+            throw new InvalidOperationException(L10n.T("检测到 Claude 再次运行，安装已暂停。请关闭可能自动启动 Claude 的工具，再点击更新。",
+                "Claude started again. Close any tools that restart Claude, then retry the update.",
+                "Claude снова запущен. Закройте программы, запускающие Claude, и повторите обновление."));
+        AppUpdater.LaunchPrepared(prepared);
+    }
 
     public void OpenReleasePage(string url)
     {

@@ -14,7 +14,28 @@ namespace RouteProtect.Core;
 public sealed record UpdateCheckResult(bool HasUpdate, string CurrentVersion, string LatestVersion,
     string Tag, string ReleaseUrl, string ZipUrl, string Sha256Url, string Message);
 
-public sealed record PreparedUpdate(string Version, string ExtractedDir, string RunnerScript, bool NeedsElevation);
+public sealed record PreparedUpdate(string Version, string ExtractedDir, string RunnerScript, bool NeedsElevation)
+{
+    internal string? StageDirectory { get; init; }
+
+    // Only the downloader can assign ownership. Never derive a deletion target from
+    // a package entry, executable path or user-supplied install directory.
+    public void Discard()
+    {
+        if (StageDirectory is not { } stage) return;
+        try
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(local)) return;
+            string root = Path.Combine(local, AppUpdater.RepoName, "updates");
+            if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(stage)), root, StringComparison.OrdinalIgnoreCase) ||
+                !Regex.IsMatch(Path.GetFileName(stage), @"^[a-zA-Z0-9._-]+-[a-f0-9]{8}$") ||
+                !ClaudeCode.IsSafeLocalFile(Path.Combine(stage, "Apply-Update.ps1"))) return;
+            Directory.Delete(stage, recursive: true);
+        }
+        catch (Exception) { /* A locked stage must not prevent returning to the update page. */ }
+    }
+}
 
 public sealed record UpdateProgress(string Status, double? Percent = null);
 
@@ -523,7 +544,7 @@ public static class AppUpdater
         string script = BuildUpdateScript(installed, Environment.ProcessId, pkgRoot, targetRoot, zipPath, logPath);
         await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), token);
 
-        return new PreparedUpdate(update.LatestVersion, pkgRoot, scriptPath, installed);
+        return new PreparedUpdate(update.LatestVersion, pkgRoot, scriptPath, installed) { StageDirectory = stageDir };
     }
 
     public static void LaunchPrepared(PreparedUpdate prepared)
@@ -541,16 +562,57 @@ public static class AppUpdater
         info.ArgumentList.Add("Bypass");
         info.ArgumentList.Add("-File");
         info.ArgumentList.Add(prepared.RunnerScript);
-        Process.Start(info);
+        using var runner = Process.Start(info) ?? throw new InvalidOperationException(
+            L10n.T("未能启动更新程序。", "Could not start the updater.", "Не удалось запустить обновление."));
     }
 
     internal static string BuildUpdateScript(bool installed, int oldPid, string sourceDir, string targetRoot,
-        string zipPath, string logPath)
+        string zipPath, string logPath, IEnumerable<string>? verifiedNativePaths = null)
     {
         string qSource = PsQuote(sourceDir);
         string qTarget = PsQuote(targetRoot);
         string qZip = PsQuote(zipPath);
         string qLog = PsQuote(logPath);
+
+        // Capture the initiating user's signed native versions before UAC can change users.
+        string versions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".local", "share", "claude", "versions");
+        verifiedNativePaths ??= ClaudeCode.EnumerateCandidates().Select(c => c.Path)
+            .Where(path => string.Equals(Path.GetDirectoryName(path), versions, StringComparison.OrdinalIgnoreCase)
+                && !Path.GetFileName(path).Equals("claude.exe", StringComparison.OrdinalIgnoreCase)
+                && ClaudeCode.VerifyAnthropicSignature(path).Valid);
+        string qNativePaths = string.Join(", ", verifiedNativePaths.Select(PsQuote));
+        string qGuiBusy = PsQuote(L10n.T("ProxyProtect-Claude 尚未退出。请从托盘退出程序，再重新打开并重试更新。",
+            "ProxyProtect-Claude is still running. Exit from the tray, reopen the app and retry the update.",
+            "ProxyProtect-Claude ещё работает. Закройте программу через трей, откройте её снова и повторите обновление."));
+        string qClaudeBusy = PsQuote(L10n.T("Claude 仍在运行。请保存工作并退出 Claude Desktop 和 Claude Code，再重试更新。",
+            "Claude is still running. Save your work, exit Claude Desktop and Claude Code, then retry the update.",
+            "Claude ещё работает. Сохраните работу, закройте Claude Desktop и Claude Code и повторите обновление."));
+        string processChecks = $$"""
+            function Wait-RouteProtectExit {
+                for ($i = 0; $i -lt 40; $i++) {
+                    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+                Start-Sleep -Milliseconds 300
+                if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {
+                    throw {{qGuiBusy}}
+                }
+            }
+
+            function Assert-ClaudeStopped {
+                $busy = {{qClaudeBusy}}
+                foreach ($exePath in @({{qNativePaths}})) {
+                    $exeName = [IO.Path]::GetFileNameWithoutExtension($exePath)
+                    foreach ($candidate in [Diagnostics.Process]::GetProcessesByName($exeName)) {
+                        if ([string]::Equals($candidate.MainModule.FileName, $exePath, [StringComparison]::OrdinalIgnoreCase)) {
+                            throw $busy
+                        }
+                    }
+                }
+                if ([Diagnostics.Process]::GetProcessesByName('claude').Length) { throw $busy }
+            }
+            """;
 
         if (installed)
         {
@@ -566,13 +628,10 @@ public static class AppUpdater
                 $logPath = {{qLog}}
                 $homeDir = {{qTarget}}
 
-                try {
-                    for ($i = 0; $i -lt 40; $i++) {
-                        if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
-                        Start-Sleep -Milliseconds 500
-                    }
-                    Start-Sleep -Milliseconds 300
+                {{processChecks}}
 
+                try {
+                    Wait-RouteProtectExit
                     # Revalidate the registered installation and destination before removing any files.
                     Set-Location -LiteralPath $sourceDir
                     . (Join-Path $sourceDir 'ProxyProtect-Claude.Common.ps1')
@@ -589,6 +648,7 @@ public static class AppUpdater
                         if ($modeText -and $modeText.Trim() -like 'test:*') { $wasTest = $true }
                     }
 
+                    Assert-ClaudeStopped
                     if (Test-Path -LiteralPath (Join-Path $homeDir 'install.json')) {
                         & (Join-Path $sourceDir 'Uninstall.ps1')
                     }
@@ -640,12 +700,11 @@ public static class AppUpdater
             $zipPath = {{qZip}}
             $logPath = {{qLog}}
 
+            {{processChecks}}
+
             try {
-                for ($i = 0; $i -lt 40; $i++) {
-                    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
-                    Start-Sleep -Milliseconds 500
-                }
-                Start-Sleep -Milliseconds 300
+                Wait-RouteProtectExit
+                Assert-ClaudeStopped
 
                 foreach ($item in Get-ChildItem -LiteralPath $sourceDir -Force) {
                     Copy-Item -LiteralPath $item.FullName -Destination $targetRoot -Recurse -Force

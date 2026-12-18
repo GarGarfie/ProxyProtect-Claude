@@ -17,6 +17,15 @@ public sealed class ClaudeExitPlan
     public int CodeCount => targets.Count - DesktopCount;
     public int Count => targets.Count;
     public int Skipped { get; private set; }
+    public bool IsClear => Count == 0 && Skipped == 0;
+
+    // A download can outlive an entire Desktop session. A smaller set is safe only
+    // when every remaining instance was part of the original confirmation.
+    public bool Covers(ClaudeExitPlan current) =>
+        Skipped == 0 && current.Skipped == 0 && Covers(targets, current.targets);
+
+    internal static bool Covers(IReadOnlyCollection<Target> confirmed, IReadOnlyCollection<Target> current) =>
+        !current.Except(confirmed).Any();
 
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(SafeProcessHandle process, uint access, out SafeAccessTokenHandle token);

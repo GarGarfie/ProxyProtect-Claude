@@ -43,6 +43,7 @@
     <sys:String x:Key="S_ServiceSetupDesc">安装保护服务后，服务会自动核验 Claude Desktop 的 Anthropic 数字签名。尚未安装 Claude Desktop 时，服务会在检测到安装后自动接管。</sys:String>
     <sys:String x:Key="S_CleanOrphans">清理残留进程</sys:String>
     <sys:String x:Key="S_EndClaude">结束所有 Claude 进程</sys:String>
+    <sys:String x:Key="S_QuitClaude">完全退出 Claude</sys:String>
     <sys:String x:Key="S_ViewDetails">查看详情</sys:String>
     <sys:String x:Key="S_ConnectionDetails">连接详情</sys:String>
     <sys:String x:Key="S_FieldClient">代理客户端</sys:String>

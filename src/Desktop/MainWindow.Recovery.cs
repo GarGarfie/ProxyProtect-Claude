@@ -88,7 +88,7 @@ public partial class MainWindow
     private void EndClaudeClicked(object sender, RoutedEventArgs args)
     {
         bool recovery = sender == EndClaude;
-        if (_controller is null || !(recovery ? EndClaude : DetailsEndClaude).IsEnabled) return;
+        if (_controller is null || sender is not System.Windows.Controls.Button { IsEnabled: true } || _updating) return;
         Run(() => EndClaudeAsync(recovery));
     }
 
@@ -97,9 +97,6 @@ public partial class MainWindow
         var controller = _controller!;
         bool CanContinue() => !_exiting && !_blocking && !_updating && !_confirming &&
             (!recovery || NeedsDesktopRecovery(controller.Current));
-        string skipped = T("部分进程属于其他会话、权限不足或身份无法核验，已跳过。请在任务管理器中检查。",
-            "Some processes were skipped due to a different session, permissions or an unverified identity. Check Task Manager.",
-            "Некоторые процессы пропущены из-за другого сеанса, прав доступа или неподтверждённой подписи. Проверьте диспетчер задач.");
         try
         {
             var plan = await Task.Run(ClaudeExitPlan.Capture);
@@ -110,7 +107,7 @@ public partial class MainWindow
                     $"将结束当前 Windows 会话中的 Claude Desktop（{plan.DesktopCount} 个进程）和 Claude Code（{plan.CodeCount} 个进程）。\n\n请先保存工作。未退出的进程会被强制结束，正在执行的任务会中断，未保存的内容可能丢失。是否继续？",
                     $"End Claude Desktop ({plan.DesktopCount} processes) and Claude Code ({plan.CodeCount} processes) in your Windows session?\n\nSave your work first. Remaining processes will be forced to stop. Running tasks will be interrupted and unsaved work may be lost.",
                     $"Завершить процессы Claude Desktop ({plan.DesktopCount}) и Claude Code ({plan.CodeCount}) в текущем сеансе Windows?\n\nСохраните работу. Оставшиеся процессы будут завершены принудительно. Задачи прервутся, несохранённые данные могут быть потеряны.");
-                if (plan.Skipped > 0) prompt += "\n\n" + skipped;
+                if (plan.Skipped > 0) prompt += "\n\n" + UnverifiedProcesses(plan.Skipped);
                 if (MessageBox.Show(this, prompt, EndClaude.Content.ToString(), MessageBoxButton.YesNo,
                     MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes || !CanContinue()) return "";
             }
@@ -125,7 +122,7 @@ public partial class MainWindow
                     $"Осталось процессов Claude: {remaining.Count}. Проверьте, не запустило ли Claude другое приложение.");
             // The normal monitoring tick may still be pending. Use the fresh
             // process scan, not the previous dashboard's running flags.
-            if (remaining.Skipped > 0) return skipped;
+            if (remaining.Skipped > 0) return UnverifiedProcesses(remaining.Skipped);
             if (NeedsDesktopRecovery(controller.Current))
                 return T("Claude 未运行，正在重新核验。若仍未通过，请按首页提示操作。",
                     "Claude is not running. Verification is pending. If it fails, follow the dashboard instructions.",
@@ -136,9 +133,9 @@ public partial class MainWindow
         }
         catch (Exception)
         {
-            return T("无法确认 Claude 是否已退出，请在任务管理器中检查。",
-                "Could not confirm that Claude exited. Check Task Manager.",
-                "Не удалось подтвердить завершение Claude. Проверьте диспетчер задач.");
+            return T("无法确认 Claude 是否已退出。请保存工作，关闭正在使用 Claude 的工具后重试。",
+                "Could not confirm that Claude exited. Save your work, close tools using Claude and retry.",
+                "Не удалось подтвердить выход из Claude. Сохраните работу, закройте использующие Claude программы и повторите попытку.");
         }
     }
 

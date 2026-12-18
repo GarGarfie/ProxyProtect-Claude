@@ -107,6 +107,7 @@ public partial class MainWindow : Window
     private bool _togglingMcp;
     private readonly bool _hasLocalInstaller = File.Exists(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Install.ps1")));
     private bool _updating;
+    private bool _installingUpdate;
     private bool _serviceInstalled;
     private bool _refreshingServiceState;
     private bool _autoCheckedOk;
@@ -1004,7 +1005,7 @@ public partial class MainWindow : Window
         var state = Verified(_state);
         RenderLoginCheck();
         var testing = state == GuardState.Audit;
-        Launch.IsEnabled = !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && _state.ClaudeInstalled && !_state.ClaudeRunning;
+        Launch.IsEnabled = !_installingUpdate && !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && _state.ClaudeInstalled && !_state.ClaudeRunning;
         Launch.Content = testing ? L10n.T("隔离测试启动", "Test Launch", "Тест-запуск") : L10n.T("启动 Claude", "Launch Claude", "Запустить");
         Launch.Background = Launch.BorderBrush = testing ? AuditBrush : (Brush)FindResource("Accent");
         Launch.ToolTip = !_state.ClaudeInstalled ? L10n.T(
@@ -1015,7 +1016,7 @@ public partial class MainWindow : Window
             : testing ? L10n.T("保护未验证，仅供隔离环境测试。", "Unverified protection; isolated test environment only.", "Защита не подтверждена; только для изолированного теста.")
             : state == GuardState.Protected ? L10n.T("使用专用代理启动 Claude", "Launch Claude through the dedicated proxy", "Запустить Claude через выделенный прокси")
             : L10n.T("网络保护通过验证后才能启动。", "Network protection must be verified before launching.", "Запуск доступен после подтверждения защиты.");
-        LaunchCode.IsEnabled = !_busy && !_blocking && !_confirming && Saved.ProtectClaudeCode && (state is GuardState.Protected or GuardState.Audit);
+        LaunchCode.IsEnabled = !_installingUpdate && !_busy && !_blocking && !_confirming && Saved.ProtectClaudeCode && (state is GuardState.Protected or GuardState.Audit);
         LaunchCode.Content = testing ? L10n.T("隔离测试 Code", "Test Code", "Тест Code") : L10n.T("启动 Claude Code", "Claude Code", "Claude Code");
         if (testing)
         {
@@ -1146,10 +1147,13 @@ public partial class MainWindow : Window
                 "当前未检测到已安装的后台保护服务。",
                 "No installed background protection service detected.",
                 "Установленная фоновая служба защиты не обнаружена.");
-        CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled = !_updating && !_busy && !_blocking;
+        CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled =
+            !_updating && !_busy && !_blocking && !_exiting && !_exitPending && !_confirming && !_cleaningOrphans;
+        if (!_installingUpdate && _pendingUpdate is { HasUpdate: true } pending)
+            RenderUpdateAction(pending);
         RefreshProtection.IsEnabled = RefreshConnButton.IsEnabled = Compatibility.IsEnabled = TestActions.IsEnabled = ResultList.IsEnabled = Report.IsEnabled = !_busy && !_blocking;
         bool canManageClaude = canClean && !_exiting && !_confirming && !_updating;
-        DetailsEndClaude.IsEnabled = canManageClaude;
+        UpdateEndClaude.IsEnabled = DetailsEndClaude.IsEnabled = canManageClaude && !_exitPending;
         EndClaude.IsEnabled = canManageClaude && NeedsDesktopRecovery(_state) && (_state.ClaudeRunning || _state.ClaudeCodeRunning);
         RestartGuard.IsEnabled = canManageClaude && NeedsDesktopRecovery(_state) && !_state.ClaudeRunning && !_state.ClaudeCodeRunning;
         RouteAction.IsEnabled = _state.Issue == GuardIssue.HttpsProbe || NeedsDesktopRecovery(_state)
@@ -3273,15 +3277,12 @@ public partial class MainWindow : Window
             _pendingUpdate = result;
             SidebarUpdateText.Text = L10n.T("有新版本，点击更新", "Update available", "Доступно обновление");
             SidebarUpdateVersion.Text = $"v{result.LatestVersion}";
-            SidebarUpdateButton.Content = L10n.T("更新", "Update", "Обновить");
-            SidebarUpdateButton.ToolTip = L10n.T(
-                $"发现新版本 v{result.LatestVersion}，点击下载校验并自动更新",
-                $"New version v{result.LatestVersion} available; click to download, verify, and update",
-                $"Доступна версия v{result.LatestVersion}; нажмите для загрузки, проверки и обновления");
+            RenderUpdateAction(result);
             SidebarUpdatePanel.Visibility = Visibility.Visible;
 
-            UpdateStatus.Text = result.Message;
-            ApplyUpdate.Content = L10n.T($"更新到 v{result.LatestVersion}", $"Update to v{result.LatestVersion}", $"Обновить до v{result.LatestVersion}");
+            UpdateStatus.Text = L10n.T($"发现新版本 v{result.LatestVersion}。安装前会检查 Claude 是否仍在后台运行。",
+                $"Version {result.LatestVersion} is available. Claude will be checked for background processes before installation.",
+                $"Доступна версия {result.LatestVersion}. Перед установкой программа проверит, запущен ли Claude в фоне.");
             ApplyUpdate.Visibility = Visibility.Visible;
             if (!string.IsNullOrWhiteSpace(result.ReleaseUrl))
             {
@@ -3379,71 +3380,70 @@ public partial class MainWindow : Window
 
     private async void ApplyUpdateClicked(object sender, RoutedEventArgs e)
     {
-        if (_controller is null || _pendingUpdate is not { HasUpdate: true } update || _updating || _exiting) return;
-        if (MessageBox.Show(this,
-            L10n.T(
-                $"将从 GitHub 下载 v{update.LatestVersion} 并校验 SHA-256 摘要，校验通过后自动关闭当前程序并完成更新（已安装服务模式将请求管理员授权）。\n\n更新前请确保 Claude Desktop 与 Claude Code 已完全退出。确认立即更新？",
-                $"This will download v{update.LatestVersion} from GitHub, verify its SHA-256 digest, then close the app and install the update (service mode requests administrator elevation).\n\nMake sure Claude Desktop and Claude Code are completely closed. Update now?",
-                $"Версия v{update.LatestVersion} будет загружена с GitHub с проверкой SHA-256, после чего приложение закроется для установки (в режиме службы потребуются права администратора).\n\nУбедитесь, что Claude Desktop и Claude Code полностью закрыты. Обновить сейчас?"),
-            L10n.T("自动更新", "Auto Update", "Автообновление"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
-            return;
-        _updating = true;
-        UpdateProgress.Minimum = 0;
-        UpdateProgress.Maximum = 100;
+        if (_controller is not { } controller || _pendingUpdate is not { HasUpdate: true } update ||
+            _updating || !CanContinueUpdate()) return;
+
+        _installingUpdate = _updating = true;
         UpdateProgress.Value = 0;
         UpdateProgress.IsIndeterminate = true;
         UpdateProgress.Visibility = Visibility.Visible;
-        UpdateStatus.Text = L10n.T("正在准备下载更新…", "Preparing update download…", "Подготовка к загрузке обновления…");
-        if (SidebarUpdatePanel.Visibility == Visibility.Visible) SidebarUpdateButton.Content = L10n.T("更新中…", "Updating…", "Обновл…");
+        SidebarUpdateButton.Content = L10n.T("更新中…", "Updating…", "Обновл…");
+        string previous = UpdateStatus.Text;
+        bool downloading = false;
+        PreparedUpdate? prepared = null;
         UpdateActions();
         try
         {
-            var prepared = await _controller.PrepareUpdateAsync(update,
+            var confirmed = await ScanUpdateProcessesAsync();
+            if (!ConfirmUpdate(update, confirmed, downloaded: false))
+            {
+                UpdateStatus.Text = previous;
+                return;
+            }
+
+            downloading = true;
+            UpdateStatus.Text = L10n.T("正在准备下载更新…", "Preparing update download…", "Подготовка к загрузке обновления…");
+            prepared = await controller.PrepareUpdateAsync(update,
                 (UpdateProgress p) => Dispatcher.InvokeAsync(() =>
                 {
-                    if (_exiting) return;
+                    if (_exiting || !downloading) return;
                     UpdateStatus.Text = p.Status;
-                    if (p.Percent is double pct)
-                    {
-                        UpdateProgress.IsIndeterminate = false;
-                        UpdateProgress.Minimum = 0;
-                        UpdateProgress.Maximum = 100;
-                        UpdateProgress.Value = Math.Clamp(pct, 0, 100);
-                    }
-                    else
-                    {
-                        UpdateProgress.IsIndeterminate = true;
-                    }
+                    UpdateProgress.IsIndeterminate = !p.Percent.HasValue;
+                    if (p.Percent is double pct) UpdateProgress.Value = Math.Clamp(pct, 0, 100);
                 }));
-            if (_exiting) return;
-            _controller.LaunchUpdate(prepared);
+            downloading = false;
+            if (!CanContinueUpdate() || !await CloseClaudeForUpdateAsync(controller, update, confirmed))
+            {
+                UpdateStatus.Text = L10n.T("已取消安装。", "Installation cancelled.", "Установка отменена.");
+                return;
+            }
+            UpdateStatus.Text = L10n.T("Claude 已退出，正在启动安装程序…", "Claude is closed. Starting installation…",
+                "Claude закрыт. Запуск установки…");
+            controller.LaunchUpdate(prepared);
+            prepared = null; // The update runner now owns the staging directory.
             ShutdownClient();
         }
         catch (InvalidOperationException ex)
         {
-            if (!_exiting)
-            {
-                UpdateStatus.Text = ex.Message;
-                Notify(ex.Message);
-            }
+            if (!_exiting) UpdateStatus.Text = ex.Message;
         }
         catch (Exception)
         {
             if (!_exiting)
-            {
-                UpdateStatus.Text = L10n.T("下载或更新未完成，请检查网络或管理员授权后重试。", "Download or update did not finish. Check network or admin permission and retry.", "Загрузка или обновление не завершены. Проверьте сеть или права администратора.");
-                Notify(UpdateStatus.Text);
-            }
+                UpdateStatus.Text = L10n.T("更新未完成，请检查网络或管理员授权后重试。",
+                    "Update did not finish. Check network or admin permission and retry.",
+                    "Обновление не завершено. Проверьте сеть или права администратора.");
         }
         finally
         {
+            downloading = false;
+            if (prepared != null) await Task.Run(prepared.Discard);
+            _installingUpdate = _updating = false;
             if (!_exiting)
             {
-                _updating = false;
                 UpdateProgress.Visibility = Visibility.Collapsed;
                 UpdateProgress.IsIndeterminate = true;
                 UpdateProgress.Value = 0;
-                SidebarUpdateButton.Content = L10n.T("更新", "Update", "Обновить");
                 UpdateActions();
             }
         }
@@ -4056,12 +4056,13 @@ public partial class MainWindow : Window
                 ThirdPartyPaths = unselected ? [] : [orca]
             });
         }
-        else if (string.Equals(tab, "0-update", StringComparison.OrdinalIgnoreCase))
+        else if (tab is "4-update" or "4-update-closed")
         {
-            _tabs[0].IsChecked = true;
-            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.1.0", "v1.1.0",
-                "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0", "", "",
-                L10n.T("发现新版本 v1.1.0，点击「立即更新」将下载校验并自动更新。", "New version v1.1.0 available. Click \"Update Now\" to download, verify, and update.", "Доступна версия v1.1.0. Нажмите «Обновить» для загрузки, проверки и установки.")), userInitiated: true);
+            _tabs[4].IsChecked = true;
+            Update(_state with { ClaudeRunning = tab == "4-update", ClaudeCodeRunning = false });
+            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.2.1", "v1.2.1",
+                "https://github.com/GarGarfie/ProxyProtect-Claude/releases", "", "", ""), userInitiated: true);
+            UpdateEndClaude.IsEnabled = true;
         }
         else if (tab is "0-cowork" or "0-cowork-active" or "0-cowork-external" or "0-cowork-unknown" or "0-cowork-store" or "0-cowork-both")
         {
@@ -4200,6 +4201,8 @@ public partial class MainWindow : Window
             scrollOffset = EnvCoworkBadge.TranslatePoint(new Point(0, 0), Viewport).Y - 35;
         if ((tab is "4-apps" or "4-harness" or "4-orca" or "4-empty") && scrollOffset == 0)
             scrollOffset = ThirdPartyCard.TranslatePoint(new Point(0, 0), Viewport).Y - 12;
+        if (tab is "4-update" or "4-update-closed")
+            scrollOffset = Viewport.ScrollableHeight;
         if (scrollOffset > 0)
         {
             Viewport.ScrollToVerticalOffset(scrollOffset);

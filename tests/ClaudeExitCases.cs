@@ -37,6 +37,13 @@ internal static class ClaudeExitCases
         var main = new Target(100, now, app, true);
         var renderer = new Target(101, now, app, true);
         var code = new Target(102, now, cli, false);
+        Check(ClaudeExitPlan.Covers([main, renderer, code], [code, main]) &&
+              ClaudeExitPlan.Covers([main], []) && ClaudeExitPlan.Covers([], []),
+            "instances already closed during download do not require fresh consent");
+        Check(!ClaudeExitPlan.Covers([], [main]) && !ClaudeExitPlan.Covers([main], [main, renderer]) &&
+              !ClaudeExitPlan.Covers([main], [main with { StartedUtc = now.AddTicks(1) }]) &&
+              !ClaudeExitPlan.Covers([main], [main with { Path = cli }]),
+            "new or recycled instances after download require fresh confirmation");
         var actions = new List<(int, bool)>();
         var waits = new List<int>();
         await ClaudeExitPlan.StopConfirmed([main, renderer, code], (target, force) =>

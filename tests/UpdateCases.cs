@@ -46,7 +46,8 @@ public static class UpdateCases
     {
         const string root = @"D:\应用 [64 位]\O'Brien 的保护工具";
         const string source = @"E:\更新\D’Arcy";
-        string installed = AppUpdater.BuildUpdateScript(true, 123, source, root, @"E:\包.zip", @"E:\更新.log");
+        const string native = @"C:\Users\O'Brien\.local\share\claude\versions\2.1.1.exe";
+        string installed = AppUpdater.BuildUpdateScript(true, 123, source, root, @"E:\包.zip", @"E:\更新.log", [native]);
         int captured = installed.IndexOf(@"$homeDir = 'D:\应用 [64 位]\O''Brien 的保护工具'", StringComparison.Ordinal);
         int compared = installed.IndexOf("Equals($rpHome, $homeDir,", StringComparison.Ordinal);
         int preflight = installed.IndexOf("Initialize-RouteProtectDestination $homeDir -AllowUpgrade", StringComparison.Ordinal);
@@ -62,11 +63,26 @@ public static class UpdateCases
             installed.Contains(@"Join-Path $homeDir 'app\ProxyProtect-Claude.exe'"),
             "quote smart apostrophes and restart from installed directory");
 
-        string portable = AppUpdater.BuildUpdateScript(false, 123, source, root, @"E:\包.zip", @"E:\更新.log");
+        string portable = AppUpdater.BuildUpdateScript(false, 123, source, root, @"E:\包.zip", @"E:\更新.log", []);
         Check(portable.Contains(@"$targetRoot = 'D:\应用 [64 位]\O''Brien 的保护工具'") &&
             portable.Contains("Copy-Item -LiteralPath") && !portable.Contains("RunAsAdministrator") &&
             !portable.Contains("Install.ps1") && !portable.Contains("-InstallDir"),
             "portable update remains in place without elevation");
+        Check(installed.Contains(@"@('C:\Users\O''Brien\.local\share\claude\versions\2.1.1.exe')") &&
+            installed.Contains("Equals($candidate.MainModule.FileName, $exePath,") &&
+            portable.Contains("foreach ($exePath in @())"),
+            "native versions use literal full paths and allow an empty list");
+
+        foreach (var (script, firstChange) in new[] { (installed, uninstall), (portable, portable.IndexOf("Copy-Item", StringComparison.Ordinal)) })
+        {
+            int wait = script.LastIndexOf("Wait-RouteProtectExit", StringComparison.Ordinal);
+            int check = script.LastIndexOf("Assert-ClaudeStopped", StringComparison.Ordinal);
+            Check(wait > script.IndexOf("try {", StringComparison.Ordinal) && check > wait && check < firstChange &&
+                script.Contains("if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)") &&
+                script.Contains("GetProcessesByName('claude').Length) { throw $busy }") &&
+                !script.Contains("Stop-Process") && !script.Contains(".Kill("),
+                "both runners require GUI exit and recheck Claude before changing files without killing processes");
+        }
     }
 
     private static void TestSemVer()
