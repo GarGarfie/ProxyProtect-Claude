@@ -64,6 +64,7 @@ static async Task TestExitDuringBlockRefresh()
 L10n.SetLanguage(AppLanguage.Zh);
 await TestExitDuringBlockRefresh();
 WfpTests.Run();
+StoreDesktopCases.Run();
 Console.WriteLine("PASS native WFP ABI, rule identities, port reservation and exact exceptions (offline)");
 ClaudeCodeCases.Run();
 Console.WriteLine("PASS Claude Code discovery, offline Anthropic signature checks, extra paths and protocol");
@@ -850,7 +851,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
     {
         // (a) WfpPolicy with empty claude ([]) denies PackageSid, worker, claudeCodeDeny and permits ONLY claudeCodeAllow on Enable
         byte[] sid = [2], worker = [3], codeValid = [6], codeInvalid = [7];
-        var emptyPolicy = new WfpPolicy([], sid, worker, [], [codeValid, codeInvalid], [codeValid]);
+        var emptyPolicy = new WfpPolicy([], [sid], worker, [], [codeValid, codeInvalid], [codeValid]);
         var emptyDenies = emptyPolicy.Baseline();
         Check(emptyDenies.Length == 16 &&
             emptyDenies.All(r => r.IsPersistent && !r.Allow && r.Terms.Length == 1 && r.Terms[0].Bytes!.Length > 0),
