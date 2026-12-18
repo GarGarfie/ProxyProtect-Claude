@@ -62,12 +62,12 @@ if (args is ["--help"] or ["-h"])
         "ppc.exe --uninstall-hook     Удалить хуки ProxyProtect-Claude из ~/.claude/settings.json"));
     Console.WriteLine("ppc.exe --install-ide-env [--port <30000-46000>]");
     Console.WriteLine(L10n.T(
-        "                             向 ~/.claude/settings.json 同步 IDE 代理与防泄露环境变量（缺省沿用固定端口）",
-        "                             Sync IDE proxy & anti-leak env vars to ~/.claude/settings.json",
+        "                             向 ~/.claude/settings.json 同步 IDE 代理与隐私设置（缺省沿用固定端口）",
+        "                             Sync IDE proxy and privacy settings to ~/.claude/settings.json",
         "                             Синхронизировать прокси IDE и защитные переменные в ~/.claude/settings.json"));
     Console.WriteLine(L10n.T(
-        "ppc.exe --uninstall-ide-env  从 ~/.claude/settings.json 移除 IDE 防泄露环境变量",
-        "ppc.exe --uninstall-ide-env  Remove IDE anti-leak env vars from ~/.claude/settings.json",
+        "ppc.exe --uninstall-ide-env  从 ~/.claude/settings.json 移除 IDE 代理与隐私设置",
+        "ppc.exe --uninstall-ide-env  Remove IDE proxy and privacy settings from ~/.claude/settings.json",
         "ppc.exe --uninstall-ide-env  Удалить защитные переменные IDE из ~/.claude/settings.json"));
     Console.WriteLine(L10n.T(
         "ppc.exe --cleanup-inspect    只读扫描 Claude Desktop 登录与缓存残留（不删除任何文件）",
@@ -235,7 +235,7 @@ if (args is ["--env-audit"])
     Console.WriteLine($"[{L10n.T("环境变量", "Env Vars", "Переменные среды")}] {env.Summary}");
     foreach (var item in env.Findings)
         Console.WriteLine($"  - {item}");
-    Console.WriteLine($"[Cowork VM] {cowork.Summary}");
+    Console.WriteLine($"[Cowork] {cowork.Report}");
     Console.WriteLine($"[{L10n.T("Desktop 策略", "Desktop Policy", "Политика Desktop")}] {policy.Detail}");
     Console.WriteLine($"[{L10n.T("IDE 环境变量", "IDE Env Vars", "Переменные IDE")}] {integration.IdeEnvDetail}");
     Console.WriteLine($"[WSL2] {integration.WslDetail}");

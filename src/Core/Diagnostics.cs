@@ -85,7 +85,7 @@ public sealed partial class DesktopController
                         ipStabilityWarning = stability.Warning;
                         ipStabilitySummary = stability.Summary;
                         if (stability.Warning) ipStabilityAlert = stability.Summary;
-                        value = value with { Alert = string.Join(" ", alerts) };
+                        value = value with { Alert = string.Join(" ", alerts), IpStability = stability };
                     }
                     var suitability = ExitPolicy.EvaluateSuitability(
                         value.Ip, value.Country, asn, org, claudeStatus, value.MitmWarning,
@@ -131,7 +131,7 @@ public sealed partial class DesktopController
                     IpStabilityAlert = ipStabilityAlert,
                     ChildLeakCount = childAlerts.Length,
                     HighRiskChildLeakCount = highRiskChildCount,
-                    CoworkVmWarning = cowork.RiskWarning,
+                    Cowork = cowork,
                     DesktopPolicyActive = value.DesktopPolicyActive || desktopPolicy.Active
                 };
             }
@@ -154,6 +154,31 @@ public sealed partial class DesktopController
             exitHistoryExpires = 0;
         }
         lock (resultSync) { results.Clear(); generation++; }
+    }
+
+    // Capture the live lease briefly. The probe must never hold up a block or a lease renewal.
+    public async Task<LoginPathReport?> CheckLoginPathAsync(CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(14));
+        Dashboard start;
+        ChannelView view;
+        int version;
+        await gate.WaitAsync(deadline.Token).ConfigureAwait(false);
+        try
+        {
+            start = Current;
+            view = session.View();
+            version = Volatile.Read(ref generation);
+            if (manual || !session.Live || view.Tunnel == null || view.Port != start.TunnelPort || version != start.NetworkGeneration ||
+                !start.CanCheckLogin) return null;
+        }
+        finally { gate.Release(); }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, view.Tunnel.Lifetime);
+        var report = await LoginPathCheck.RunAsync(view.Port, linked.Token).ConfigureAwait(false);
+        if (linked.IsCancellationRequested || version != Volatile.Read(ref generation) ||
+            !start.SameLoginRouteAs(Current)) return null;
+        return report;
     }
 
     private async Task<string> RunDiagnostics(string selector)

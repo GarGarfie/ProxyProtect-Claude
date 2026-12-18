@@ -17,9 +17,43 @@ public sealed record ExitIntelSnapshot(
     bool? Scraper = null,
     int? RiskScore = null,
     long? AbuseCount = null,
-    bool HasProfile = false);
+    bool HasProfile = false)
+{
+    // Optional display fields from the same lookup. These do not establish reputation.
+    public string Country { get; init; } = "";
+    public string Region { get; init; } = "";
+    public string RegionCode { get; init; } = "";
+    public string City { get; init; } = "";
+    public string Continent { get; init; } = "";
+    public string TimeZone { get; init; } = "";
+    public string CurrencyCode { get; init; } = "";
+    public string PostalCode { get; init; } = "";
+    public double? Latitude { get; init; }
+    public double? Longitude { get; init; }
+    public string NetworkRange { get; init; } = "";
+    public string Hostname { get; init; } = "";
+    public string Provider { get; init; } = "";
+    public string Organisation { get; init; } = "";
+    public string OperatorName { get; init; } = "";
+    public long? AddressDevices { get; init; }
+    public long? SubnetDevices { get; init; }
+    public bool? Anonymous { get; init; }
+    public int? Confidence { get; init; }
+    public long? TimesSeen { get; init; }
+    public bool? Delisted { get; init; }
+    public DateTimeOffset? DelistTime { get; init; }
+    public DateTimeOffset? FirstSeen { get; init; }
+    public DateTimeOffset? LastSeen { get; init; }
+    public DateTimeOffset? LastUpdated { get; init; }
+}
 
-public sealed record NodeRiskFactor(string Label, string Detail);
+public enum AssessmentTone { Neutral, Normal, Caution, Risk }
+public sealed record AssessmentTag(string Text, AssessmentTone Tone, string? Row = null);
+public sealed record NodeRiskFactor(string Label, string Detail)
+{
+    // Detail remains the accessible plain-text summary. Render individual findings without parsing translations.
+    public IReadOnlyList<AssessmentTag> Tags { get; init; } = [];
+}
 
 internal sealed record ExitMetadata(string Asn, string Org, string Location, ExitIntelSnapshot Intel, DateTimeOffset? CheckedAt);
 
@@ -62,10 +96,11 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public ExitIntelSnapshot ExitIntel { get; init; } = new();
     public DateTimeOffset? ReputationCheckedAt { get; init; }
     public NodeRatings Ratings { get; init; } = NodeRatings.Empty;
+    public IpStabilityReport? IpStability { get; init; }
     public string IpStabilityAlert { get; init; } = "";
     public int ChildLeakCount { get; init; }
     public int HighRiskChildLeakCount { get; init; }
-    public bool CoworkVmWarning { get; init; }
+    public CoworkVmStatus? Cowork { get; init; }
     public bool DesktopPolicyActive { get; init; }
     public string MitmWarning { get; init; } = "";
     public NodeSuitabilityLevel SuitabilityLevel { get; init; }
@@ -74,13 +109,23 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public IReadOnlyList<NodeRiskFactor> SuitabilityFactors { get; init; } = [];
     internal string NodeKey { get; init; } = "";
     internal string RouteKey { get; init; } = "";
+    internal int NetworkGeneration { get; init; }
+
+    public bool CanCheckLogin => State == GuardState.Protected && RulesOk && ProcessOk &&
+        TunnelOk && TunnelPort is >= 30000 and <= 46000;
+
+    public bool SameLoginRouteAs(Dashboard other) =>
+        CanCheckLogin && other.CanCheckLogin &&
+        NetworkGeneration == other.NetworkGeneration && TunnelPort == other.TunnelPort &&
+        RouteKey == other.RouteKey && NodeKey == other.NodeKey &&
+        Node == other.Node && Mode == other.Mode && Ip == other.Ip && Country == other.Country;
 }
 public sealed record LogEntry(DateTime Time, string Status, string Reason);
 public sealed record ExitReleaseResult(bool Ok, bool ServiceUnavailable, string Message);
 public sealed record ConnectionRow(string Subject, string Family, string Local, string Remote, string TcpState, string Verdict, bool Unsafe);
 public sealed record LiveStatusSnapshot(bool Available, string Summary, string IPv6Summary, int WorkerPid, int LocalPort, string UpstreamEndpoint, IReadOnlyList<ConnectionRow> Rows,
     long TotalDrops = 0, IReadOnlyList<WfpDropEvent>? RecentDrops = null, bool EventsSubscribed = false, bool BootGuardActive = false, int OrphanCount = 0, string HygieneSummary = "",
-    ChildConnectionAlert[]? ChildAlerts = null, bool CoworkVmRunning = false, string CoworkVmDetail = "",
+    ChildConnectionAlert[]? ChildAlerts = null, CoworkVmStatus? Cowork = null,
     bool DesktopPolicyActive = false, string DesktopPolicyDetail = "", string EnvPollutionSummary = "", string IpStabilitySummary = "");
 public sealed record Settings
 {

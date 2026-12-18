@@ -23,35 +23,24 @@ internal sealed class Tunnel(int port) : ITunnel
     internal CancellationToken Lifetime => lifetime.Token;
     internal RemoteChecks.ExitDetails Details { get; } = new();
     private static readonly NodeRatingClient ratingClient = new();
-    private Task? ratingTask;
+    private readonly ExitRouteLookup routeLookup = new();
     public ExitMetadata? ExitFor(string ip) => Details.ForAddress(ip);
     public string LastAsn => Details.LastAsn;
     public string LastOrg => Details.LastOrg;
-    // Guard renewals only read the cache. Extra provider I/O runs separately
-    // and is cancelled together with this tunnel, even across a node switch.
     public NodeRatings RatingsFor(string ip)
     {
-        if (!IPAddress.TryParse(ip, out var address) || !GuardProtocol.PublicIp(address))
-            return NodeRatings.Empty;
-        var credentials = RatingCredentialStore.Current;
-        if (!credentials.HasScamalytics && !credentials.HasAbuseIpDb) return NodeRatings.Empty;
-        var result = ratingClient.Get(address, credentials);
-        if ((result.Scamalytics.State == RatingState.Pending || result.AbuseIpDb.State == RatingState.Pending)
-            && ratingTask is not { IsCompleted: false })
-            ratingTask = Task.Run(async () =>
-            {
-                try
-                {
-                    if (lifetime.IsCancellationRequested || !Healthy || Details.ForAddress(ip) is null ||
-                        credentials != RatingCredentialStore.Current) return;
-                    using var client = ViaTunnel();
-                    await ratingClient.EnsureAsync(address, credentials, client, lifetime.Token);
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception) { /* Never propagate optional provider failures or log authenticated URLs. */ }
-            });
-        return result;
+        if (!IPAddress.TryParse(ip, out var address)) return NodeRatings.Empty;
+        var task = routeLookup.For(address, lifetime.Token, FetchRoute);
+        return task.IsCompletedSuccessfully ? task.Result : new(RatingState.Pending);
     }
+
+    private async Task<NodeRatings> FetchRoute(IPAddress ip, CancellationToken token)
+    {
+        if (!Healthy || Details.ForAddress(ip.ToString()) is null) return NodeRatings.Empty;
+        using var client = ViaTunnel();
+        return await ratingClient.LookupAsync(ip, client, token);
+    }
+
     public string LastTlsIssuer => lastTlsIssuer;
     public string MitmWarning => string.IsNullOrEmpty(mitmKeyword)
         ? ""

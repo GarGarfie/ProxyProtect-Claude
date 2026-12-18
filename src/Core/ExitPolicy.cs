@@ -5,7 +5,12 @@ using System.Net.Sockets;
 namespace RouteProtect.Core;
 
 public sealed record ExitPolicyVerdict(bool Allowed, bool Violation, string Reason, string AsnTier, string GeoVelocityAlert);
-public sealed record IpStabilityReport(int Distinct48h, int Distinct30d, string Level, string Summary, bool Warning);
+public sealed record IpStabilityReport(int Distinct48h, int Distinct30d, string Level, string Summary, bool Warning)
+{
+    public DateTime? FirstRecordUtc { get; init; }
+    public DateTime? LastRecordUtc { get; init; }
+    public int CurrentIpRecords { get; init; }
+}
 
 public static class ExitPolicy
 {
@@ -420,7 +425,7 @@ public static class ExitPolicy
         int maxTwoHour = MaxDistinctInWindow(events, TimeSpan.FromHours(2), out var twoHourCountries);
         if (maxTwoHour >= 2)
         {
-            string route = string.Join(" → ", twoHourCountries);
+            string route = string.Join(" → ", twoHourCountries.Select(code => LocationFormatter.CountryName(code)));
             return L10n.T(
                 $"近 7 天内检测到 2 小时内跨 {maxTwoHour} 个国家/地区切换（{route}），存在高频跨区风控风险。",
                 $"Detected {maxTwoHour} exit regions within 2 hours ({route}) in the past 7 days — high geo-velocity risk.",
@@ -431,7 +436,7 @@ public static class ExitPolicy
         int maxDay = MaxDistinctInWindow(events, TimeSpan.FromHours(24), out var dayCountries);
         if (maxDay >= 3)
         {
-            string route = string.Join(" → ", dayCountries);
+            string route = string.Join(" → ", dayCountries.Select(code => LocationFormatter.CountryName(code)));
             return L10n.T(
                 $"近 7 天内检测到 24 小时内跨 {maxDay} 个国家/地区切换（{route}），存在高频跨区风控风险。",
                 $"Detected {maxDay} exit regions within 24 hours ({route}) in the past 7 days — high geo-velocity risk.",
@@ -477,6 +482,8 @@ public static class ExitPolicy
 
         var set48h = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var set30d = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        DateTime? first = null, last = null;
+        int hits = 0;
 
         if (TryParsePlainIp(currentIp, out var current) && GuardProtocol.PublicIp(current))
         {
@@ -492,6 +499,12 @@ public static class ExitPolicy
                 DateTime utc = ToUtc(time);
                 if (utc < cutoff30d || utc > now.AddMinutes(5)) continue;
                 if (!TryParsePlainIp(rawIp, out var parsed) || !GuardProtocol.PublicIp(parsed)) continue;
+                if (parsed.Equals(current))
+                {
+                    if (first == null || utc < first) first = utc;
+                    if (last == null || utc > last) last = utc;
+                    hits++;
+                }
                 string norm = parsed.ToString();
                 set30d.Add(norm);
                 if (utc >= cutoff48h) set48h.Add(norm);
@@ -500,6 +513,8 @@ public static class ExitPolicy
 
         int d48 = set48h.Count;
         int d30 = set30d.Count;
+        IpStabilityReport Report(string level, string text, bool warning) =>
+            new(d48, d30, level, text, warning) { FirstRecordUtc = first, LastRecordUtc = last, CurrentIpRecords = hits };
         if (d30 == 0)
             return new IpStabilityReport(0, 0, "未知", L10n.T("暂无可用出口 IP 记录。", "No exit IP history recorded yet.", "История IP выхода пока отсутствует."), false);
 
@@ -521,15 +536,15 @@ public static class ExitPolicy
         if (d48 >= 3)
         {
             string level = d30 >= 7 ? "严重" : "警告";
-            return new IpStabilityReport(d48, d30, level,
+            return Report(level,
                 L10n.T(
-                    $"48 小时内出口 IP 变动 {d48} 次，请检查节点是否自动轮换。近 30 天累计 {d30} 个不同出口 IP（{tierDisplay}）。",
+                    $"48 小时内使用了 {d48} 个不同的出口 IP，请检查节点是否自动轮换。近 30 天累计 {d30} 个不同出口 IP（{tierDisplay}）。",
                     $"{d48} distinct exit IPs in the past 48h — check for auto-rotating nodes. {d30} distinct IPs over 30d ({tierDisplay}).",
                     $"За 48 ч зафиксировано {d48} разных IP выхода — проверьте авторотацию узлов. За 30 дн.: {d30} IP ({tierDisplay})."), true);
         }
 
         bool warning = d30 >= 4;
-        return new IpStabilityReport(d48, d30, tier,
+        return Report(tier,
             L10n.T(
                 $"近 30 天使用 {d30} 个出口 IP（{tierDisplay}），近 48 小时 {d48} 个。",
                 $"{d30} exit IP(s) over 30d ({tierDisplay}); {d48} in the past 48h.",
@@ -648,6 +663,8 @@ public static class ExitPolicy
                 amberTag = L10n.T("IP 爬虫标签", "Scraper IP Label", "Метка «Скрапер»");
             else if (intel?.Proxy == true || intel?.Vpn == true)
                 amberTag = L10n.T("VPN/代理标记", "Flagged VPN/Proxy", "Метка VPN/прокси");
+            else if (intel?.Anonymous == true)
+                amberTag = L10n.T("匿名网络", "Anonymous network", "Анонимная сеть");
             else if (!string.IsNullOrWhiteSpace(geoVelocityAlert) || ipStabilityWarning)
                 amberTag = L10n.T("出口频繁变动", "Unstable Exit", "Частая смена IP");
 
@@ -720,31 +737,44 @@ public static class ExitPolicy
         string? ipStabilitySummary)
     {
         // 1. Region & Reachability
-        var regionIssues = new List<string>();
-        if (IsUnsupportedCountry(claudeCode))
-            regionIssues.Add(L10n.T($"地区 {claudeCode} 不受 Anthropic 支持", $"Region {claudeCode} is unsupported by Anthropic", $"Регион {claudeCode} не поддерживается Anthropic"));
-        else if (hasRawGeo && IsUnsupportedCountry(rawGeo))
-            regionIssues.Add(L10n.T($"IP 库归属 {rawGeo} 不受 Anthropic 支持", $"GeoDB region {rawGeo} is unsupported by Anthropic", $"Регион GeoDB {rawGeo} не поддерживается Anthropic"));
-        if (claudeStatusCode == 403)
-            regionIssues.Add(L10n.T("claude.ai 返回 HTTP 403", "claude.ai returned HTTP 403", "claude.ai вернул HTTP 403"));
-        if (!string.IsNullOrWhiteSpace(mitmWarning))
-            regionIssues.Add(L10n.T("检测到可疑 TLS 拦截证书", "Suspicious TLS interception detected", "Обнаружен перехват TLS"));
-        string line1Body = regionIssues.Count > 0
-            ? string.Join(L10n.T("；", "; ", "; "), regionIssues)
-            : L10n.T($"{claudeCode} 支持地区，连通与 TLS 正常", $"{claudeCode} supported, reachable & TLS clean", $"{claudeCode} поддерживается, доступ и TLS в норме");
+        string region = LocationFormatter.CountryName(claudeCode);
+        string geo = LocationFormatter.CountryName(rawGeo);
+        bool unsupported = IsUnsupportedCountry(claudeCode);
+        bool unknown = region == claudeCode;
+        var connection = new List<AssessmentTag>
+        {
+            unsupported
+                ? new(L10n.T($"{region} · 地区受限", $"{region} · Restricted", $"{region} · Недоступно"), AssessmentTone.Risk)
+                : unknown ? new(L10n.T("地区待核实", "Region unverified", "Регион не проверен"), AssessmentTone.Neutral)
+                : new(L10n.T($"{region} · 支持地区", $"{region} · Supported", $"{region} · Поддерживается"), AssessmentTone.Normal)
+        };
+        if (geoMismatch && IsUnsupportedCountry(rawGeo))
+            connection.Add(new(L10n.T($"IP 库 · {geo}受限", $"GeoDB · {geo} restricted", $"Геобаза · {geo} недоступно"), AssessmentTone.Risk));
+        connection.Add(claudeStatusCode switch
+        {
+            >= 200 and < 400 => new(L10n.T("连通正常", "Reachable", "Соединение в норме"), AssessmentTone.Normal),
+            >= 400 => new($"claude.ai · HTTP {claudeStatusCode}", claudeStatusCode == 403 ? AssessmentTone.Risk : AssessmentTone.Caution),
+            _ => new(L10n.T("连通待核实", "Reachability unverified", "Соединение не проверено"), AssessmentTone.Neutral)
+        });
+        connection.Add(!string.IsNullOrWhiteSpace(mitmWarning)
+            ? new(L10n.T("疑似 TLS 拦截", "Possible TLS interception", "Возможен перехват TLS"), AssessmentTone.Risk)
+            : claudeStatusCode >= 200
+                ? new(L10n.T("TLS 正常", "TLS verified", "TLS в норме"), AssessmentTone.Normal)
+                : new(L10n.T("TLS 待核实", "TLS unverified", "TLS не проверен"), AssessmentTone.Neutral));
+        string line1Body = string.Join(" · ", connection.Select(tag => tag.Text));
 
         // 2. Native Geo Consistency
         string line2Body = hasRawGeo
             ? (geoMismatch
-                ? L10n.T($"地区不一致（实测出口 {claudeCode} ≠ IP 库 {rawGeo}）",
-                    $"Region mismatch (observed {claudeCode} ≠ GeoDB {rawGeo})",
-                    $"Регионы различаются (выход {claudeCode} ≠ GeoDB {rawGeo})")
-                : L10n.T($"地区一致（实测出口 {claudeCode} / IP 库 {rawGeo}）",
-                    $"Region match (observed {claudeCode} / GeoDB {rawGeo})",
-                    $"Регионы совпадают (выход {claudeCode} / GeoDB {rawGeo})"))
-            : L10n.T($"实测出口 {claudeCode}（IP 库暂未返回归属）",
-                $"Observed exit {claudeCode} (GeoDB country unavailable)",
-                $"Регион выхода {claudeCode} (данные GeoDB недоступны)");
+                ? L10n.T($"地区不一致（实测出口 {region} ≠ IP 库 {geo}）",
+                    $"Region mismatch (observed {region} ≠ GeoDB {geo})",
+                    $"Регионы различаются (выход {region} ≠ геобаза {geo})")
+                : L10n.T($"地区一致（实测出口与 IP 库均为{region}）",
+                    $"Region match (observed and GeoDB · {region})",
+                    $"Регион совпадает (выход и геобаза · {region})"))
+            : L10n.T($"实测出口 {region}（IP 库暂未返回归属）",
+                $"Observed exit {region} (GeoDB country unavailable)",
+                $"Регион выхода {region} (данные геобазы недоступны)");
 
         // 3. Network Type & ASN
         string netTypeLabel = intel?.NetworkType switch
@@ -766,24 +796,40 @@ public static class ExitPolicy
 
         // 4. IP Purity & Abuse History
         string line4Body;
+        var purityTags = new List<AssessmentTag>();
         var flags = new List<string>();
         if (intel?.Tor == true) flags.Add("Tor");
         if (intel?.Compromised == true) flags.Add(L10n.T("失陷", "Compromised", "Компрометация"));
         if (intel?.Scraper == true) flags.Add(L10n.T("爬虫", "Scraper", "Скрапер"));
         if (intel?.Vpn == true) flags.Add("VPN");
         if (intel?.Proxy == true) flags.Add(L10n.T("代理", "Proxy", "Прокси"));
+        if (intel?.Anonymous == true) flags.Add(L10n.T("匿名网络", "Anonymous network", "Анонимная сеть"));
         if (intel is not null && (intel.HasProfile || flags.Count > 0 || intel.RiskScore.HasValue || intel.AbuseCount.HasValue))
         {
             var purityParts = new List<string> { "proxycheck.io" };
+            string flagRow = L10n.T("出口 IP 标签", "Exit IP labels", "Метки IP выхода");
+            string noFlags = L10n.T("未返回风险标签", "No risk labels returned", "Метки риска не получены");
+            foreach (string flag in flags)
+                purityTags.Add(new(flag, AssessmentTone.Risk, flagRow));
+            if (flags.Count == 0)
+                purityTags.Add(new(noFlags, AssessmentTone.Neutral, flagRow));
             purityParts.Add(flags.Count > 0
                 ? L10n.T($"出口 IP 标签「{string.Join("」「", flags)}」",
                     $"IP labels “{string.Join("”, “", flags)}”", $"Метки IP «{string.Join("», «", flags)}»")
-                : L10n.T("未返回风险标签", "No risk labels returned", "Метки риска не получены"));
+                : noFlags);
             if (intel.RiskScore is int risk)
+            {
+                purityTags.Add(new($"{risk} / 100", RiskScoreTone(risk), L10n.T("IP 风险分", "IP risk score", "Риск IP")));
                 purityParts.Add(L10n.T($"IP 风险分 {risk}/100（分数越高风险越大）",
                     $"IP risk {risk}/100 (higher means greater risk)", $"Риск IP {risk}/100 (чем выше балл, тем выше риск)"));
+            }
             if (intel.AbuseCount is long abuse)
+            {
+                purityTags.Add(new(L10n.T($"{abuse} 次", $"{abuse}", $"{abuse}"),
+                    abuse >= 5 ? AssessmentTone.Risk : abuse > 0 ? AssessmentTone.Caution : AssessmentTone.Normal,
+                    L10n.T("滥用记录", "Abuse reports", "Жалобы на IP")));
                 purityParts.Add(L10n.T($"滥用记录 {abuse} 次", $"Abuse reports — {abuse}", $"Жалоб на IP — {abuse}"));
+            }
             line4Body = string.Join(" · ", purityParts);
             if (intel.Scraper == true) line4Body += L10n.T("。", ".", ".") + ScraperNote;
         }
@@ -792,6 +838,7 @@ public static class ExitPolicy
             line4Body = L10n.T("暂无此出口 IP 的第三方信誉数据。可在网络检测中手动运行第 22 项「IP 信誉查询」。",
                 "No third-party reputation data for this exit IP. Run check 22 (IP Reputation Check) for details.",
                 "Нет сторонних данных о репутации этого IP. Запустите проверку № 22 «Проверка репутации IP».");
+            purityTags.Add(new(line4Body, AssessmentTone.Neutral));
         }
 
         // 5. Exit Stability
@@ -808,13 +855,26 @@ public static class ExitPolicy
                 : L10n.T("出口稳定，未见高频地区跳变", "Stable exit; no rapid geo hopping detected", "Выход стабилен, скачков регионов нет");
         return
         [
-            new(L10n.T("地区与连通", "Region & Reachability", "Регион и доступность"), line1Body),
-            new(L10n.T("原生属性", "Native Geo Consistency", "Нативность геолокации"), line2Body),
-            new(L10n.T("网络类型", "Network Type & ASN", "Тип сети и ASN"), line3Body),
-            new(L10n.T("IP 纯净度", "IP Purity & Abuse History", "Чистота IP и жалобы"), line4Body),
+            new(L10n.T("地区与连通", "Region & Reachability", "Регион и доступность"), line1Body) { Tags = connection },
+            new(L10n.T("原生属性", "Native Geo Consistency", "Нативность геолокации"), line2Body)
+                { Tags = [new(line2Body, !hasRawGeo ? AssessmentTone.Neutral : geoMismatch ? AssessmentTone.Caution : AssessmentTone.Normal)] },
+            new(L10n.T("网络类型", "Network Type & ASN", "Тип сети и ASN"), line3Body)
+                { Tags = [new(line3Body, effectiveTier == TierUnknown ? AssessmentTone.Neutral :
+                    effectiveTier == TierHighRiskDatacenter ? AssessmentTone.Caution : AssessmentTone.Normal)] },
+            new(L10n.T("IP 纯净度", "IP Purity & Abuse History", "Чистота IP и жалобы"), line4Body) { Tags = purityTags },
             new(L10n.T("出口稳定性", "Exit Stability", "Стабильность выхода"), line5Body)
+                { Tags = [new(line5Body, !string.IsNullOrWhiteSpace(geoVelocityAlert) || ipStabilityWarning ?
+                    AssessmentTone.Caution : AssessmentTone.Normal)] }
         ];
     }
+
+    public static AssessmentTone RiskScoreTone(int? score) => score switch
+    {
+        null => AssessmentTone.Neutral,
+        >= 85 => AssessmentTone.Risk,
+        >= 50 => AssessmentTone.Caution,
+        _ => AssessmentTone.Normal
+    };
 
     internal static string ScraperNote => L10n.T("「爬虫」标签无法证明本机运行过爬虫。",
         " The scraper label alone cannot establish whether this device ran a scraper.",

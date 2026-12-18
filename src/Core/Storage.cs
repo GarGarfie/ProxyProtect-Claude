@@ -256,8 +256,8 @@ internal sealed class Storage
         long since = DateTime.UtcNow.AddDays(-Math.Clamp(days, 1, 90)).Ticks;
         using var db = Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化','Exit Record','Exit Changed','Запись выхода','Смена выхода') ORDER BY id ASC LIMIT 2000";
-        cmd.Parameters.AddWithValue("$time", since);
+        cmd.CommandText = "SELECT ticks,reason FROM history WHERE ticks >= $time AND state IN ('出口记录','出口变化','Exit Record','Exit Changed','Запись выхода','Смена выхода') ORDER BY ticks DESC, id DESC LIMIT 2000";
+        cmd.Parameters.AddWithValue("$time", Math.Max(Cutoff, since));
         using var rows = cmd.ExecuteReader();
         var list = new List<(DateTime Time, string Ip)>();
         while (rows.Read())

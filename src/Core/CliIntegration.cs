@@ -72,8 +72,8 @@ public static class CliIntegration
         bool hookInstalled = HasClaudeHook(settingsPath);
         bool ideEnvInstalled = HasClaudeIdeEnvAt(settingsPath);
         string ideEnvDetail = ideEnvInstalled
-            ? L10n.T("已同步 IDE 代理与防遥测防直连环境变量。", "IDE proxy and anti-telemetry/anti-leak env vars synced.", "Переменные среды прокси и анти-телеметрии IDE синхронизированы.")
-            : L10n.T("尚未向 ~/.claude/settings.json 同步 IDE 防泄露环境变量。", "IDE anti-leak env vars not yet synced to ~/.claude/settings.json.", "Защитные переменные IDE ещё не записаны в ~/.claude/settings.json.");
+            ? L10n.T("已同步 IDE 代理与隐私设置。", "IDE proxy and privacy settings synced.", "Переменные среды прокси и анти-телеметрии IDE синхронизированы.")
+            : L10n.T("尚未向 ~/.claude/settings.json 同步 IDE 代理与隐私设置。", "IDE proxy and privacy settings not yet synced to ~/.claude/settings.json.", "Защитные переменные IDE ещё не записаны в ~/.claude/settings.json.");
         var (wslInstalled, wslWarning, wslDetail) = InspectWsl2(hostUsesTun);
         return new IntegrationStatus(
             psInstalled, psProfile, hookInstalled, settingsPath,
@@ -609,7 +609,7 @@ public static class CliIntegration
                 return (false, L10n.T("无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。", "Unable to create settings.json.ppc-bak backup; aborted.", "Не удалось создать резервную копию settings.json.ppc-bak; отменено."));
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, L10n.T($"已向 ~/.claude/settings.json 同步 IDE 代理（127.0.0.1:{fixedPort}）与防泄露环境变量。", $"Synced IDE proxy (127.0.0.1:{fixedPort}) and anti-leak env vars to ~/.claude/settings.json.", $"Переменные прокси IDE (127.0.0.1:{fixedPort}) и защиты от утечек записаны в ~/.claude/settings.json."));
+            return (true, L10n.T($"已向 ~/.claude/settings.json 同步 IDE 代理（127.0.0.1:{fixedPort}）及相关隐私设置。", $"Synced IDE proxy (127.0.0.1:{fixedPort}) and privacy settings to ~/.claude/settings.json.", $"Переменные прокси IDE (127.0.0.1:{fixedPort}) и защиты от утечек записаны в ~/.claude/settings.json."));
         }
         catch
         {
@@ -667,7 +667,7 @@ public static class CliIntegration
                 return (false, L10n.T("无法安全创建 settings.json.ppc-bak 备份文件，已中止修改。", "Unable to create settings.json.ppc-bak backup; aborted.", "Не удалось создать резервную копию settings.json.ppc-bak; отменено."));
             string json = root.ToJsonString(JsonFormat) + "\n";
             WriteFileAtomic(fullPath, json, utf8Bom: false);
-            return (true, L10n.T("已从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 防泄露环境变量，其他用户配置已保留。", "Removed ProxyProtect-Claude IDE env vars from ~/.claude/settings.json; other settings preserved.", "Переменные среды IDE от ProxyProtect-Claude удалены из ~/.claude/settings.json; остальные настройки сохранены."));
+            return (true, L10n.T("已从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 代理与隐私设置，其他用户配置已保留。", "Removed ProxyProtect-Claude IDE env vars from ~/.claude/settings.json; other settings preserved.", "Переменные среды IDE от ProxyProtect-Claude удалены из ~/.claude/settings.json; остальные настройки сохранены."));
         }
         catch
         {

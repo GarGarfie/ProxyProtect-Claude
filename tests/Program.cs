@@ -76,6 +76,10 @@ Console.WriteLine("PASS desktop apps and Hermes, OpenCode, Goose host detection,
 UpdateCases.Run();
 Console.WriteLine("PASS SemVer comparison, GitHub release parsing, SHA-256 verification and Zip-Slip defense");
 UpgradeCases.Run();
+CoworkStorageCases.Run();
+CoworkHistoryCases.Run();
+CoworkCases.Run();
+Console.WriteLine("PASS Cowork direct and Store services, dual installs, VM identity, storage, history and TCP ownership");
 ServiceSignatureCases.Run();
 Console.WriteLine("PASS Claude Code service signature recovery and revocation");
 Console.WriteLine("PASS ExitPolicy, STUN RFC 5389 probe, ProcessHygiene, ProtectedBrowser and CliIntegration");
@@ -90,8 +94,9 @@ Console.WriteLine("PASS periodic HTTPS recheck, automatic TCP drain recovery and
 await RemoteCases.Run();
 Console.WriteLine("PASS offline fixtures for address families, service status, latency, reputation and refusal");
 await NodeRatingCases.Run();
-RatingCredentialsCases.Run();
-Console.WriteLine("PASS node rating sources and local credentials (offline fixtures)");
+Console.WriteLine("PASS RIPEstat prefix, ASN, cache and per-exit isolation (offline fixtures)");
+await LoginPathCases.Run();
+Console.WriteLine("PASS login routes, paired exit checks and cancellation (offline fixtures)");
 await DiagnosticCases.Run();
 Console.WriteLine("PASS diagnostic levels, closed channel, local fault simulation, reporting, history and expiry");
 foreach (var ip in new[] { "::", "::1", "::ffff:1.1.1.1", "fc00::1", "fe80::1", "0.0.0.0", "127.0.0.2", "192.168.1.1", "172.21.1.1", "169.254.169.254", "100.64.0.1", "198.18.1.1", "224.0.0.1" })
@@ -1831,6 +1836,24 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
                   riskDetail.Contains("无法证明本机") && maxRisk.DetailTooltip.Contains(riskDetail),
                 $"provider risk, labels or abuse history conflated: {maxRisk.DetailTooltip}");
 
+            NodeSuitabilityReport TurkeySample(int status, string warning = "") =>
+                ExitPolicy.EvaluateSuitability("198.51.100.42", "TR", "AS3462", "ISP", status, warning,
+                    flaggedExit with { RawGeoCountryCode = "TR" }, "", false);
+            var tr = TurkeySample(200);
+            Check(tr.Factors[0].Tags.Select(t => t.Text).SequenceEqual(["土耳其 · 支持地区", "连通正常", "TLS 正常"]) &&
+                  tr.Factors[0].Tags.All(t => t.Tone == AssessmentTone.Normal) && tr.Factors[1].Detail.Contains("土耳其"),
+                "Supported country, connectivity and TLS must have separate localized normal indicators.");
+            Check(tr.Factors[3].Tags.SequenceEqual([
+                    new AssessmentTag("爬虫", AssessmentTone.Risk, "出口 IP 标签"),
+                    new AssessmentTag("代理", AssessmentTone.Risk, "出口 IP 标签"),
+                    new AssessmentTag("100 / 100", AssessmentTone.Risk, "IP 风险分"),
+                    new AssessmentTag("0 次", AssessmentTone.Normal, "滥用记录")]),
+                "Exit labels, risk score and abuse count must retain their own tones.");
+            Check(TurkeySample(0).Factors[0].Tags.Skip(1).All(t => t.Tone == AssessmentTone.Neutral) &&
+                  TurkeySample(403).Factors[0].Tags[1].Tone == AssessmentTone.Risk &&
+                  TurkeySample(200, "certificate error").Factors[0].Tags[2].Tone == AssessmentTone.Risk,
+                "Missing probes, HTTP rejection or TLS warning shown as successful.");
+
             // A missing third-party profile must not hide known warnings or imply the IP is safe.
             foreach (var (asn, org, profile) in new (string, string, ExitIntelSnapshot?)[]
             {
@@ -1879,6 +1902,7 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
             // En & Ru localization check
             L10n.SetLanguage(AppLanguage.En);
             var enRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "", flaggedExit, "", false);
+            Check(TurkeySample(200).Factors[0].Tags.First().Text == "Turkey · Supported", "English country name missing");
             Check(enRisk.BadgeText == "Not Recommended · High IP Risk Score" &&
                   enRisk.Factors[3].Detail.Contains("proxycheck.io") && enRisk.Factors[3].Detail.Contains("IP risk 100/100") &&
                   enRisk.Factors[3].Detail.Contains("Abuse reports — 0") && enRisk.Factors[3].Detail.Contains("this device"),
@@ -1895,6 +1919,7 @@ Console.WriteLine("PASS local preferences, corrupt preferences and history expor
 
             L10n.SetLanguage(AppLanguage.Ru);
             var ruRisk = ExitPolicy.EvaluateSuitability("1.1.1.1", "US", "AS3462", "ISP", 200, "", flaggedExit, "", false);
+            Check(TurkeySample(200).Factors[0].Tags.First().Text == "Турция · Поддерживается", "Russian country name missing");
             Check(ruRisk.BadgeText == "Не рекомендуется · Высокий балл риска IP" &&
                   ruRisk.Factors[3].Detail.Contains("proxycheck.io") && ruRisk.Factors[3].Detail.Contains("Риск IP 100/100") &&
                   ruRisk.Factors[3].Detail.Contains("Жалоб на IP — 0") && ruRisk.Factors[3].Detail.Contains("не доказывает"),

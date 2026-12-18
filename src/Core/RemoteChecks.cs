@@ -239,7 +239,7 @@ internal static class RemoteChecks
     private sealed record ExitProfile(DateTimeOffset CheckedAt, string? Code, string? Country,
         string? Region, string? City, string? Asn, string? Org, ExitIntelSnapshot Intel);
 
-    private static ExitProfile ReadProfile(JsonElement data, DateTimeOffset checkedAt)
+    private static ExitProfile ReadProfile(JsonElement data, DateTimeOffset checkedAt, IPAddress ip)
     {
         if (data.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
         var net = Field(data, "network");
@@ -247,9 +247,11 @@ internal static class RemoteChecks
         if (asn is null || !asn.StartsWith("AS", StringComparison.OrdinalIgnoreCase) ||
             !uint.TryParse(asn.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out _))
             asn = null;
-        string? org = Label(Field(net, "provider")) ?? Label(Field(net, "organisation"));
         var place = ExtractLocationParts(data);
-        return new(checkedAt, place.Code, place.Country, place.Region, place.City, asn, org, ExtractExitIntel(data));
+        var intel = ExtractExitIntel(data, place, ip);
+        string org = intel.Provider.Length > 0 ? intel.Provider : intel.Organisation;
+        return new(checkedAt, place.Code, place.Country, place.Region, place.City, asn,
+            org.Length > 0 ? org : null, intel);
     }
 
     internal sealed class ExitDetails(Func<DateTimeOffset>? utcNow = null)
@@ -323,7 +325,7 @@ internal static class RemoteChecks
                     throw new InvalidDataException();
                 var data = doc.RootElement.EnumerateObject().Single(p =>
                     IPAddress.TryParse(p.Name, out var key) && key.Equals(ip)).Value;
-                var profile = ReadProfile(data, Now);
+                var profile = ReadProfile(data, Now, ip);
                 Remember(ip, profile, default);
                 return profile;
             }
@@ -394,13 +396,13 @@ internal static class RemoteChecks
         }
     }
 
-    internal static ExitIntelSnapshot ExtractExitIntel(JsonElement data)
+    internal static ExitIntelSnapshot ExtractExitIntel(JsonElement data) =>
+        ExtractExitIntel(data, ExtractLocationParts(data), null);
+
+    private static ExitIntelSnapshot ExtractExitIntel(JsonElement data, LocationParts parts, IPAddress? ip)
     {
         var place = Field(data, "location");
-        var codeField = Field(place, "country_code");
-        string? rawCode = codeField.ValueKind == JsonValueKind.String ? codeField.GetString()?.Trim() : null;
-        string? country = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
-        string rawGeoCode = LocationFormatter.ResolveCountryCode(rawCode, country);
+        string rawGeoCode = LocationFormatter.ResolveCountryCode(parts.Code, parts.Country);
 
         var net = Field(data, "network");
         string networkType = Label(Field(net, "type"))?.Trim() is { Length: > 0 } rawType
@@ -430,14 +432,10 @@ internal static class RemoteChecks
         bool? tor = OptBool(flags, "tor");
         bool? compromised = OptBool(flags, "compromised");
         bool? scraper = OptBool(flags, "scraper");
+        bool? anonymous = OptBool(flags, "anonymous");
 
-        int? riskScore = null;
-        if (flags.ValueKind == JsonValueKind.Object)
-        {
-            var riskElem = Field(flags, "risk");
-            if (riskElem.ValueKind == JsonValueKind.Number && riskElem.TryGetInt32(out int r) && r is >= 0 and <= 100)
-                riskScore = r;
-        }
+        // v3 examples put risk under detections, while the OpenAPI schema also lists it at IP level.
+        int? riskScore = Score(Field(flags, "risk")) ?? Score(Field(data, "risk"));
 
         bool hasDetections = hosting.HasValue || proxy.HasValue || vpn.HasValue || tor.HasValue ||
             compromised.HasValue || scraper.HasValue || riskScore.HasValue;
@@ -459,25 +457,53 @@ internal static class RemoteChecks
                 abuseCount = counts.Sum(v => (long)v.GetUInt32());
         }
 
-        bool hasProfile = networkType.Length > 0 || hasDetections || abuseCount.HasValue;
+        // A positive anonymity flag is actionable on its own. It says nothing about abuse history.
+        bool hasProfile = networkType.Length > 0 || hasDetections || anonymous == true || abuseCount.HasValue;
+        var devices = Field(data, "device_estimate");
+        var detections = Field(data, "detection_history");
         return new ExitIntelSnapshot(rawGeoCode, networkType, hosting, proxy, vpn, tor, compromised, scraper,
-            riskScore, abuseCount, hasProfile);
+            riskScore, abuseCount, hasProfile)
+        {
+            Country = parts.Country ?? "",
+            Region = parts.Region ?? "",
+            RegionCode = ShortCode(Field(place, "region_code"), 8),
+            City = parts.City ?? "",
+            Continent = Label(Field(place, "continent_name")) ?? Label(Field(place, "continent")) ?? "",
+            TimeZone = TimeZoneId(Field(place, "timezone")),
+            CurrencyCode = LetterCode(Field(Field(place, "currency"), "code"), 3) ?? "",
+            PostalCode = ShortCode(Field(place, "postal_code"), 16, allowSpace: true),
+            Latitude = Coordinate(Field(place, "latitude"), 90),
+            Longitude = Coordinate(Field(place, "longitude"), 180),
+            NetworkRange = NetworkRange(Field(net, "range"), ip),
+            Hostname = Hostname(Field(net, "hostname")),
+            Provider = Label(Field(net, "provider")) ?? "",
+            Organisation = Label(Field(net, "organisation")) ?? "",
+            OperatorName = Label(Field(Field(data, "operator"), "name")) ?? "",
+            AddressDevices = NonNegativeCount(Field(devices, "address")),
+            SubnetDevices = NonNegativeCount(Field(devices, "subnet")),
+            Anonymous = anonymous,
+            Confidence = Score(Field(flags, "confidence")),
+            TimesSeen = NonNegativeCount(Field(flags, "times_seen")),
+            Delisted = OptBool(detections, "delisted"),
+            DelistTime = Timestamp(Field(detections, "delist_datetime")),
+            FirstSeen = Timestamp(Field(flags, "first_seen")),
+            LastSeen = Timestamp(Field(flags, "last_seen")),
+            LastUpdated = Timestamp(Field(data, "last_updated"))
+        };
     }
 
-    private static (string? Code, string? Country, string? Region, string? City) ExtractLocationParts(
-        JsonElement data, string? fallbackCountryCode = null)
+    private readonly record struct LocationParts(string? Code, string? Country, string? Region, string? City);
+
+    private static LocationParts ExtractLocationParts(JsonElement data, string? fallbackCountryCode = null)
     {
         var place = Field(data, "location");
-        var codeField = Field(place, "country_code");
-        string? rawCode = codeField.ValueKind == JsonValueKind.String ? codeField.GetString()?.Trim() : null;
-        string? code = rawCode is { Length: 2 } && rawCode.All(char.IsAsciiLetter)
-            ? rawCode.ToUpperInvariant() : null;
+        string? code = LetterCode(Field(place, "country_code"), 2) ?? LetterCode(Field(place, "isocode"), 2);
         if (code is null && fallbackCountryCode is { Length: 2 } && fallbackCountryCode.All(char.IsAsciiLetter))
             code = fallbackCountryCode.ToUpperInvariant();
         string? country = Label(Field(place, "country_name")) ?? Label(Field(place, "country"));
         string? region = Label(Field(place, "region_name")) ?? Label(Field(place, "region"));
         string? city = Label(Field(place, "city_name")) ?? Label(Field(place, "city"));
-        return (code, country, region, city);
+        return new(code, country, region, city);
     }
 
     private static readonly Regex Ipv4Label = new(@"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)",
@@ -485,10 +511,69 @@ internal static class RemoteChecks
     private static readonly Regex Ipv6Label = new(@"[0-9a-fA-F]*:[0-9a-fA-F:]+",
         RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
+    private static int? Score(JsonElement field) =>
+        field.ValueKind == JsonValueKind.Number && field.TryGetInt32(out int n) && n is >= 0 and <= 100 ? n : null;
+
+    private static long? NonNegativeCount(JsonElement field) =>
+        field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out long n) && n >= 0 ? n : null;
+
+    private static double? Coordinate(JsonElement field, int limit) =>
+        field.ValueKind == JsonValueKind.Number && field.TryGetDouble(out var n) && Math.Abs(n) <= limit ? n : null;
+
+    private static DateTimeOffset? Timestamp(JsonElement field)
+    {
+        // Require an explicit offset so that an incomplete date cannot pick up the user's time zone.
+        var s = PlainText(field);
+        if (s is not { Length: >= 20 and <= 35 } || s[10] != 'T' ||
+            !(s.EndsWith('Z') || s[^6] is '+' or '-' && s[^3] == ':')) return null;
+        return field.TryGetDateTimeOffset(out var stamp) ? stamp.ToUniversalTime() : null;
+    }
+
+    private static string? PlainText(JsonElement field)
+    {
+        if (field.ValueKind != JsonValueKind.String) return null;
+        try { return field.GetString()?.Trim(' '); }
+        catch (InvalidOperationException) { return null; } // Unpaired Unicode escape in an optional label.
+    }
+
+    private static string? LetterCode(JsonElement field, int length) =>
+        PlainText(field) is { } s && s.Length == length && s.All(char.IsAsciiLetter) ? s.ToUpperInvariant() : null;
+
+    private static string ShortCode(JsonElement field, int maxLength, bool allowSpace = false) =>
+        PlainText(field) is { Length: > 0 } s && s.Length <= maxLength && s.Any(char.IsAsciiLetterOrDigit)
+            && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '-' || (allowSpace && c == ' ')) ? s : "";
+
+    private static string TimeZoneId(JsonElement field)
+    {
+        var s = PlainText(field);
+        if (s is "UTC" or "GMT") return s;
+        return s is { Length: > 0 and <= 64 } && s.Contains('/') &&
+            s.Split('/').All(part => part.Length > 0 && char.IsAsciiLetter(part[0]) &&
+                part.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '+')) ? s : "";
+    }
+
+    private static string Hostname(JsonElement field)
+    {
+        var s = PlainText(field);
+        if (s is not { Length: > 0 and <= 254 }) return "";
+        if (s.EndsWith('.')) s = s[..^1];
+        return s.Length <= 253 && s.Contains('.') && !IPAddress.TryParse(s, out _) &&
+            s.Split('.').All(part => part.Length is > 0 and <= 63 && part[0] != '-' && part[^1] != '-' &&
+                part.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')) ? s : "";
+    }
+
+    private static string NetworkRange(JsonElement field, IPAddress? ip)
+    {
+        var s = PlainText(field);
+        if (s is not { Length: > 0 and <= 49 } || s.Contains('%') || !IPNetwork.TryParse(s, out var range)
+            || (ip != null && !range.Contains(ip))) return "";
+        return range.ToString();
+    }
+
     // Keep only short, plain display labels. Never echo raw response text or service error messages.
     private static string? Label(JsonElement field)
     {
-        var s = field.ValueKind == JsonValueKind.String ? field.GetString()?.Trim() : null;
+        var s = PlainText(field);
         if (s is not { Length: > 0 and <= 64 } || !s.Any(char.IsLetter)) return null;
         if (s.Contains("://", StringComparison.Ordinal) || Ipv4Label.IsMatch(s) || Ipv6Label.IsMatch(s)) return null;
         return s.All(c => char.IsLetterOrDigit(c) || " -',&().".Contains(c)) ? s : null;

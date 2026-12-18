@@ -23,7 +23,7 @@ public sealed partial class DesktopController : IDisposable
     private int hygienePort = -1;
     private HygieneReport hygieneCache = new(false, true, 0, 0, "");
     private ChildConnectionAlert[] childAlertsCache = [];
-    private CoworkVmStatus coworkCache = new(false, false, false, false, "");
+    private CoworkVmStatus? coworkCache;
     private EnvPollutionReport envPollutionCache = new(false, [], "");
     private DesktopPolicyStatus desktopPolicyCache = new(false, "", false, false, "");
     private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
@@ -93,8 +93,7 @@ public sealed partial class DesktopController : IDisposable
         }
         lock (auditCacheSync)
         {
-            if (coworkExpires == 0)
-                coworkCache = new(false, false, false, false, L10n.T("未检测到 Cowork 虚拟机服务或虚拟机镜像目录。", "No Cowork VM service or VM bundle directory detected.", "Служба Cowork VM и образы виртуальных машин не обнаружены."));
+            if (coworkExpires == 0) coworkCache = null;
             if (envPollutionExpires == 0)
                 envPollutionCache = new(false, [], L10n.T("未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。", "No env pollution, third-party relay, or NO_PROXY bypass detected.", "Загрязнение среды, сторонние прокси-релеи и обходы NO_PROXY не обнаружены."));
             if (desktopPolicyExpires == 0)
@@ -159,7 +158,7 @@ public sealed partial class DesktopController : IDisposable
         bool log = Current.State != value.State || Current.Reason != value.Reason;
         if (Current.State != value.State || Current.RouteKey != value.RouteKey)
             InvalidateResults();
-        value = Track(value);
+        value = Track(value) with { NetworkGeneration = Volatile.Read(ref generation) };
         Current = value;
         if (log)
         {
@@ -463,8 +462,7 @@ public sealed partial class DesktopController : IDisposable
             OrphanCount = hygiene.OrphanCount,
             HygieneSummary = hygiene.Summary,
             ChildAlerts = childAlerts,
-            CoworkVmRunning = cowork.ServiceRunning,
-            CoworkVmDetail = cowork.Summary,
+            Cowork = cowork,
             DesktopPolicyActive = desktopPolicy.Active,
             DesktopPolicyDetail = desktopPolicy.Detail,
             EnvPollutionSummary = envPollution.Summary,
@@ -543,13 +541,13 @@ public sealed partial class DesktopController : IDisposable
         return snapshot;
     }
 
-    private CoworkVmStatus CachedCoworkVm(bool hostUsesTun)
+    private CoworkVmStatus? CachedCoworkVm(bool hostUsesTun)
     {
-        CoworkVmStatus snapshot;
+        CoworkVmStatus? snapshot;
         bool stale;
         lock (auditCacheSync)
         {
-            snapshot = coworkCache;
+            snapshot = coworkCachedTun == hostUsesTun ? coworkCache : null;
             stale = coworkCachedTun != hostUsesTun || Environment.TickCount64 >= coworkExpires;
         }
         if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref coworkRefreshing, 1, 0) == 0)

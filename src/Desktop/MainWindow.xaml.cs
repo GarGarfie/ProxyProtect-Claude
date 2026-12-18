@@ -353,6 +353,7 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
         _exiting = true;
+        ClearLoginCheck();
         _notice.Stop();
         _autoUpdateTimer.Stop();
         _claudeHighlightTimer.Stop();
@@ -504,6 +505,7 @@ public partial class MainWindow : Window
 
     private void RefreshAllLocalizedUi()
     {
+        ClearLoginCheck();
         UpdateLanguageBadge();
         UpdateTrayLabels();
         for (int i = 0; i < _tabs.Length; i++)
@@ -787,6 +789,7 @@ public partial class MainWindow : Window
         var before = Verified(previous);
         var current = Verified(next);
         _state = next;
+        if (!previous.SameLoginRouteAs(next)) ClearLoginCheck();
         if (NeedsDesktopRecovery(previous) != NeedsDesktopRecovery(next)) UpdateTrayLabels();
         RefreshThirdPartyState();
         // Use the same verified state for the illustration, controls and tray.
@@ -875,9 +878,9 @@ public partial class MainWindow : Window
         if (next.HighRiskChildLeakCount > 0)
         {
             riskMessages.Add(L10n.T(
-                $"发现 {next.HighRiskChildLeakCount} 个高危 Claude 派生子进程直连外网，请查看下方「运行环境与防漏风险」。",
-                $"Detected {next.HighRiskChildLeakCount} high-risk Claude child process(es) connecting directly. Review Environment & Anti-Leak Risk below.",
-                $"Обнаружено высокорисковых прямых соединений дочерних процессов Claude: {next.HighRiskChildLeakCount}. См. раздел «Среда и риски утечек» ниже."));
+                $"发现 {next.HighRiskChildLeakCount} 个高危 Claude 派生子进程直连外网，请查看下方「运行环境与联网风险」。",
+                $"Detected {next.HighRiskChildLeakCount} high-risk Claude child process(es) connecting directly. Review Environment & Network Risks below.",
+                $"Обнаружено высокорисковых прямых соединений дочерних процессов Claude: {next.HighRiskChildLeakCount}. См. раздел «Среда и сетевые риски» ниже."));
             highRisk = true;
         }
         if (!string.IsNullOrWhiteSpace(next.IpStabilityAlert))
@@ -999,6 +1002,7 @@ public partial class MainWindow : Window
     private void UpdateActions()
     {
         var state = Verified(_state);
+        RenderLoginCheck();
         var testing = state == GuardState.Audit;
         Launch.IsEnabled = !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && _state.ClaudeInstalled && !_state.ClaudeRunning;
         Launch.Content = testing ? L10n.T("隔离测试启动", "Test Launch", "Тест-запуск") : L10n.T("启动 Claude", "Launch Claude", "Запустить");
@@ -1099,10 +1103,10 @@ public partial class MainWindow : Window
             : _cliIntegration is null ? L10n.T("正在读取 Claude Code Hook 状态…", "Reading Claude Code Hook status…", "Чтение статуса Hook-фильтров…")
             : _cliIntegration.HookInstalled ? L10n.T("从 ~/.claude/settings.json 移除 SessionStart 与 UserPromptSubmit 门禁 Hook", "Remove SessionStart and UserPromptSubmit hooks from ~/.claude/settings.json", "Удалить хуки SessionStart и UserPromptSubmit из ~/.claude/settings.json")
             : L10n.T("向 ~/.claude/settings.json 安装 SessionStart 与 UserPromptSubmit 门禁 Hook", "Install SessionStart and UserPromptSubmit gate hooks into ~/.claude/settings.json", "Установить хуки SessionStart и UserPromptSubmit в ~/.claude/settings.json");
-        IdeEnvButton.ToolTip = _controller is null ? L10n.T("连接保护服务后可管理 IDE 防漏环境同步。", "Connect to the protection service to manage IDE anti-leak env sync.", "Подключите службу защиты для управления синхронизацией среды IDE.")
+        IdeEnvButton.ToolTip = _controller is null ? L10n.T("连接保护服务后可管理 IDE 代理设置同步。", "Connect to the protection service to manage IDE proxy settings sync.", "Подключите службу защиты для управления синхронизацией среды IDE.")
             : _cliIntegration is null ? L10n.T("正在读取 IDE 环境变量同步状态…", "Reading IDE env sync status…", "Чтение статуса среды IDE…")
-            : _cliIntegration.IdeEnvInstalled ? L10n.T("从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 防漏环境变量", "Remove ProxyProtect-Claude IDE anti-leak env variables from ~/.claude/settings.json", "Удалить анти-утечные переменные IDE из ~/.claude/settings.json")
-            : L10n.T("向 ~/.claude/settings.json 写入固定端口代理与 7 项官方防泄露环境变量", "Write fixed-port proxy and 7 official anti-leak env variables to ~/.claude/settings.json", "Записать фиксированный порт прокси и 7 защитных переменных в ~/.claude/settings.json");
+            : _cliIntegration.IdeEnvInstalled ? L10n.T("从 ~/.claude/settings.json 移除 ProxyProtect-Claude IDE 代理与隐私设置", "Remove ProxyProtect-Claude IDE proxy and privacy settings from ~/.claude/settings.json", "Удалить анти-утечные переменные IDE из ~/.claude/settings.json")
+            : L10n.T("向 ~/.claude/settings.json 写入固定端口代理与 7 项网络与隐私环境变量", "Write fixed-port proxy and 7 network and privacy variables to ~/.claude/settings.json", "Записать фиксированный порт прокси и 7 защитных переменных в ~/.claude/settings.json");
         CopyClashRulesButton.IsEnabled = CopySingBoxRulesButton.IsEnabled = CopyV2rayRulesButton.IsEnabled = _controller is not null;
         InspectCleanupButton.IsEnabled = _controller is not null && !_busy && !_blocking && !_cleaningDesktop;
         InspectCleanupButton.ToolTip = _controller is null ? L10n.T("连接保护服务后可只读盘点本机 Claude Desktop 登录痕迹。", "Connect to the protection service to audit Claude Desktop login traces.", "Подключите службу защиты для аудита следов входа.")
@@ -1130,13 +1134,13 @@ public partial class MainWindow : Window
                 ? L10n.T("后台保护服务已安装；如需重装或修复请先卸载或运行完整安装包。", "Guard service is already installed. Uninstall first or run the full installer to repair.", "Служба защиты уже установлена. Сначала удалите её или запустите установщик для восстановления.")
                 : !_hasLocalInstaller
                     ? L10n.T("当前目录缺少 Install.ps1，请从完整安装程序或完整便携包安装服务。", "Install.ps1 is not present in this directory. Install the service using the full installer or portable package.", "В текущем каталоге отсутствует Install.ps1. Установите службу через полный установщик или портативный пакет.")
-                    : L10n.T("请求管理员权限安装后台保护服务与 WFP 持久防漏规则", "Request administrator permission to install the protection service and persistent WFP rules", "Запросить права администратора для установки службы и правил WFP");
+                    : L10n.T("请求管理员权限安装后台保护服务与 WFP 持久阻断规则", "Request administrator permission to install the protection service and persistent WFP rules", "Запросить права администратора для установки службы и правил WFP");
         bool canUninstall = _controller is not null && !_busy && !_blocking && !_updating && !_confirming && (_state.RulesOk || _serviceInstalled);
         UninstallService.IsEnabled = canUninstall;
         UninstallService.ToolTip = canUninstall
             ? L10n.T(
-                "卸载后台保护服务、WFP 防漏规则与程序安装目录（保留 %LOCALAPPDATA%\\ProxyProtect-Claude 中的个人配置与记录）",
-                "Uninstall the background guard service, WFP anti-leak rules, and install directory (keeps personal settings and history in %LOCALAPPDATA%\\ProxyProtect-Claude)",
+                "卸载后台保护服务、WFP 阻断规则与程序安装目录（保留 %LOCALAPPDATA%\\ProxyProtect-Claude 中的个人配置与记录）",
+                "Uninstall the background guard service, WFP blocking rules, and install directory (keeps personal settings and history in %LOCALAPPDATA%\\ProxyProtect-Claude)",
                 "Удалить фоновую службу защиты, правила WFP и каталог программы (настройки и журнал в %LOCALAPPDATA%\\ProxyProtect-Claude сохраняются)")
             : L10n.T(
                 "当前未检测到已安装的后台保护服务。",
@@ -1225,9 +1229,9 @@ public partial class MainWindow : Window
             else
             {
                 HeroGuideHint.Text = L10n.T(
-                    "上游代理暂不可达，已保持防漏阻断（红色）",
-                    "Upstream Proxy Unreachable — Anti-Leak Block Active (Red)",
-                    "Вышестоящий прокси недоступен — активна блокировка утечек (красный)");
+                    "上游代理暂不可用，已阻断 Claude 联网",
+                    "Upstream proxy unavailable. Claude network access is blocked.",
+                    "Вышестоящий прокси недоступен — доступ Claude к сети заблокирован");
                 HeroGuideText.Text = L10n.T(
                     "原因：未能连接到代理客户端配置的节点、本地代理端口或 VPN 虚拟网卡，WFP 已自动切断 Claude 出网以防止宿主机直连泄露。请检查代理客户端是否运行并选中可用节点，或在「代理管理」中核对配置文件/端口设置。",
                     "Why: Unable to reach the configured proxy node, local proxy port, or VPN adapter, so WFP keeps Claude blocked to prevent host-IP leaks. Check that your proxy client is running with a working node, or verify your config in Proxy Settings.",
@@ -1363,8 +1367,15 @@ public partial class MainWindow : Window
     private void OpenNodeAssessment(object sender, RoutedEventArgs e)
     {
         NodeNav.IsChecked = true;
-        Viewport.ScrollToHome();
-        NodeOverview.Focus();
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (_exiting || NodeNav.IsChecked != true) return;
+            var card = AssessmentCard.Visibility == Visibility.Visible ? AssessmentCard : NodeOverview;
+            card.UpdateLayout();
+            var offset = Viewport.VerticalOffset + card.TranslatePoint(new Point(0, 0), Viewport).Y - 12;
+            Viewport.ScrollToVerticalOffset(Math.Max(0, offset));
+            card.Focus();
+        });
     }
 
     private void BackToConnection(object sender, RoutedEventArgs e) => JumpToHomeCard(ConnectionDetailsCard, highlight: false);
@@ -1512,8 +1523,8 @@ public partial class MainWindow : Window
         HookIntegrationButton.Content = installBtn;
         SetBadge(IdeEnvBadge, IdeEnvBadgeText, notInstalled, BadgeTone.Muted);
         IdeEnvDetail.Text = L10n.T(
-            "向 ~/.claude/settings.json 同步固定端口代理与 7 项官方防泄露环境变量，覆盖 VS Code / Cursor / JetBrains 扩展。",
-            "Syncs fixed-port proxy and 7 official anti-leak env variables to ~/.claude/settings.json for VS Code, Cursor, and JetBrains.",
+            "向 ~/.claude/settings.json 同步固定端口代理与 7 项网络与隐私环境变量，覆盖 VS Code / Cursor / JetBrains 扩展。",
+            "Syncs fixed-port proxy and 7 network and privacy variables to ~/.claude/settings.json for VS Code, Cursor, and JetBrains.",
             "Синхронизирует фиксированный порт и 7 защитных переменных в ~/.claude/settings.json для VS Code, Cursor и JetBrains.");
         IdeEnvButton.Content = installBtn;
         SetBadge(WslIntegrationBadge, WslIntegrationBadgeText, L10n.T("离线预览", "Preview", "Предпросмотр"), BadgeTone.Muted);
@@ -1548,7 +1559,7 @@ public partial class MainWindow : Window
         SetBadge(IdeEnvBadge, IdeEnvBadgeText, status.IdeEnvInstalled ? L10n.T("已同步", "Synced", "Синхр.") : notInstalled,
             status.IdeEnvInstalled ? BadgeTone.Ok : BadgeTone.Muted);
         IdeEnvDetail.Text = Display(status.IdeEnvDetail,
-            L10n.T("向 ~/.claude/settings.json 同步固定端口代理与 7 项官方防泄露环境变量。", "Sync fixed-port proxy and 7 official anti-leak env variables to ~/.claude/settings.json.", "Синхронизация порта прокси и 7 защитных переменных в ~/.claude/settings.json."));
+            L10n.T("向 ~/.claude/settings.json 同步固定端口代理与 7 项网络与隐私环境变量。", "Sync fixed-port proxy and 7 network and privacy variables to ~/.claude/settings.json.", "Синхронизация порта прокси и 7 защитных переменных в ~/.claude/settings.json."));
         IdeEnvButton.Content = status.IdeEnvInstalled ? uninstallBtn : installBtn;
 
         var (wslLabel, wslTone) = !status.WslInstalled ? (L10n.T("未检测到", "Not Found", "Не найдено"), BadgeTone.Muted)
@@ -1620,8 +1631,8 @@ public partial class MainWindow : Window
         catch (Exception)
         {
             if (!_exiting) Notify(install
-                ? L10n.T("同步 IDE 防漏环境变量失败。", "Failed to sync IDE anti-leak env variables.", "Не удалось синхронизировать переменные среды IDE.")
-                : L10n.T("移除 IDE 防漏环境变量失败。", "Failed to remove IDE anti-leak env variables.", "Не удалось удалить переменные среды IDE."));
+                ? L10n.T("同步 IDE 代理与隐私设置失败。", "Failed to sync IDE proxy and privacy settings.", "Не удалось синхронизировать переменные среды IDE.")
+                : L10n.T("移除 IDE 代理与隐私设置失败。", "Failed to remove IDE proxy and privacy settings.", "Не удалось удалить переменные среды IDE."));
         }
         finally
         {
@@ -2381,8 +2392,8 @@ public partial class MainWindow : Window
             ? L10n.T("；其余已验签副本不受影响。", "; other verified copies remain unaffected.", "; остальные проверенные копии не затронуты.")
             : L10n.T("，请先修复或重装官方版本。", ". Repair or reinstall the official build first.", ". Сначала восстановите или переустановите официальную сборку.");
         string explanation = L10n.T(
-            "为什么会阻断：为防止伪造或受损的同名 claude.exe 绕过防漏规则，仅放行通过 Anthropic, PBC 官方数字签名且文件完整的副本。",
-            "Why blocked: to prevent spoofed or corrupted claude.exe binaries from bypassing anti-leak rules, only intact binaries signed by Anthropic, PBC are allowed. ",
+            "为什么会阻断：为防止伪造或受损的同名 claude.exe 绕过联网限制，仅放行通过 Anthropic, PBC 官方数字签名且文件完整的副本。",
+            "Why blocked: to prevent spoofed or corrupted claude.exe binaries from bypassing network restrictions, only intact binaries signed by Anthropic, PBC are allowed. ",
             "Почему заблокирован: для защиты от поддельных или повреждённых claude.exe разрешаются только целостные файлы с подписью Anthropic, PBC. ") + cause + suffix;
 
         string uninstallOld = L10n.T("卸载旧版", "Uninstall Old", "Удалить старую");
@@ -3486,8 +3497,7 @@ public partial class MainWindow : Window
                 L10n.T("IPv6 连接表将在运行态自动核实。", "IPv6 connection table is verified automatically at runtime.", "Таблица соединений IPv6 проверяется автоматически при работе."), 0, 0, "", Array.Empty<ConnectionRow>(),
                 0, Array.Empty<WfpDropEvent>(), false, false, 0,
                 L10n.T("离线预览模式：连接保护服务后将实时检查 Claude 进程树与孤儿残留进程。", "Offline preview: connect the guard service to audit Claude process trees and orphan processes.", "Автономный предпросмотр: после подключения службы проверяется дерево процессов Claude и зависшие процессы."),
-                Array.Empty<ChildConnectionAlert>(), false,
-                L10n.T("离线预览模式：连接保护服务后将检测 Cowork 虚拟机与 WinNAT 状态。", "Offline preview: connect the guard service to inspect Cowork VM and WinNAT status.", "Автономный предпросмотр: после подключения службы проверяется состояние Cowork VM и WinNAT."),
+                Array.Empty<ChildConnectionAlert>(), null,
                 false, L10n.T("离线预览模式：未启用官方 Claude Desktop 代理策略同步。", "Offline preview: official Claude Desktop proxy policy sync is not enabled.", "Автономный предпросмотр: синхронизация политики прокси Claude Desktop отключена."),
                 L10n.T("离线预览模式：连接保护服务后将审计 Claude Code 环境变量污染状态。", "Offline preview: connect the guard service to audit Claude Code environment pollution.", "Автономный предпросмотр: после подключения службы выполняется аудит переменных среды Claude Code."),
                 L10n.T("离线预览模式：连接保护服务后将统计 48 小时与 30 天出口 IP 稳定度。", "Offline preview: connect the guard service to track 48-hour and 30-day exit IP stability.", "Автономный предпросмотр: после подключения службы ведётся статистика стабильности выходного IP за 48 ч и 30 дн."));
@@ -3503,7 +3513,7 @@ public partial class MainWindow : Window
                     _state.BlockedDropsTotal, Array.Empty<WfpDropEvent>(),
                     _state.EventsSubscribed, _state.BootGuardActive, _state.OrphanCount,
                     L10n.T("读取进程树状态失败，请稍后刷新重试。", "Failed to read process tree status. Refresh and retry.", "Не удалось получить состояние дерева процессов. Повторите позже."),
-                    Array.Empty<ChildConnectionAlert>(), false, L10n.T("读取 Cowork VM 状态失败。", "Failed to read Cowork VM status.", "Не удалось получить статус Cowork VM."),
+                    Array.Empty<ChildConnectionAlert>(), CoworkVmStatus.Unknown,
                     _state.DesktopPolicyActive, L10n.T("读取官方桌面代理策略状态失败。", "Failed to read Claude Desktop proxy policy status.", "Не удалось прочитать политику прокси Claude Desktop."),
                     L10n.T("读取环境变量污染状态失败。", "Failed to read environment pollution audit.", "Не удалось выполнить аудит переменных среды."),
                     L10n.T("读取出口 IP 稳定度失败。", "Failed to read exit IP stability.", "Не удалось получить статистику стабильности IP."));
@@ -3585,6 +3595,29 @@ public partial class MainWindow : Window
         if (!visible && toggle.Visibility == Visibility.Visible)
             toggle.IsChecked = false;
         toggle.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private (CoworkVmStatus? Status, AppLanguage Language)? _coworkView;
+
+    private void RenderCowork(CoworkVmStatus? status)
+    {
+        var view = (status, L10n.Current);
+        if (_coworkView == view) return;
+        _coworkView = view;
+        var tone = status?.State switch
+        {
+            CoworkState.External => BadgeTone.Error,
+            CoworkState.Active => BadgeTone.Warn,
+            CoworkState.Standby or CoworkState.Cached => BadgeTone.Info,
+            _ => BadgeTone.Muted
+        };
+        SetBadge(EnvCoworkBadge, EnvCoworkBadgeText,
+            status?.Label ?? L10n.T("待检测", "Pending", "Ожидание"), tone);
+        EnvCoworkDetail.Text = status?.Summary ?? L10n.T("等待本机检测结果。", "Waiting for local checks.", "Ожидание результатов проверки.");
+        EnvCoworkDetail.Foreground = tone == BadgeTone.Error ? ErrorInk :
+            tone == BadgeTone.Warn ? WarnInk : (Brush)FindResource("Secondary");
+        CoworkDetails.ItemsSource = status?.Details().Select(row => new { row.Name, row.Value }).ToArray();
+        SetGuideToggleVisibility(CoworkGuideToggle, status != null);
     }
 
     private void UpdateConnectionOverview(Dashboard next, LiveStatusSnapshot? liveSnapshot)
@@ -3696,7 +3729,7 @@ public partial class MainWindow : Window
             eventsSubscribed ? L10n.T("内核实时订阅已启用", "Kernel Events: Active", "События ядра: Активно") : L10n.T("内核实时订阅：未订阅", "Kernel Events: Off", "События ядра: Выкл."),
             eventsSubscribed ? BadgeTone.Ok : BadgeTone.Muted);
         SetBadge(ConnBootGuardBadge, ConnBootGuardBadgeText,
-            bootGuardActive ? L10n.T("开机防漏已启用", "Boot Guard: On", "Защита при старте: Вкл.") : L10n.T("开机防漏：未启用", "Boot Guard: Off", "Защита при старте: Выкл."),
+            bootGuardActive ? L10n.T("开机保护已启用", "Boot Guard: On", "Защита при старте: Вкл.") : L10n.T("开机保护未启用", "Boot Guard: Off", "Защита при старте: Выкл."),
             bootGuardActive ? BadgeTone.Ok : BadgeTone.Muted);
         SetBadge(ConnDropsBadge, ConnDropsBadgeText,
             L10n.T($"累计拦截 {totalDrops} 次", $"Blocked {totalDrops} total", $"Блокировок: {totalDrops}"),
@@ -3735,18 +3768,7 @@ public partial class MainWindow : Window
             SetGuideToggleVisibility(ChildLeakGuideToggle, next.ChildLeakCount > 0);
         }
 
-        bool coworkRunning = liveSnapshot?.CoworkVmRunning ?? next.CoworkVmWarning;
-        bool coworkWarn = next.CoworkVmWarning || (coworkRunning && !Saved.Tun);
-        string coworkDetail = Display(liveSnapshot?.CoworkVmDetail,
-            coworkRunning
-                ? L10n.T("CoworkVMService 后台服务待命中。", "CoworkVMService background service is standing by.", "Фоновая служба CoworkVMService в режиме ожидания.")
-                : L10n.T("未检测到运行中的 Cowork 虚拟机。", "No running Cowork VM detected.", "Запущенных виртуальных машин Cowork не обнаружено."));
-        SetBadge(EnvCoworkBadge, EnvCoworkBadgeText,
-            coworkWarn ? L10n.T("需关注", "Attention", "Внимание") : coworkRunning ? L10n.T("运行中", "Running", "Запущен") : L10n.T("未运行", "Stopped", "Не запущен"),
-            coworkWarn ? BadgeTone.Warn : coworkRunning ? BadgeTone.Info : BadgeTone.Muted);
-        EnvCoworkDetail.Text = coworkDetail;
-        EnvCoworkDetail.Foreground = coworkWarn ? WarnInk : (Brush)FindResource("Secondary");
-        SetGuideToggleVisibility(CoworkGuideToggle, coworkRunning || coworkWarn);
+        RenderCowork(liveSnapshot?.Cowork ?? next.Cowork);
 
         bool policyActive = liveSnapshot?.DesktopPolicyActive ?? next.DesktopPolicyActive;
         string policyDetail = Display(liveSnapshot?.DesktopPolicyDetail,
@@ -3928,31 +3950,57 @@ public partial class MainWindow : Window
             EndClaude.IsEnabled = _state.ClaudeRunning;
             RestartGuard.IsEnabled = !_state.ClaudeRunning;
         }
-        else if (tab is "0-risk" or "2-risk" or "5" or "5-keys" or "5-error")
+        else if (tab is "0-risk" or "0-login" or "0-mismatch" or "2-risk" or "5" or "5-pending" or "5-error" or "5-risk")
         {
             var stamp = new DateTimeOffset(2026, 12, 18, 14, 26, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 18)));
-            var intel = new ExitIntelSnapshot("JP", "Residential", RiskScore: 15, AbuseCount: 0, HasProfile: true);
-            var risk = ExitPolicy.EvaluateSuitability("198.51.100.42", "JP", "AS64512", "Example ISP", 200, "",
-                intel,
-                ExitPolicy.CheckGeoVelocity([(DateTime.UtcNow.AddMinutes(-45), "SG")], "JP"), false);
+            var intel = new ExitIntelSnapshot("JP", "Residential", Hosting: false, Proxy: false, Vpn: false, Tor: false,
+                Compromised: false, Scraper: false, RiskScore: 15, AbuseCount: 0, HasProfile: true)
+            {
+                Country = "Japan", Continent = "Asia", Region = "Tokyo", RegionCode = "13", City = "Tokyo",
+                Latitude = 35.68, Longitude = 139.69, TimeZone = "Asia/Tokyo", CurrencyCode = "JPY", PostalCode = "100-0001",
+                NetworkRange = "198.51.100.0/24", Provider = "Example ISP", Organisation = "Example Telecommunications",
+                Hostname = "node.example.org", AddressDevices = 12, SubnetDevices = 523, LastUpdated = stamp.AddMinutes(-12),
+                Delisted = true, DelistTime = stamp.AddDays(-1), TimesSeen = 2, FirstSeen = stamp.AddDays(-5), LastSeen = stamp.AddDays(-3)
+            };
+            bool flagged = tab == "5-risk";
+            if (flagged)
+                intel = intel with
+                {
+                    RawGeoCountryCode = "TR", Proxy = true, Scraper = true, RiskScore = 100, Delisted = false, DelistTime = null,
+                    Country = "Turkey", Region = "Istanbul", RegionCode = "34", City = "Istanbul", Latitude = 41.01,
+                    Longitude = 28.98, TimeZone = "Europe/Istanbul", CurrencyCode = "TRY", PostalCode = "34000"
+                };
+            var risk = ExitPolicy.EvaluateSuitability("198.51.100.42", intel.RawGeoCountryCode, "AS64512", "Example ISP", 200, "",
+                intel, flagged ? "" : ExitPolicy.CheckGeoVelocity([(DateTime.UtcNow.AddMinutes(-45), "SG")], "JP"), false);
             Update(_state with
             {
                 State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 34567,
-                Node = "Tokyo 02", Ip = "198.51.100.42", Country = "JP", CheckedAt = DateTime.Now,
-                Location = L10n.T("日本 · 东京", "Japan · Tokyo", "Япония · Токио"),
+                Node = flagged ? "Istanbul 01" : "Tokyo 02", Ip = "198.51.100.42", Country = intel.RawGeoCountryCode, CheckedAt = DateTime.Now,
+                Location = flagged ? L10n.T("土耳其 · 伊斯坦布尔", "Turkey · Istanbul", "Турция · Стамбул") :
+                    L10n.T("日本 · 东京", "Japan · Tokyo", "Япония · Токио"),
                 Mode = "Shadowsocks", Asn = 64512, AsnOrg = "Example ISP",
                 ExitIntel = intel, ReputationCheckedAt = stamp,
                 Ratings = tab switch
                 {
-                    "5-keys" => NodeRatings.Empty,
-                    "5-error" => new(new(RatingState.Limited), new(RatingState.Unauthorized)),
-                    _ => new(new(RatingState.Ready, 27, stamp), new(RatingState.Ready, 0, stamp, 0))
+                    "5-pending" => new(RatingState.Pending),
+                    "5-error" => new(RatingState.Limited),
+                    _ => new(RatingState.Ready, "198.51.100.0/24", "AS64512", stamp)
                 },
+                IpStability = new(2, 3, "", "", false) { FirstRecordUtc = stamp.UtcDateTime.AddDays(-2),
+                    LastRecordUtc = stamp.UtcDateTime, CurrentIpRecords = 3 },
+                AsnTier = ExitPolicy.TierResidentialIsp,
                 Reason = L10n.T("专用通道已就绪，应用和保护规则已通过核验。", "The tunnel is ready. The app and rules were verified.", "Туннель готов. Приложение и правила проверены."),
                 SuitabilityLevel = risk.Level, SuitabilityBadge = risk.BadgeText, SuitabilityDetail = risk.DetailTooltip,
                 SuitabilityFactors = risk.Factors
             });
-            if (tab != "0-risk") NodeSuitabilityBadge.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (tab is "0-login" or "0-mismatch")
+            {
+                bool same = tab == "0-login";
+                _loginReport = new(new(same ? _state.Ip : "203.0.113.12", 10808, "", "icanhazip.com"),
+                    new(_state.Ip, 34567, "", "icanhazip.com"), same, DateTimeOffset.Now);
+                RenderLoginCheck();
+            }
+            else if (tab != "0-risk") NodeNav.IsChecked = true;
         }
         else if (tab == "2-changes")
         {
@@ -3985,20 +4033,27 @@ public partial class MainWindow : Window
                 ThirdPartySelection = ["hermes"], ThirdPartyApps = ["hermes"], ThirdPartyPaths = [python, launcher]
             });
         }
-        else if (tab is "0-apps" or "4-apps")
+        else if (tab is "0-apps" or "4-apps" or "4-orca" or "4-empty")
         {
             _tabs[tab[0] - '0'].IsChecked = true;
             const string orca = @"C:\Users\Demo\AppData\Local\Programs\orca\Orca.exe";
             const string cursor = @"C:\Users\Demo\AppData\Local\Programs\cursor\Cursor.exe";
             _apps = [new("orca", "Orca", [orca], orca), new("cursor", "Cursor", [cursor], cursor)];
             _observations = [new("orca", true, true, 0, 2, false, true, false), new("cursor", false, false, 0, 0, false, false, false)];
+            bool unselected = tab is "4-orca" or "4-empty";
+            if (unselected)
+            {
+                _apps = tab == "4-orca" ? [_apps[0]] : [];
+                _observations = [];
+            }
             _observedPort = 41234;
             Update(_state with
             {
                 State = GuardState.Protected, RulesOk = true, TunnelOk = true, ProcessOk = true, TunnelPort = 41234,
                 Reason = L10n.T("预览 · 专用通道与应用规则已通过检查。", "Preview · Tunnel and app rules verified.",
                     "Пример · Канал и правила приложений проверены."),
-                ThirdPartySelection = ["orca"], ThirdPartyApps = ["orca"], ThirdPartyPaths = [orca]
+                ThirdPartySelection = unselected ? [] : ["orca"], ThirdPartyApps = unselected ? [] : ["orca"],
+                ThirdPartyPaths = unselected ? [] : [orca]
             });
         }
         else if (string.Equals(tab, "0-update", StringComparison.OrdinalIgnoreCase))
@@ -4007,6 +4062,24 @@ public partial class MainWindow : Window
             ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.1.0", "v1.1.0",
                 "https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.0", "", "",
                 L10n.T("发现新版本 v1.1.0，点击「立即更新」将下载校验并自动更新。", "New version v1.1.0 available. Click \"Update Now\" to download, verify, and update.", "Доступна версия v1.1.0. Нажмите «Обновить» для загрузки, проверки и установки.")), userInitiated: true);
+        }
+        else if (tab is "0-cowork" or "0-cowork-active" or "0-cowork-external" or "0-cowork-unknown" or "0-cowork-store" or "0-cowork-both")
+        {
+            _tabs[0].IsChecked = true;
+            bool active = tab == "0-cowork-active";
+            var sample = new CoworkVmStatus(CoworkServiceState.Running, active, 21 * 1024 * 1024, 4L * 1024 * 1024 * 1024, active,
+                tab == "0-cowork-external" ? 2 : 0, new DateTime(2026, 8, 10, 9, 0, 0),
+                active ? null : new DateTime(2026, 8, 10, 10, 15, 0))
+            {
+                Channels = tab switch
+                {
+                    "0-cowork-store" => (CoworkServiceState.Missing, CoworkServiceState.Running),
+                    "0-cowork-both" => (CoworkServiceState.Stopped, CoworkServiceState.Running),
+                    _ => (CoworkServiceState.Running, CoworkServiceState.Missing)
+                }
+            };
+            RenderCowork(tab == "0-cowork-unknown" ? CoworkVmStatus.Unknown : sample);
+            CoworkGuideToggle.IsChecked = true;
         }
         else if (string.Equals(tab, "0-v104", StringComparison.OrdinalIgnoreCase))
         {
@@ -4048,9 +4121,7 @@ public partial class MainWindow : Window
             SetBadge(ChildLeakBadge, ChildLeakBadgeText, L10n.T("高危 1 / 共 2 个", "1 High / 2 Total", "Риск 1 / всего 2"), BadgeTone.Error);
             SetGuideToggleVisibility(ChildLeakGuideToggle, true);
             ChildLeakGuideToggle.IsChecked = true;
-            SetBadge(EnvCoworkBadge, EnvCoworkBadgeText, L10n.T("运行中", "Running", "Запущен"), BadgeTone.Info);
-            EnvCoworkDetail.Text = L10n.T("CoworkVMService 后台服务待命中。", "CoworkVMService background service is standing by.", "Фоновая служба CoworkVMService в режиме ожидания.");
-            SetGuideToggleVisibility(CoworkGuideToggle, true);
+            RenderCowork(new(CoworkServiceState.Running, false, 21 * 1024 * 1024, 4L * 1024 * 1024 * 1024, false, 0, null, null));
         }
         else if (string.Equals(tab, "0-audit", StringComparison.OrdinalIgnoreCase))
         {
@@ -4125,7 +4196,9 @@ public partial class MainWindow : Window
             ExpandAdviceToggles(ConnClaudeCodeList);
             Shell.UpdateLayout();
         }
-        if ((tab is "4-apps" or "4-harness") && scrollOffset == 0)
+        if (tab?.StartsWith("0-cowork", StringComparison.Ordinal) == true && scrollOffset == 0)
+            scrollOffset = EnvCoworkBadge.TranslatePoint(new Point(0, 0), Viewport).Y - 35;
+        if ((tab is "4-apps" or "4-harness" or "4-orca" or "4-empty") && scrollOffset == 0)
             scrollOffset = ThirdPartyCard.TranslatePoint(new Point(0, 0), Viewport).Y - 12;
         if (scrollOffset > 0)
         {

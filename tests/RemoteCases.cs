@@ -83,6 +83,7 @@ internal static class RemoteCases
         {
             handler.Profile,
             """{"detections":{},"attack_history":null}""",
+            """{"device_estimate":{"address":2},"detections":{"anonymous":false,"confidence":100},"attack_history":null}""",
             """{"detections":{"risk":150,"proxy":"false"},"attack_history":null}"""
         })
         {
@@ -91,6 +92,14 @@ internal static class RemoteCases
             var rating = ExitPolicy.EvaluateSuitability(handler.Ip, "US", "", "", 200, "", intel, "", false);
             Assert(!intel.HasProfile && intel.AbuseCount is null && intel.RiskScore is null &&
                 rating.Level == NodeSuitabilityLevel.Unknown, "missing or invalid detections cannot imply a clean IP");
+        }
+        using (var anonymous = System.Text.Json.JsonDocument.Parse("""{"detections":{"anonymous":true},"attack_history":null}"""))
+        {
+            var intel = RemoteChecks.ExtractExitIntel(anonymous.RootElement);
+            var rating = ExitPolicy.EvaluateSuitability(handler.Ip, "US", "", "", 200, "", intel, "", false);
+            Assert(intel.HasProfile && intel.AbuseCount is null && rating.Level == NodeSuitabilityLevel.Caution &&
+                rating.Factors[3].Tags.Any(t => t.Tone == AssessmentTone.Risk && t.Text == "匿名网络"),
+                "anonymous network warning without inventing an abuse count");
         }
         handler.Ip = "1.1.1.2";
         Assert((await Check("13")).Level == "未知" && handler.Queries == 3, "must recheck for an unseen exit IP");
@@ -144,6 +153,7 @@ internal static class RemoteCases
             "IPv6 shared cached query for 13 and 22");
 
         await TestExitProfileCache();
+        await TestExitIntelFields();
 
         Assert(LocationFormatter.Format("TW", null, null, "Hsinchu") == "台湾 · 新竹市", "TW Hsinchu");
         Assert(LocationFormatter.Format("SG", "Singapore", "Singapore", "Singapore") == "新加坡", "SG dedupe");
@@ -245,6 +255,87 @@ internal static class RemoteCases
             }
             catch (InvalidDataException) { }
         }
+    }
+
+    private static async Task TestExitIntelFields()
+    {
+        using var handler = new Fixture();
+        using var client = new HttpClient(handler);
+        var details = new RemoteChecks.ExitDetails();
+        handler.Profile = """
+            {"network":{"asn":"AS13335","provider":"Example ISP","organisation":"Example Owner",
+                        "type":"Business","range":"1.1.1.0/24","hostname":"edge-1.example.net."},
+             "location":{"country_name":"United States","country_code":"US","region_name":"California",
+                         "region_code":"CA","city_name":"San Jose","continent_name":"North America",
+                         "timezone":"America/Los_Angeles","postal_code":"95113","currency":{"code":"USD"},
+                         "latitude":37.33,"longitude":-121.89},
+             "device_estimate":{"address":0,"subnet":71},
+             "detections":{"risk":65,"confidence":90,"anonymous":false,"proxy":true,"times_seen":17,
+                           "first_seen":"2026-01-20T09:00:00Z","last_seen":"2026-02-14T11:00:00+02:00"},
+             "detection_history":{"delisted":false,"delist_datetime":"2026-02-18T00:00:00Z"},
+             "operator":{"name":"Example VPN","url":"https://secret.example"},
+             "attack_history":{"login_attempt":3},"last_updated":"2026-02-15T00:00:00Z"}
+            """;
+        await details.ResolveLocation(IPAddress.Parse(handler.Ip), "JP", client, default);
+        var current = details.ForAddress(handler.Ip)!;
+        var intel = current.Intel;
+        Assert(current is { Asn: "AS13335", Org: "Example ISP" } && intel is
+            { Provider: "Example ISP", Organisation: "Example Owner", OperatorName: "Example VPN",
+              NetworkRange: "1.1.1.0/24", Hostname: "edge-1.example.net", AddressDevices: 0, SubnetDevices: 71 },
+            "network owner, service operator and provider remain distinct, with zero devices preserved");
+        Assert(intel is { RawGeoCountryCode: "US", Country: "United States", Region: "California",
+            RegionCode: "CA", City: "San Jose", Continent: "North America", TimeZone: "America/Los_Angeles",
+            PostalCode: "95113", CurrencyCode: "USD", Latitude: 37.33, Longitude: -121.89 },
+            "location details come from the matching profile, independent of the fallback country");
+        Assert(intel is { RiskScore: 65, Confidence: 90, Anonymous: false, AbuseCount: 3, Proxy: true,
+                TimesSeen: 17, Delisted: false }
+            && intel.DelistTime == new DateTimeOffset(2026, 2, 18, 0, 0, 0, TimeSpan.Zero)
+            && intel.FirstSeen == new DateTimeOffset(2026, 1, 20, 9, 0, 0, TimeSpan.Zero)
+            && intel.LastSeen == new DateTimeOffset(2026, 2, 14, 9, 0, 0, TimeSpan.Zero)
+            && intel.LastUpdated == new DateTimeOffset(2026, 2, 15, 0, 0, 0, TimeSpan.Zero)
+            && !intel.ToString().Contains("secret"), "detection timestamps and provider update time are distinct");
+        await RemoteChecks.Inspect("13", client, details, default);
+        await RemoteChecks.Inspect("22", client, details, default);
+        Assert(handler.Queries == 1 && details.LastIntel == intel, "extra fields reuse the existing lookup");
+
+        handler.Ip = "2606:4700:4700::1111";
+        handler.Profile = """
+            {"network":{"range":"2606:4700:4700::/48","organisation":"Example Owner"},
+             "location":{"isocode":"gb","country":"United Kingdom","region":"England","city":"London",
+                         "continent":"Europe","latitude":0,"longitude":0,"postal_code":"SW1A 1AA"},
+             "risk":0,"attack_history":null}
+            """;
+        await details.ResolveLocation(IPAddress.Parse(handler.Ip), "JP", client, default);
+        Assert(details.LastOrg == "Example Owner" && details.LastIntel is
+            { RawGeoCountryCode: "GB", Country: "United Kingdom", Region: "England", City: "London",
+              Continent: "Europe", PostalCode: "SW1A 1AA", NetworkRange: "2606:4700:4700::/48",
+              Latitude: 0, Longitude: 0, RiskScore: 0, Anonymous: null, Confidence: null, Hostname: "",
+              Provider: "", FirstSeen: null, LastUpdated: null, AddressDevices: null },
+            "OpenAPI aliases, IPv6 ranges and zeros survive, no previous exit data is carried over");
+
+        handler.Ip = "9.9.9.9";
+        handler.Profile = """
+            {"network":{"asn":"AS42","provider":"Valid ISP","organisation":"x@y.example",
+                        "range":"8.8.8.0/24","hostname":"https://secret.example"},
+             "location":{"country_code":"US","city_name":"\uD800","continent_name":"Asia\nbad",
+                         "timezone":"../../secret","region_code":"XX:9","postal_code":"<123>",
+                         "currency":{"code":"US2"},"latitude":91,"longitude":1e500},
+             "operator":{"name":"bad\u202e.example"},
+             "device_estimate":{"address":-1,"subnet":"4"},
+             "detections":{"anonymous":"false","proxy":false,"risk":70,"confidence":101,
+                           "first_seen":"2026-01-01","last_seen":"not a timestamp"},
+             "detection_history":{"delisted":"false","delist_datetime":"not a date"},
+             "attack_history":{"login_attempt":7},"last_updated":"2026-02-15T00:00:00"}
+            """;
+        await details.ResolveLocation(IPAddress.Parse(handler.Ip), "GB", client, default);
+        Assert(details.LastAsn == "AS42" && details.LastIntel is
+            { RawGeoCountryCode: "US", Provider: "Valid ISP", Organisation: "", OperatorName: "",
+              Hostname: "", NetworkRange: "", City: "", Continent: "", TimeZone: "", RegionCode: "",
+              CurrencyCode: "", PostalCode: "", Latitude: null, Longitude: null,
+              AddressDevices: null, SubnetDevices: null, Proxy: false, Anonymous: null, Confidence: null,
+              RiskScore: 70, AbuseCount: 7, FirstSeen: null, LastSeen: null, LastUpdated: null,
+              TimesSeen: null, Delisted: null, DelistTime: null },
+            "malformed optional fields and out-of-range subnet cannot hide valid reputation or ISP data");
     }
 
     private static async Task TestExitProfileCache()

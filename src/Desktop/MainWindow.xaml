@@ -8,6 +8,21 @@
         TextOptions.TextFormattingMode="Ideal" TextOptions.TextRenderingMode="Grayscale" UseLayoutRounding="True">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+        <Style x:Key="NodeSignals" TargetType="ItemsControl">
+            <Setter Property="ItemsPanel">
+                <Setter.Value><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></Setter.Value>
+            </Setter>
+            <Setter Property="ItemTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <Border Background="{Binding Fill}" CornerRadius="5" Padding="9,4" Margin="0,2,7,2">
+                            <TextBlock Text="{Binding Text}" Foreground="{Binding Ink}" TextWrapping="Wrap"
+                                       FontSize="12.5" FontWeight="SemiBold"/>
+                        </Border>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Geometry x:Key="NodeIcon">M12,2 A10,10 0 1 1 11.99,2 Z M2,12 H22 M12,2 C5,7 5,17 12,22 C19,17 19,7 12,2 Z</Geometry>
         <Style x:Key="ExitLabel" TargetType="TextBlock">
             <Setter Property="Foreground" Value="#B6D8DD"/>
@@ -22,13 +37,14 @@
         </Style>
         <Style x:Key="GuideToggle" TargetType="ToggleButton">
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Content" Value="{DynamicResource S_GuideExpand}"/>
             <Setter Property="MinHeight" Value="0"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ToggleButton">
                         <Border x:Name="Pill" Background="#F6F9FA" BorderBrush="#D6E2E7" BorderThickness="1" CornerRadius="6" Padding="8,3">
-                            <TextBlock x:Name="Label" Text="{DynamicResource S_GuideExpand}" FontSize="11.5" FontWeight="SemiBold" Foreground="#2D586B" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="Label" Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" FontSize="11.5" FontWeight="SemiBold" Foreground="#2D586B" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
@@ -359,6 +375,37 @@
                                 <TextBlock x:Name="RiskAlertText" Style="{StaticResource Note}" Foreground="#78410A" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                             </DockPanel>
                         </Border>
+                        <Border x:Name="LoginCard" Background="#F1F7FC" BorderBrush="#CFDFEB" BorderThickness="1" CornerRadius="10"
+                                Padding="14,10" Margin="0,0,0,12" Focusable="True">
+                            <StackPanel>
+                                <DockPanel>
+                                    <Button x:Name="CheckLogin" DockPanel.Dock="Right" Click="CheckLoginClicked"
+                                            Padding="12,6" MinHeight="32" FontSize="12.5" Margin="12,0,0,0"
+                                            VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource S_BrowserScope}" FontWeight="SemiBold" FontSize="13" Foreground="#214967" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="LoginHint" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <StackPanel x:Name="LoginResults" Visibility="Collapsed" Margin="0,9,0,0">
+                                    <Border Height="1" Background="#D4E2EB"/>
+                                    <TextBlock x:Name="LoginVerdict" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="13"
+                                               Margin="0,9,0,6" AutomationProperties.LiveSetting="Polite"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock x:Name="LoginSystem" Style="{StaticResource Caption}"/>
+                                            <TextBlock x:Name="LoginSystemIp" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                                            <TextBlock x:Name="LoginDedicated" Style="{StaticResource Caption}"/>
+                                            <TextBlock x:Name="LoginDedicatedIp" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="LoginLimit" Style="{StaticResource Caption}" Margin="0,7,0,0"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
                         <Border x:Name="ThirdPartyOverview" Visibility="Collapsed" Style="{StaticResource Card}" Padding="18,10" Margin="0,0,0,12">
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{DynamicResource S_ThirdPartyTitle}" Click="JumpToThirdPartyClicked" Margin="12,0,0,0" Padding="8,4" MinHeight="28" VerticalAlignment="Center"/>
@@ -636,17 +683,35 @@
                                 <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,9">
                                     <StackPanel>
                                         <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="108"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="139"/><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <TextBlock Text="{DynamicResource S_CoworkVmStatus}" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
                                             <Border x:Name="EnvCoworkBadge" Grid.Column="1" CornerRadius="6" Padding="8,3" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                 <TextBlock x:Name="EnvCoworkBadgeText" FontSize="12" FontWeight="SemiBold"/>
                                             </Border>
-                                            <TextBlock x:Name="EnvCoworkDetail" Grid.Column="2" Style="{StaticResource Note}" VerticalAlignment="Center" Margin="6,0,8,0"/>
-                                            <ToggleButton x:Name="CoworkGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="EnvCoworkDetail" Grid.Column="2" Style="{StaticResource Note}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="12,0,8,0"/>
+                                            <ToggleButton x:Name="CoworkGuideToggle" Grid.Column="3" Style="{StaticResource GuideToggle}" Content="{DynamicResource S_CoworkDetails}" Visibility="Collapsed" IsChecked="False" VerticalAlignment="Center"/>
                                         </Grid>
                                         <Border Visibility="{Binding IsChecked, ElementName=CoworkGuideToggle, Converter={StaticResource BoolToVis}}"
                                                 Background="#F8FBFC" BorderBrush="#DCE8ED" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,7,0,0">
-                                            <TextBlock FontSize="12" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="18" Text="{DynamicResource S_CoworkGuideText}"/>
+                                            <StackPanel>
+                                                <ItemsControl x:Name="CoworkDetails">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid Margin="2,4,12,4">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="0.87*"/><ColumnDefinition Width="1.13*"/></Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource Secondary}" TextWrapping="Wrap" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding Value}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Margin="0,7,0,0" Padding="2,7,2,1">
+                                                    <TextBlock FontSize="12" Foreground="{StaticResource Secondary}" TextWrapping="Wrap" LineHeight="18" Text="{DynamicResource S_CoworkGuideText}"/>
+                                                </Border>
+                                            </StackPanel>
                                         </Border>
                                     </StackPanel>
                                 </Border>
@@ -820,9 +885,9 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
-                        <DockPanel Margin="1,18,1,10">
-                            <Button DockPanel.Dock="Right" Content="{DynamicResource S_NodeKeys}" Click="EditRatingKeys"
-                                    FontSize="12.5" Padding="12,6" MinHeight="30" Margin="10,0,0,0"/>
+                        <DockPanel Margin="1,15,1,9">
+                            <Button DockPanel.Dock="Right" Content="{DynamicResource S_CompareLogin}" Click="GoToLoginCheck"
+                                    Padding="10,4" MinHeight="29" FontSize="12" Margin="10,0,0,0"/>
                             <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_NodeScores}" TextWrapping="Wrap" VerticalAlignment="Center"/>
                         </DockPanel>
                         <ItemsControl x:Name="RatingCards" Margin="-5,0">
@@ -831,33 +896,67 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Style="{StaticResource Card}" Margin="5,0" Padding="16,14" AutomationProperties.Name="{Binding Description}">
+                                    <Border Style="{StaticResource Card}" Margin="5,0" Padding="15,12">
                                         <Grid>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                            <StackPanel>
-                                                <TextBlock Text="{Binding Source}" FontSize="15" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding Metric}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-                                            </StackPanel>
-                                            <TextBlock Grid.Row="1" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Ink}"
-                                                       Margin="0,7,0,6" FontWeight="SemiBold" FontSize="{Binding Size}" MinHeight="34">
-                                                <Run Text="{Binding Value, Mode=OneWay}"/><Run Text="{Binding Scale, Mode=OneWay}" FontSize="12" Foreground="{StaticResource Secondary}" FontWeight="Normal"/>
-                                            </TextBlock>
-                                            <StackPanel Grid.Row="2">
-                                                <Border Height="5" Background="#E8EEF1" CornerRadius="2.5">
-                                                    <Border Background="{Binding Meter}" CornerRadius="2.5" RenderTransformOrigin="0,0.5">
-                                                        <Border.RenderTransform><ScaleTransform ScaleX="{Binding Fraction}"/></Border.RenderTransform>
-                                                    </Border>
-                                                </Border>
-                                                <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" Margin="0,9,0,0"/>
-                                                <TextBlock Text="{Binding Stamp}" Style="{StaticResource Caption}" ToolTip="{Binding TimeDetail}"
-                                                           Visibility="{Binding ShowStamp}" Margin="0,2,0,0"/>
-                                            </StackPanel>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                            <TextBlock Text="{Binding Label}" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Row="1" Text="{Binding Value}" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{Binding Ink}"
+                                                       Margin="0,6" FontWeight="SemiBold" FontSize="{Binding Size}" MinHeight="27"/>
+                                            <TextBlock Grid.Row="2" Text="{Binding Note}" Style="{StaticResource Caption}"/>
                                         </Grid>
                                     </Border>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <TextBlock Text="{DynamicResource S_NodeScoresHint}" Style="{StaticResource Caption}" Margin="2,9,2,16"/>
+                        <TextBlock Text="{DynamicResource S_NodeScoresHint}" Style="{StaticResource Caption}" Margin="2,8,2,12"/>
+                        <StackPanel x:Name="NodeFacts" Visibility="Collapsed">
+                            <Border Style="{StaticResource Card}" Padding="17,12" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource S_NodeSignals}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <ItemsControl x:Name="SignalChips" Style="{StaticResource NodeSignals}" Margin="0,7,0,4"/>
+                                    <TextBlock x:Name="SignalSummary" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <ItemsControl x:Name="DetailSections" Margin="-6,0">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource Card}" Padding="16,12" Margin="6,0,6,12">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,7" TextWrapping="Wrap"/>
+                                                <ItemsControl ItemsSource="{Binding Fields}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,5">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Label}" Style="{StaticResource Caption}" Margin="0,0,9,0"/>
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Detail}" FontSize="12.5" LineHeight="19" TextWrapping="Wrap"/>
+                                                                </Grid>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <Border Style="{StaticResource Card}" Padding="16,12" Margin="0,0,0,12">
+                            <DockPanel>
+                                <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0">
+                                    <Button Content="IPFinal ↗" Click="OpenIpFinal" Padding="10,5" FontSize="12" MinHeight="30" Margin="0,0,7,0"/>
+                                    <Button Content="IPIP.LA ↗" Click="OpenIpip" Padding="10,5" FontSize="12" MinHeight="30"/>
+                                </WrapPanel>
+                                <StackPanel>
+                                    <TextBlock Text="{DynamicResource S_NodeExternal}" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{DynamicResource S_NodeExternalNote}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
                         <Border x:Name="AssessmentCard" Style="{StaticResource Card}" Visibility="Collapsed" Focusable="True"
                                 AutomationProperties.Name="{DynamicResource S_AssessmentTitle}">
                             <StackPanel>
@@ -870,17 +969,16 @@
                                 <ItemsControl x:Name="AssessmentRows">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,10">
+                                            <Border BorderBrush="{StaticResource Edge}" BorderThickness="0,1,0,0" Padding="0,7" ToolTip="{Binding Detail}">
                                                 <Grid>
                                                     <Grid.ColumnDefinitions><ColumnDefinition Width="0.31*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0"/>
-                                                    <TextBlock Grid.Column="1" Text="{Binding Detail}" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0" VerticalAlignment="Center"/>
+                                                    <ItemsControl Grid.Column="1" ItemsSource="{Binding Signals}" Style="{StaticResource NodeSignals}"/>
                                                 </Grid>
                                             </Border>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <TextBlock Style="{StaticResource Caption}" Text="{DynamicResource S_AssessmentNote}" Margin="0,6,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -1164,6 +1262,16 @@
                                 </ItemsControl>
                                 <TextBlock x:Name="NodeHarnessNotice" Visibility="Collapsed" Margin="0,12,0,0" Style="{StaticResource Caption}" Foreground="#80460B" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="ThirdPartyNotice" Visibility="Collapsed" Margin="0,12,0,0" Style="{StaticResource Caption}" Foreground="#80460B" TextWrapping="Wrap"/>
+                                <ItemsControl x:Name="MissingAppPreferences">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource Link}" Tag="{Binding Id}" Content="{Binding Label}" Padding="0,4,12,0" Click="ForgetMissingApp"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </StackPanel>
                         </Border>
                         <Border x:Name="ClaudeCodeCard" Style="{StaticResource Card}">

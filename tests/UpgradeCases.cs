@@ -138,6 +138,10 @@ public static class UpgradeCases
 
         // 7. 48h & 30d IP stability scoring
         var stabEmpty = ExitPolicy.EvaluateIpStability("", [], now);
+        var dates = ExitPolicy.EvaluateIpStability("1.1.1.1", [(now.AddMinutes(-5), "1.1.1.1"),
+            (now.AddMinutes(-1), "8.8.8.8"), (now.AddDays(-33), "1.1.1.1"), (now.AddHours(-6), "1.1.1.1")], now);
+        Check(dates.CurrentIpRecords == 2 && dates.FirstRecordUtc == now.AddHours(-6) &&
+            dates.LastRecordUtc == now.AddMinutes(-5), "record dates must only cover the current exit within the window");
         Check(stabEmpty is { Distinct48h: 0, Distinct30d: 0, Level: "未知", Warning: false }, "empty stability");
         var stabStable = ExitPolicy.EvaluateIpStability("93.184.216.1", [(now.AddDays(-5), "93.184.216.1")], now);
         Check(stabStable is { Distinct48h: 1, Distinct30d: 1, Level: "稳定", Warning: false }, "1 IP stability");
@@ -366,10 +370,6 @@ public static class UpgradeCases
         Check(sortedMixed.Length == 2 && sortedMixed[0].HighRisk && sortedMixed[0].Pid == 2010 && !sortedMixed[1].HighRisk,
             "EvaluateChildConnections must sort HighRisk entries first");
 
-        // Cowork VM risk evaluation
-        Check(ProcessHygiene.BuildCoworkVmStatus(true, true, true, hostUsesTun: false).RiskWarning, "Cowork VM without TUN must warn");
-        Check(!ProcessHygiene.BuildCoworkVmStatus(true, true, true, hostUsesTun: true).RiskWarning, "Cowork VM with TUN should not set RiskWarning");
-        Check(!ProcessHygiene.BuildCoworkVmStatus(true, false, true, hostUsesTun: false).RiskWarning, "Stopped Cowork VM should not warn");
     }
 
     private static void TestProtectedBrowser()

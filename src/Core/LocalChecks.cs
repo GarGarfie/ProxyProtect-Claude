@@ -313,9 +313,9 @@ internal static class LocalChecks
                         var policy = DesktopProxyPolicy.Inspect();
                         var wsl = CliIntegration.InspectWsl2(settings.Tun);
                         int highRiskChildren = childAlerts.Count(a => a.HighRisk);
-                        bool hasError = hygiene.AnyRunning && !hygiene.AllProtected;
+                        bool hasError = (hygiene.AnyRunning && !hygiene.AllProtected) || cowork.State == CoworkState.External;
                         bool hasWarn = highRiskChildren > 0 || hygiene.OrphanCount > 0 || cowork.RiskWarning || policy.ExternalConflict || wsl.ProxyWarning;
-                        bool hasInfo = childAlerts.Length > 0 && highRiskChildren == 0;
+                        bool hasInfo = (childAlerts.Length > 0 && highRiskChildren == 0) || cowork.State == CoworkState.Unknown;
                         string hLevel = hasError ? "异常" : hasWarn ? "提醒" : hasInfo ? "信息" : "通过";
                         string childSummary = childAlerts.Length == 0
                             ? L10n.T("未发现 Claude 子进程或 MCP 工具直连外部 TCP。", "No Claude child or MCP direct external TCP connections detected.", "Прямых внешних TCP-соединений дочерних процессов Claude и MCP не обнаружено.")
@@ -329,7 +329,7 @@ internal static class LocalChecks
                                     $"Detected {childAlerts.Length} third-party MCP/child external TCP connection(s) (e.g. {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}; third-party outbound usually does not affect Anthropic bans).",
                                     $"Обнаружено внешних TCP-соединений сторонних MCP: {childAlerts.Length} (напр., {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}; обычно не влияет на риск блокировки Anthropic).");
                         finding = new(id, hLevel,
-                            $"{hygiene.Summary} {childSummary} {cowork.Summary} {policy.Detail} {wsl.Detail}",
+                            $"{hygiene.Summary} {childSummary} Cowork · {cowork.Label} · {cowork.Summary} {policy.Detail} {wsl.Detail}",
                             L10n.T("进程参数、子进程连接、Cowork VM、注册表策略与 WSL2", "Launch Flags, Child TCP, Cowork VM, Policy & WSL2", "Флаги, дочерние TCP, Cowork VM, политики и WSL2"));
                         break;
                     default: throw new ArgumentException();

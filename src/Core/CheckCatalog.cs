@@ -47,7 +47,7 @@ public static class CheckCatalog
         ["24"] = new("时区与语言", "Timezone & Locale", "Часовой пояс и язык", 1800, ""),
         ["25"] = new("UDP / WebRTC STUN 直连探测", "UDP / WebRTC STUN Direct Probe", "Проверка прямого UDP / WebRTC STUN", 60, "stun.miwifi.com、stun.chat.bilibili.com、stun.cloudflare.com、stun.l.google.com"),
         ["26"] = new("启动参数、子进程、虚拟机、策略与 WSL2 核对", "Launch Flags, Child/MCP, VM, Policy & WSL2 Audit", "Аудит флагов, дочерних/MCP, VM, политик и WSL2", 60, ""),
-        ["27"] = new("公网 IPv6 直连与双栈防漏探测", "Public IPv6 Direct & Dual-Stack Leak Probe", "Проверка прямого IPv6 и утечек dual-stack", 60, "api6.ipify.org、icanhazip.com")
+        ["27"] = new("公网 IPv6 直连与双栈出口检测", "Public IPv6 and dual-stack route check", "Проверка прямого доступа по IPv6 и маршрутов IPv4/IPv6", 60, "api6.ipify.org、icanhazip.com")
     };
 
     internal static string Name(string id) => Checks.TryGetValue(id, out var check)
@@ -125,9 +125,9 @@ public static class CheckCatalog
         string direct = FormatDestinations(string.Join("、", Sites(true)));
         if (direct.Length > 0)
             prompt += "\n\n" + L10n.T(
-                $"STUN 和 IPv6 防漏检测会尝试直连 {direct}，这些服务可能看到本机公网 IP。",
+                $"STUN 和 IPv6 检测会尝试直连 {direct}，这些服务可能看到本机公网 IP。",
                 $"STUN and IPv6 leak checks attempt direct connections to {direct}. These services may see your public IP.",
-                $"Для проверки утечек STUN и IPv6 выполняются прямые запросы к {direct}. Эти сервисы могут увидеть ваш публичный IP.");
+                $"Для проверки STUN и IPv6 выполняются прямые запросы к {direct}. Эти сервисы могут увидеть ваш публичный IP.");
         return prompt + "\n\n" + L10n.T("是否继续？", "Continue?", "Продолжить?");
     }
 }

@@ -24,6 +24,8 @@ public partial class MainWindow
     private IReadOnlyList<ThirdPartyObservation> _observations = [];
     private string[] _nodePackages = [];
     private AppRow[] _appRows = [];
+    private sealed record MissingPreference(string Id, string Label);
+    private MissingPreference[] _missingPreferences = [];
     private long _nextAppScan;
     private bool _appScanRunning, _appScanFailed;
     private int _observedPort = -1;
@@ -54,7 +56,9 @@ public partial class MainWindow
         catch
         {
             _appScanFailed = true;
+            _apps = [];
             _observations = [];
+            _nodePackages = [];
         }
         finally
         {
@@ -80,14 +84,24 @@ public partial class MainWindow
                     _portChanged.Add(obs.Id);
             _lastLivePort = _state.TunnelPort;
         }
-        var rows = ThirdPartyCatalog.Ids.Select(id => AppStatus(id, selected.Contains(id))).ToArray();
+        // A missing preference inherits the service selection. Wait for that snapshot before editing.
+        bool selectionKnown = _state.ThirdPartySelection is not null || BaseSettings.ThirdPartyApps == "" || selected.Length > 0;
+        var rows = _apps.Select(app => AppStatus(app, selected.Contains(app.Id), selectionKnown)).ToArray();
         var notes = new List<string>();
-        if (selected.Any(_portChanged.Contains))
+        if (rows.Any(row => row.Selected && _portChanged.Contains(row.Id)))
             notes.Add(T("专用端口已变化，请完全退出仍使用旧端口的应用，再通过代理启动。也可在下方设置固定端口。",
                 "The proxy port changed. Fully exit apps still using the old port and start them here, or configure a fixed port below.",
                 "Порт изменился. Закройте приложения со старым портом и запустите их здесь или задайте постоянный порт ниже."));
-        if (_appScanFailed)
-            notes.Add(T("识别失败，请刷新后再试。", "Detection failed. Please rescan.", "Ошибка поиска. Повторите сканирование."));
+        MissingPreference[] missing = _appScanFailed || _observedPort < 0 ? [] :
+            selected.Where(id => ThirdPartyCatalog.IsKnown(id) && rows.All(row => row.Id != id))
+                .Select(id => new MissingPreference(id, T("清除保护设置 · ", "Forget protection for ", "Сбросить защиту для ") +
+                    ThirdPartyCatalog.DisplayName(id))).ToArray();
+        if (!_missingPreferences.SequenceEqual(missing))
+            MissingAppPreferences.ItemsSource = _missingPreferences = missing;
+        MissingAppPreferences.IsEnabled = _controller is not null && !_busy && !_blocking && !_confirming && !_appScanRunning;
+        if (missing.Length > 0)
+            notes.Add(T("本次未检测到的应用仍保留原有保护设置。", "Protection settings for undetected apps are preserved.",
+                "Настройки защиты для ненайденных приложений сохранены."));
         if (_state.RulesOk && _state.ThirdPartySelection is null)
             notes.Add(T("当前后台服务不支持此功能，请更新安装版。", "Update the installed guard service to use this feature.",
                 "Для этой функции обновите установленную службу защиты."));
@@ -105,11 +119,10 @@ public partial class MainWindow
             " 使用 npm 安装。无法单独限制共享的 Node.js，这些工具未受保护。",
             " installed via npm. These tools are not covered because they share Node.js.",
             " установлены через npm. Из-за общего Node.js защита этих программ недоступна.");
-        NodeHarnessNotice.Visibility = HarnessFilter.IsChecked == true && _nodePackages.Length != 0
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (_appRows.SequenceEqual(rows)) return;
-        _appRows = rows;
-        ShowAppCategory();
+        bool changed = !_appRows.SequenceEqual(rows);
+        if (changed) _appRows = rows;
+        ShowAppCategory(changed);
+        if (!changed) return;
         ThirdPartyBadges.Children.Clear();
         foreach (var row in rows.Where(r => r.ShowBadge))
         {
@@ -130,17 +143,35 @@ public partial class MainWindow
         ShowAppCategory();
     }
 
-    private void ShowAppCategory()
+    private void ShowAppCategory(bool refreshRows = true)
     {
         bool cli = HarnessFilter.IsChecked == true;
-        ThirdPartyHint.SetResourceReference(TextBlock.TextProperty, cli ? "S_HarnessHint" : "S_ThirdPartyHint");
-        ThirdPartyList.ItemsSource = _appRows.Where(row => ThirdPartyCatalog.IsHarness(row.Id) == cli).ToArray();
+        if (refreshRows)
+            ThirdPartyList.ItemsSource = _appRows.Where(row => ThirdPartyCatalog.IsHarness(row.Id) == cli).ToArray();
+        if (!ThirdPartyList.HasItems)
+            ThirdPartyHint.Text = EmptyAppCategory(cli);
+        else if (refreshRows)
+            ThirdPartyHint.SetResourceReference(TextBlock.TextProperty, cli ? "S_HarnessHint" : "S_ThirdPartyHint");
         NodeHarnessNotice.Visibility = cli && _nodePackages.Length != 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private AppRow AppStatus(string id, bool selected)
+    private string EmptyAppCategory(bool cli)
     {
-        var app = _apps.FirstOrDefault(a => a.Id == id);
+        if (_appScanFailed)
+            return T("识别失败，请刷新后再试。", "Detection failed. Please rescan.", "Ошибка поиска. Повторите сканирование.");
+        if (_controller is not null && _observedPort < 0)
+            return T("正在识别已安装的工具…", "Detecting installed tools…", "Поиск установленных программ…");
+        return cli
+            ? T("未检测到可单独保护的命令行工具或 Agent Harness。",
+                "No CLI tools or agent harnesses with a dedicated runtime were detected.",
+                "Консольные агенты с отдельной средой выполнения не найдены.")
+            : T("未检测到支持的桌面应用。", "No supported desktop apps detected.",
+                "Поддерживаемые настольные приложения не найдены.");
+    }
+
+    private AppRow AppStatus(ThirdPartyApp app, bool selected, bool selectionKnown)
+    {
+        string id = app.Id;
         var obs = _observations.FirstOrDefault(o => o.Id == id);
         var state = ThirdPartyProtection.Evaluate(id, app, selected, _state);
         bool external = obs?.ExternalConnections > 0;
@@ -152,7 +183,6 @@ public partial class MainWindow
             ThirdPartyState.Pending => (T("等待确认", "Pending", "Ожидание"), InfoInk, InfoFill),
             ThirdPartyState.Incomplete => (T("未完全覆盖", "Incomplete", "Неполная защита"), ErrorInk, ErrorFill),
             ThirdPartyState.Unsupported => (T("无专属运行时", "No dedicated runtime", "Нет отдельной среды"), WarnInk, WarnFill),
-            _ when app is null => (T("未识别", "Not detected", "Не найдено"), MutedInk, MutedFill),
             _ => (T("未启用", "Off", "Выключено"), MutedInk, MutedFill)
         };
         if (obs?.PossibleAnthropic == true)
@@ -161,15 +191,11 @@ public partial class MainWindow
             (label, ink, fill) = (T("检查外部连接", "Check connections", "Проверьте подключения"), WarnInk, WarnFill);
         if (selected && _portChanged.Contains(id))
             (label, ink, fill) = (T("端口已变化", "Port changed", "Порт изменён"), WarnInk, WarnFill);
-        if (selected && app is not null && obs?.ProcessChecked != true)
+        if (selected && obs?.ProcessChecked != true)
             (label, ink, fill) = (T("覆盖未确认", "Coverage uncertain", "Охват не подтверждён"), WarnInk, WarnFill);
-        if (_appScanFailed)
-            (label, ink, fill) = (T("识别失败", "Scan failed", "Ошибка поиска"), WarnInk, WarnFill);
 
         var detail = new List<string>();
-        if (app is null)
-            detail.Add(T("未在常用安装目录找到程序", "No installation found in standard locations", "Не найдено в стандартных папках"));
-        else if (app.SharedRuntime)
+        if (app.SharedRuntime)
             detail.Add(T("未确认 Hermes 专属 Python。为避免影响其他程序，已跳过共享解释器。",
                 "No private Hermes Python was verified. Shared interpreters are left unrestricted.",
                 "Отдельный Python для Hermes не подтверждён. Общий интерпретатор не ограничен."));
@@ -194,12 +220,11 @@ public partial class MainWindow
                 : T("进程未确认", "Process unconfirmed", "Процесс не проверен"));
         }
         bool available = _controller is not null && !_busy && !_blocking && !_confirming;
-        bool launchable = available && state == ThirdPartyState.Ready && app?.MainPath.Length > 0 &&
-            obs is { Running: false, ProcessChecked: true } && !_appScanFailed;
+        bool launchable = available && state == ThirdPartyState.Ready && app.MainPath.Length > 0 &&
+            obs is { Running: false, ProcessChecked: true };
         return new(id, ThirdPartyCatalog.DisplayName(id), selected,
-            available && (selected || (app is { SharedRuntime: false, Paths.Length: > 0 } && !_appScanFailed)), launchable,
-            label, ink, fill, string.Join(" · ", detail), app?.MainPath ?? "",
-            string.Join("\n", app?.Paths ?? []),
+            available && selectionKnown && (selected || app is { SharedRuntime: false, Paths.Length: > 0 }), launchable,
+            label, ink, fill, string.Join(" · ", detail), app.MainPath, string.Join("\n", app.Paths),
             T("开启保护后，请先退出应用及其后台进程，再通过专用代理启动。",
                 "Enable protection and fully exit the app before starting it with the proxy.",
                 "Включите защиту и полностью закройте приложение перед запуском через прокси."),
@@ -209,7 +234,6 @@ public partial class MainWindow
     private void ThirdPartyToggled(object sender, RoutedEventArgs e)
     {
         if (sender is not CheckBox { Tag: string id } box || _controller is null || _exiting) return;
-        var selected = ThirdPartyProtection.Selected(BaseSettings, _state).ToHashSet();
         bool enable = box.IsChecked == true;
         if (enable)
         {
@@ -222,8 +246,29 @@ public partial class MainWindow
                 box.SetCurrentValue(CheckBox.IsCheckedProperty, false);
                 return;
             }
-            selected.Add(id);
         }
+        // The confirmation dialog can span a rescan. Merge only this change into the full selection.
+        if (!_appRows.Any(row => row.Id == id && row.Editable)) return;
+        SaveAppSelection(id, enable);
+    }
+
+    private void ForgetMissingApp(object sender, RoutedEventArgs e)
+    {
+        if (_exiting || _appScanRunning || _appScanFailed || sender is not Button { Tag: string id } ||
+            !_missingPreferences.Any(p => p.Id == id)) return;
+        string name = ThirdPartyCatalog.DisplayName(id);
+        if (MessageBox.Show(this, T($"清除 {name} 的保护设置？下次识别到该应用时，需要手动重新启用保护。",
+                $"Forget protection for {name}? You will need to enable it again when the app is detected.",
+                $"Сбросить защиту для {name}? При следующем обнаружении приложения защиту нужно будет включить заново."),
+                name, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (MissingAppPreferences.IsEnabled && !_appScanRunning && _missingPreferences.Any(p => p.Id == id))
+            SaveAppSelection(id, false);
+    }
+
+    private void SaveAppSelection(string id, bool enable)
+    {
+        var selected = ThirdPartyProtection.Selected(BaseSettings, _state).ToHashSet();
+        if (enable) selected.Add(id);
         else selected.Remove(id);
         EnqueueSettingsSave(BaseSettings with { ThirdPartyApps = string.Join(",", ThirdPartyCatalog.Ids.Where(selected.Contains)) });
         DrawThirdParty();
@@ -256,9 +301,9 @@ public partial class MainWindow
     private void JumpToThirdPartyClicked(object sender, RoutedEventArgs e)
     {
         SettingsNav.IsChecked = true;
-        if (_appRows.Any(r => r.ShowBadge && ThirdPartyCatalog.IsHarness(r.Id)) &&
-            !_appRows.Any(r => r.ShowBadge && !ThirdPartyCatalog.IsHarness(r.Id)))
-            HarnessFilter.IsChecked = true;
+        bool cli = _appRows.Any(r => r.ShowBadge && ThirdPartyCatalog.IsHarness(r.Id));
+        bool desktop = _appRows.Any(r => r.ShowBadge && !ThirdPartyCatalog.IsHarness(r.Id));
+        if (cli != desktop) (cli ? HarnessFilter : DesktopAppFilter).IsChecked = true;
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             if (_exiting || !SettingsPage.IsVisible) return;

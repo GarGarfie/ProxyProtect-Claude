@@ -13,7 +13,7 @@
 <p align="center"> 检测到代理中断、直连或网卡断开时禁止 Claude 联网，保护服务支持 v2rayN、Clash / Mihomo 家族、sing-box 通用内核、通用本地代理与 VPN 虚拟网卡。</p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.9"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.1.9"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.2.0"><img src="docs/readme/platform.svg" alt="Windows 10 / 11 · x64 · v1.2.0"></a>
 </p>
 
 <p align="center">
@@ -26,21 +26,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-Setup-1.1.9-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-Setup-1.2.0-win-x64.exe"><img src="docs/readme/download-zh.svg" alt="下载 Windows x64 安装程序"></a>
   <br>
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-Setup-1.1.9-win-x64.exe.sha256">安装程序 SHA-256</a> ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-1.1.9-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.1.9/ProxyProtect-Claude-1.1.9-win-x64.zip.sha256">SHA-256</a>） ·
-  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.1.9">发行说明</a>
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-Setup-1.2.0-win-x64.exe.sha256">安装程序 SHA-256</a> ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-1.2.0-win-x64.zip">便携 ZIP 包</a>（<a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/download/v1.2.0/ProxyProtect-Claude-1.2.0-win-x64.zip.sha256">SHA-256</a>） ·
+  <a href="https://github.com/GarGarfie/ProxyProtect-Claude/releases/tag/v1.2.0">发行说明</a>
 </p>
 
 ## 快速开始
 
-> **v1.1.9** 新增节点详情与多来源评分。Claude 更新后可在首页查看版本差异、结束进程并重新核验。开启出口自动阻断后，复查失败会暂停联网。
+> **v1.2.0** 可在仪表盘查看本机 Cowork 状态、对比登录出口。节点详情新增路由、风险标签和出口历史，无需配置个人 API 密钥。
 
 1. **安装或便携运行**
-   - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.1.9-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
+   - **安装版（推荐）**：下载运行 `ProxyProtect-Claude-Setup-1.2.0-win-x64.exe`，按向导安装即可自动配置保护服务，后续可在 Windows「设置 → 应用」中卸载。
    - **安装目录** 默认为 `C:\Program Files\ProxyProtect-Claude`，也可在本地固定磁盘上新建专用目录，如 `D:\ProxyProtect-Claude`。升级默认沿用原目录。
-   - **便携版**：解压 `ProxyProtect-Claude-1.1.9-win-x64.zip`，运行 `app\ProxyProtect-Claude.exe`（首页可直接一键安装保护服务）。
+   - **便携版**：解压 `ProxyProtect-Claude-1.2.0-win-x64.zip`，运行 `app\ProxyProtect-Claude.exe`（首页可直接一键安装保护服务）。
 2. **自动识别或选择代理**：首次启动会自动探测运行中的代理；也可在「代理管理」点击 **「自动识别本机代理」**，或手动选择 5 种接入模式之一。
 3. **确认状态并启动**：待仪表盘显示绿色 **「已保护」** 后，点击右上角「启动 Claude」「启动 Claude Code」或「安全登录浏览器」即可。注意，未安装服务时仅能提供诊断服务，不会阻断直连。
 
@@ -48,14 +48,16 @@
 
 ## 主要功能
 
-点击仪表盘「连接详情」旁的节点评级，可查看五项风险依据。在「网络检测 → 11 环境变化对比」中点击变化摘要，可对照上次验证与本次检测的记录。手动检测访问 `claude.ai` 或 `status.claude.com` 前会请求确认。单独运行 STUN 和 IPv6 防漏检测时会直接尝试连接检测服务，对方可能看到本机公网 IP。
+点击仪表盘「连接详情」旁的节点评级，可查看五项风险依据。在「网络检测 → 11 环境变化对比」中点击变化摘要，可对照上次验证与本次检测的记录。手动检测访问 `claude.ai` 或 `status.claude.com` 前会请求确认。单独运行 STUN 和 IPv6 检测时会直接尝试连接检测服务，对方可能看到本机公网 IP。
 
-- **防直连与断流保护**：用 Windows 防火墙（WFP）把 Claude Desktop（含包内辅助程序）和官方签名的 Claude Code 限制在专用本地通道里；代理掉线、切回直连、切换网络或休眠唤醒时自动暂停联网。按需可开启「开机早期防漏」「退出后保持持久阻断规则」和「同步官方桌面代理策略」。
-- **Claude Code 与本地 MCP 管理**：自动找出本机各个安装来源的 `claude.exe` 并离线校验 `Anthropic, PBC` 签名，异常文件可在左下角点开定位并查看处理办法；支持 PowerShell 包装函数、双重 Hook 门禁、IDE 防漏变量同步，也可在「设置」里按需勾选单个本地 MCP 走专用通道（支持一键还原）。
+- **防直连与断流保护**：用 Windows 防火墙（WFP）把 Claude Desktop（含包内辅助程序）和官方签名的 Claude Code 限制在专用本地通道里；代理掉线、切回直连、切换网络或休眠唤醒时自动暂停联网。按需可开启「开机联网保护」「退出后保持持久阻断规则」和「同步官方桌面代理策略」。
+- **Claude Code 与本地 MCP 管理**：自动找出本机各个安装来源的 `claude.exe` 并离线校验 `Anthropic, PBC` 签名，异常文件可在左下角点开定位并查看处理办法；支持 PowerShell 包装函数、双重 Hook 门禁、IDE 代理设置同步，也可在「设置」里按需勾选单个本地 MCP 走专用通道（支持一键还原）。
 - **第三方应用保护** 在「设置 → 第三方应用保护」中按需勾选 Orca、Cursor 或 Windsurf。完全退出所选应用及其后台进程，待仪表盘显示「规则生效」后点击「通过代理启动」。规则会限制所列程序的所有模型、更新和本地连接。应用升级或专用端口变化后请重新检查。新路径在识别前可能联网，独立工具、WSL 和远程主机不在此范围内。域名提示来自 TCP 连接与本机 DNS 缓存的比对，共享 IP 可能误报。
 - **命令行工具 · Agent Harness** 在「设置 → 第三方应用保护」中切换到命令行工具，可选择 Hermes Agent、OpenCode CLI 或 Goose CLI。退出原来的会话并等待规则生效，点击「通过代理启动」选择项目文件夹。仅覆盖识别到的 Windows 专属程序路径。Hermes 需要能核实的独立 Python 运行时。共享 Python、Node.js、WSL、容器和外部工具不受这些规则保护。常见 npm 安装的 OpenClaw、Pi 仅提供识别提示。
 - **实时状态与 21 项网络检测**：仪表盘一屏查看出口地区、IP 与运营商、受保护组件、活跃连接、实时拦截日志及外连风险；「网络检测」包含本机快检、通道检测（含 STUN/WebRTC 和公网 IPv6 检查）与联网深检（出口交叉核验、证书劫持检查、异常自动断流）。
-- **节点详情** 可从侧栏或首页风险标签打开。程序会通过专用通道将出口 IP 发送给 proxycheck.io。点击「配置评分来源」填入个人密钥后，程序也会自动向所配置的 Scamalytics 或 AbuseIPDB 查询同一 IP，消耗相应额度。密钥保存在当前用户的 Windows 凭据管理器中。各来源独立显示，评分不代表账号被封的概率。
+- **检查登录路径** 可在仪表盘手动运行。程序通过已核验的 Windows 本机系统代理和 Claude 专用通道分别查询 `icanhazip.com`，必要时改用 `api.ipify.org`。无法确认系统代理时跳过该路径，不会改用直连。检测结果保留两分钟。日常浏览器不受 Claude 的自动阻断规则保护，扩展和分流规则可能改变登录时的实际出口。
+- **节点详情** 展示归属、时区、网络与隐私特征、路由和本机出口历史，无需个人密钥。确认出口后，程序通过专用通道将出口 IP 提交给 [proxycheck.io](https://proxycheck.io/api/) 和 [RIPEstat](https://stat.ripe.net/docs/data-api/api-endpoints/network-info.html)。风险分越高表示该来源报告的风险越大，不能据此预测封号。RIPEstat 提供 BGP 前缀和起源 ASN，使用时请遵守[服务条款](https://www.ripe.net/about-us/legal/ripestat-service-terms-and-conditions/)。
+- **手动复核** 点 [IPFinal](https://ipfinal.com/) 或 [IPIP.LA](https://ipip.la/) 会在默认浏览器打开网站首页。网站看到的是浏览器出口，程序不会自动抓取网页或把节点 IP 拼入链接。
 - **Claude 更新后** 若首页提示重新核验，请保存工作，从托盘退出 Claude 并结束 Claude Code 会话。也可以点「结束所有 Claude 进程」。确认后，工具会强制结束当前用户会话中仍在运行且已核验的 Claude Desktop 和 Claude Code 进程，未保存的内容可能丢失。这个按钮也在「网络检测 → 保护状态与验证详情」中。
 - 进程退出后，工具会自动重新核验。如果 Claude 已完成更新但保护服务仍未接管，点击「重启保护服务」并确认管理员提示。等首页显示「已保护」后再启动 Claude。
 - **辅助工具**：内置独立配置的「安全登录浏览器」（禁用 QUIC、非代理 WebRTC 和扩展）、一键清理残留进程、先盘点后确认的桌面登录痕迹清理，以及自动检查更新。
@@ -72,8 +74,10 @@
 
 前三种节点模式支持 Shadowsocks、VLESS（含 Reality）、Trojan、VMess、Hysteria2 和 TUIC 协议。
 
-- **受保护**：Claude Desktop（商店版与官方独立版，含包内辅助程序与宿主机 `cowork-svc.exe`）及通过 `Anthropic, PBC` 签名的 `claude.exe`。
+- **保护范围** 包括已由服务接管的 Claude Desktop、包内辅助程序、宿主机上的 `cowork-svc.exe` 和通过 `Anthropic, PBC` 签名核验的 `claude.exe`。
 - **不在单进程 WFP 范围内**：外部普通浏览器、Cowork Linux 虚拟机与第三方本地 MCP 子进程（本地 MCP 可在「设置」中按需开启定向代理，或由代理客户端开启全局 TUN 接管）。
+- **Cowork 本机状态** 在仪表盘的「运行环境与联网风险」中显示。点「查看详情」可核对后台服务、内存、虚拟机、磁盘挂载、镜像大小、服务公网 TCP 连接和最近启停记录。服务待命和镜像缓存不触发告警。服务外连表示观察到专用通道外的公网 TCP 连接，无法据此判断系统 TUN 的实际路由。云端任务和虚拟机内部网络不在本机检测范围内。
+- **商店版识别** 分别查询官网版 `CoworkVMService` 和 Microsoft Store 版 `CoworkVMServiceStore`。识别到服务仅表示能查看本机状态。当前保护规则未覆盖独立包族 `AnthropicPBC.Claude_fnn82j28hfe8t`。
 
 ## 常用命令行
 
@@ -88,7 +92,7 @@
 .\ppc.exe --clean-orphans               # 清理异常残留进程
 .\ppc.exe --install-shell               # 安装 PowerShell 包装函数
 .\ppc.exe --install-hook                # 安装 Claude Code 双重 Hook 门禁
-.\ppc.exe --install-ide-env             # 同步 IDE 插件防漏环境变量
+.\ppc.exe --install-ide-env             # 同步 IDE 插件代理与隐私设置
 .\ppc.exe --rules clash|singbox|v2rayn  # 导出代理规则（--help 查看全部命令）
 ~~~
 

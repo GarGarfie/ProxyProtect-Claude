@@ -12,7 +12,6 @@ public sealed record HygieneReport(bool AnyRunning, bool AllProtected, int RootC
 public sealed record OrphanProcess(int Pid, string Name, string Path, DateTime StartTimeUtc);
 public sealed record ChildConnectionAlert(int Pid, string ProcessName, int ParentPid, string ParentRole,
     string RemoteAddress, int RemotePort, bool HighRisk = false, string RiskReason = "");
-public sealed record CoworkVmStatus(bool ServiceInstalled, bool ServiceRunning, bool VmBundlesPresent, bool RiskWarning, string Summary);
 
 public static class ProcessHygiene
 {
@@ -148,7 +147,7 @@ public static class ProcessHygiene
     private const uint ScManagerConnect = 1;
     private const uint ServiceQueryStatus = 4;
     private const uint ServiceRunningState = 4;
-    private const uint ServiceStartPendingState = 2;
+    private const uint ServiceStoppedState = 1;
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedTcpTable([Out] byte[] table, ref int size, bool sorted,
@@ -424,7 +423,7 @@ public static class ProcessHygiene
         else if (allProtected)
         {
             summary = orphanCount == 0
-                ? L10n.T($"Claude Desktop 主进程（{rootCount} 个）已全部携带代理、禁用 QUIC 与 WebRTC 防泄露参数。", $"All {rootCount} Claude Desktop main process(es) have proxy, disable-QUIC, and WebRTC anti-leak flags.", $"Все основные процессы Claude Desktop ({rootCount}) запущены с прокси и защитой от утечек QUIC/WebRTC.")
+                ? L10n.T($"Claude Desktop 主进程（{rootCount} 个）已全部携带代理、禁用 QUIC 与 WebRTC 直连限制参数。", $"All {rootCount} Claude Desktop main process(es) have proxy, disable-QUIC, and WebRTC routing restrictions.", $"Все основные процессы Claude Desktop ({rootCount}) запущены с прокси и защитой от утечек QUIC/WebRTC.")
                 : L10n.T($"Claude Desktop 主进程已受保护，但检测到 {orphanCount} 个残留子进程，建议清理。", $"Claude Desktop main process is protected, but {orphanCount} orphaned child process(es) remain; cleanup recommended.", $"Основной процесс Claude Desktop защищён, но найдено остаточных процессов: {orphanCount}; рекомендуется очистка.");
         }
         else
@@ -1001,77 +1000,102 @@ public static class ProcessHygiene
 
     public static CoworkVmStatus InspectCoworkVm(bool hostUsesTun)
     {
-        bool installed = false;
-        bool running = false;
-        IntPtr manager = OpenSCManagerW(null, null, ScManagerConnect);
-        if (manager != IntPtr.Zero)
+        try
         {
-            try
+            var storage = CoworkStorage.Read();
+            var history = CoworkHistory.Read();
+            var services = ReadCoworkServices();
+            int? tcp = null;
+            long? memory = null;
+            bool? active = null;
+            if (services.State == CoworkServiceState.Running)
             {
-                IntPtr service = OpenServiceW(manager, "CoworkVMService", ServiceQueryStatus);
-                if (service != IntPtr.Zero)
-                {
-                    installed = true;
-                    try
-                    {
-                        var status = new uint[9];
-                        if (QueryServiceStatusEx(service, 0, status, 36, out _))
-                            running = status[1] is ServiceRunningState or ServiceStartPendingState;
-                    }
-                    finally { CloseServiceHandle(service); }
-                }
+                var processes = ProcessTableCache.GetSnapshot(forceIfOlderThanMinGap: true);
+                bool? worker = processes.Available ? processes.Rows.Any(r =>
+                    r.ExeName.Equals("vmwp.exe", StringComparison.OrdinalIgnoreCase) ||
+                    r.ExeName.Equals("Vmmem", StringComparison.OrdinalIgnoreCase)) : null;
+                active = InspectCoworkActivity(worker, storage.DiskAttached, history, CoworkCompute.Read);
+
+                var rows = new List<TcpEndpointRow>();
+                bool complete = ReadActiveTcpConnections(false, rows);
+                complete &= ReadActiveTcpConnections(true, rows);
+                services = services.Recheck(ReadCoworkServices());
+                (memory, tcp) = services.Measure(processes.NameByPid, rows, complete, ReadCoworkMemory);
+                if (services.State == CoworkServiceState.Unknown) active = null;
             }
-            catch { }
-            finally { CloseServiceHandle(manager); }
+            else if (services.State != CoworkServiceState.Unknown)
+            {
+                active = storage.DiskAttached switch
+                {
+                    false => false,
+                    true => CoworkCompute.Read() == true ? true : null,
+                    null => null
+                };
+            }
+            return new(services.State, active, memory, storage.ImageBytes, storage.DiskAttached, tcp,
+                history.LastStarted, history.LastStopped, hostUsesTun)
+            {
+                Channels = (services.Direct.State, services.Store.State)
+            };
         }
-
-        bool bundlesPresent = false;
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!string.IsNullOrWhiteSpace(localAppData))
-        {
-            string claudeData = Path.Combine(localAppData, "Claude-Data", "claude_pzs8sxrjxfjjc");
-            bundlesPresent = IsSafeExistingDirectory(Path.Combine(claudeData, "vm_bundles")) ||
-                             IsSafeExistingDirectory(Path.Combine(claudeData, "claude-code-vm"));
-        }
-
-        return BuildCoworkVmStatus(installed, running, bundlesPresent, hostUsesTun);
+        catch (Exception) { return CoworkVmStatus.Unknown; }
     }
 
-    internal static CoworkVmStatus BuildCoworkVmStatus(
-        bool serviceInstalled, bool serviceRunning, bool vmBundlesPresent, bool hostUsesTun)
+    internal static bool? InspectCoworkActivity(bool? worker, bool? attached, CoworkHistory history, Func<bool?> query)
     {
-        bool riskWarning = serviceRunning && !hostUsesTun;
-        string summary;
-        if (riskWarning)
-        {
-            summary = L10n.T(
-                "CoworkVMService 后台服务待命中（未使用 Cowork 沙箱时无虚拟机流量；若使用 Cowork 且未开启全局 TUN，虚拟机内部流量经 WinNAT 绕过宿主机 WFP）。",
-                "CoworkVMService is standing by (no VM traffic unless Cowork sandbox is used; without global TUN, VM traffic bypasses host WFP via WinNAT).",
-                "Служба CoworkVMService в режиме ожидания (трафика ВМ нет, пока не используется Cowork; без глобального TUN трафик ВМ обходит WFP через WinNAT).");
-        }
-        else if (serviceRunning && hostUsesTun)
-        {
-            summary = L10n.T(
-                "检测到 CoworkVMService 正在运行，宿主机已启用 TUN 模式，请确认代理客户端已接管虚拟网卡流量。",
-                "CoworkVMService is running with host TUN enabled; confirm your proxy client captures virtual NIC traffic.",
-                "CoworkVMService запущена при активном TUN; убедитесь, что прокси-клиент перехватывает трафик виртуальной сети.");
-        }
-        else if (serviceInstalled || vmBundlesPresent)
-        {
-            summary = L10n.T(
-                "检测到 Cowork 虚拟机组件已存在，但 CoworkVMService 当前未运行。",
-                "Cowork VM components detected, but CoworkVMService is currently stopped.",
-                "Обнаружены компоненты ВМ Cowork, но служба CoworkVMService остановлена.");
-        }
-        else
-        {
-            summary = L10n.T(
-                "未检测到 Cowork 虚拟机服务或虚拟机镜像目录。",
-                "No Cowork VM service or VM bundle directory detected.",
-                "Служба Cowork VM и образы виртуальных машин не обнаружены.");
-        }
+        // Avoid waking the host compute service on idle machines. A worker may belong to Docker or WSL.
+        bool openStart = history.LastStarted is DateTime start &&
+            (history.LastStopped is null || start > history.LastStopped) &&
+            (history.LastServiceStart is null || start > history.LastServiceStart);
+        if (worker == false && attached == false && !openStart) return false;
+        var running = query();
+        // Never infer a live guest from an attached disk or an old log alone.
+        return running == false && attached == true ? null : running;
+    }
 
-        return new CoworkVmStatus(serviceInstalled, serviceRunning, vmBundlesPresent, riskWarning, summary);
+    internal static int? CountCoworkConnections(int pid, IEnumerable<TcpEndpointRow> rows, bool complete)
+    {
+        if (pid <= 4) return null;
+        int count = rows.Count(row => row.Pid == pid && row.State == 5 &&
+            GuardProtocol.PublicIp(row.Remote.IsIPv4MappedToIPv6 ? row.Remote.MapToIPv4() : row.Remote));
+        return count == 0 && !complete ? null : count;
+    }
+
+    private static long? ReadCoworkMemory(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return process.WorkingSet64;
+        }
+        catch (Exception) { return null; }
+    }
+
+    private static CoworkServices ReadCoworkServices()
+    {
+        IntPtr manager = OpenSCManagerW(null, null, ScManagerConnect);
+        if (manager == IntPtr.Zero) return default;
+        try { return CoworkServices.Read(Query); }
+        finally { CloseServiceHandle(manager); }
+
+        CoworkService Query(string name)
+        {
+            IntPtr service = OpenServiceW(manager, name, ServiceQueryStatus);
+            if (service == IntPtr.Zero)
+                return Marshal.GetLastWin32Error() == 1060 ? new(CoworkServiceState.Missing) : default;
+            try
+            {
+                var status = new uint[9];
+                if (!QueryServiceStatusEx(service, 0, status, 36, out _)) return default;
+                return status[1] switch
+                {
+                    ServiceStoppedState => new(CoworkServiceState.Stopped),
+                    ServiceRunningState when status[7] is > 4 and <= int.MaxValue => new(CoworkServiceState.Running, (int)status[7]),
+                    _ => default
+                };
+            }
+            finally { CloseServiceHandle(service); }
+        }
     }
 
     private static List<RawProcessEntry> SnapshotRawProcesses()
@@ -1125,28 +1149,4 @@ public static class ProcessHygiene
     private static bool IsLoopbackOrUnspecified(IPAddress ip) =>
         IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any);
 
-    private static bool IsSafeExistingDirectory(string path)
-    {
-        try
-        {
-            string full = Path.GetFullPath(path);
-            if (full.Length < 4 || !char.IsAsciiLetter(full[0]) || full[1] != ':' || full[2] != '\\')
-                return false;
-            if (new DriveInfo(full[..3]).DriveType != DriveType.Fixed) return false;
-            if (!Directory.Exists(full)) return false;
-
-            string? cur = full;
-            while (!string.IsNullOrEmpty(cur))
-            {
-                if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0)
-                    return false;
-                string? parent = Path.GetDirectoryName(cur);
-                if (string.IsNullOrEmpty(parent) || parent.Equals(cur, StringComparison.OrdinalIgnoreCase))
-                    break;
-                cur = parent;
-            }
-            return true;
-        }
-        catch { return false; }
-    }
 }
