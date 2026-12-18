@@ -23,6 +23,7 @@ public static class GuardProtocol
     public const string Service = "ProxyProtectClaude";
     public const string Pipe = "ProxyProtectClaude.v1";
     public const string Family = "Claude_pzs8sxrjxfjjc";
+    public const string StoreFamily = "AnthropicPBC.Claude_fnn82j28hfe8t";
     public const string WorkerHash = "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
     // Pin the machine-registered identity for the lifetime of each client/service process.
     private static readonly Lazy<string> InstallRoot = new(ReadInstallRoot);
