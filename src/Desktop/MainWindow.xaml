@@ -288,6 +288,10 @@
                                     <TextBlock x:Name="Reason" Foreground="#EDF1FA" FontSize="13" Margin="0,7,0,17" TextWrapping="Wrap" LineHeight="20" MaxHeight="60" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                                     <WrapPanel>
                                         <Button x:Name="RouteAction" BorderThickness="0" Foreground="#112333" Background="#BDE6FF" Padding="14,7" MinHeight="34" Click="RouteClicked" Margin="0,0,10,0"/>
+                                        <Button x:Name="DesktopPathCheck" Tag="31" Click="RunChecks" Visibility="Collapsed"
+                                                IsEnabled="{Binding IsEnabled, ElementName=TestActions}" Content="{DynamicResource S_CheckDesktopPath}"
+                                                BorderThickness="0" Foreground="#112333" Background="{Binding Background, ElementName=RouteAction}"
+                                                Padding="14,7" MinHeight="34" Margin="0,0,10,0"/>
                                         <Button x:Name="Block" Padding="14,7" MinHeight="34" Background="#75111B28" Foreground="White" BorderBrush="#88EFF5FF" Click="BlockClicked"/>
                                     </WrapPanel>
                                 </StackPanel>
@@ -812,6 +816,44 @@
                             </StackPanel>
                         </Border>
                         <Button x:Name="SaveClient" Style="{StaticResource Primary}" Content="{DynamicResource S_SaveAndCheck}" Click="SaveProxy" HorizontalAlignment="Left"/>
+                        <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Title}" Text="{DynamicResource S_ManagedRouteTitle}" TextWrapping="Wrap"/>
+                                <CheckBox x:Name="DesktopIngressCheck" Click="SettingsOptionToggled" Margin="0,13,0,0"
+                                          Content="{DynamicResource S_DesktopIngressCheck}"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="26,5,0,0" TextWrapping="Wrap" Text="{DynamicResource S_DesktopIngressNote}"/>
+                                <TextBlock x:Name="DesktopIngressStatus" FontWeight="SemiBold" TextWrapping="Wrap" Margin="26,5,0,0"/>
+                                <Separator Margin="0,14,0,8"/>
+                                <TextBlock Style="{StaticResource Note}" Margin="0,5,0,0" Text="{DynamicResource S_ManagedRouteNote}"/>
+                                <WrapPanel Margin="0,4,0,0">
+                                    <Button x:Name="ManagedRouteButton" Content="{DynamicResource S_CheckCompat}"
+                                            Click="InspectManagedRoute" Padding="12,5" MinHeight="32" Margin="0,8,10,0"/>
+                                    <Button x:Name="ManagedRouteTestButton" Content="{DynamicResource S_ManagedRouteTest}"
+                                            Click="InspectManagedRoute" Padding="12,5" MinHeight="32" Margin="0,8,10,0"/>
+                                    <Button x:Name="ManagedRouteLiveButton" Content="{DynamicResource S_ManagedRouteLive}"
+                                            Click="InspectManagedRoute" Padding="12,5" MinHeight="32" Margin="0,8,10,0"
+                                            ToolTipService.ShowOnDisabled="True" IsEnabled="False"/>
+                                    <Button x:Name="ManagedRouteCancel" Content="{DynamicResource S_ManagedRouteCancel}"
+                                            Click="CancelManagedRoute" Visibility="Collapsed" Padding="12,5" MinHeight="32" Margin="0,8,0,0"/>
+                                    <Button x:Name="ManagedRouteCopy" Content="{DynamicResource S_ManagedRouteCopy}"
+                                            Click="CopyManagedRoute" Visibility="Collapsed" Padding="12,5" MinHeight="32" Margin="0,8,0,0"/>
+                                </WrapPanel>
+                                <Border x:Name="ManagedRouteResults" Visibility="Collapsed" Margin="0,12,0,0"
+                                        Background="{StaticResource Pane}" CornerRadius="8" Padding="13,10">
+                                    <StackPanel>
+                                        <TextBlock x:Name="ManagedRouteSummary" TextWrapping="Wrap" FontWeight="SemiBold"
+                                                   AutomationProperties.LiveSetting="Polite"/>
+                                        <ItemsControl x:Name="ManagedRouteDetails">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" Style="{StaticResource Note}" Margin="0,5,0,0"/>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
                     <!-- Node details -->
@@ -1064,6 +1106,8 @@
                                                         </WrapPanel>
                                                         <StackPanel Visibility="{Binding DetailVisibility}">
                                                             <TextBlock Text="{Binding Detail}" Style="{StaticResource Note}" Margin="0,3,0,0" Visibility="{Binding PlainDetail}"/>
+                                                            <Button Visibility="{Binding DesktopPolicyLink}" Style="{StaticResource Link}" HorizontalAlignment="Left"
+                                                                    Click="ShowDesktopPolicy" Content="{DynamicResource S_ViewDesktopPolicy}" Padding="0,3" MinHeight="24"/>
                                                             <ToggleButton x:Name="ChangeToggle" Visibility="{Binding ChangeDetail}" Cursor="Hand" HorizontalAlignment="Left"
                                                                           Margin="0,3,0,0" AutomationProperties.Name="{Binding Detail}" AutomationProperties.HelpText="{DynamicResource S_ChangeExpand}">
                                                                 <ToggleButton.Template>
@@ -1215,11 +1259,11 @@
                         <Border x:Name="ServiceSettingsCard" Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="{DynamicResource S_ServiceTitle}" Style="{StaticResource Title}"/>
-                                <TextBlock Style="{StaticResource Note}" Text="{DynamicResource S_ServiceCardNote}" Margin="0,8,0,15"/>
+                                <TextBlock x:Name="ServiceCardNote" Style="{StaticResource Note}" Text="{DynamicResource S_ServiceCardNote}" Margin="0,8,0,15"/>
                                 <WrapPanel>
                                     <Button x:Name="Compatibility" Content="{DynamicResource S_CheckCompat}" Tag="08" Click="RunChecks" Margin="0,0,10,6"/>
                                     <Button x:Name="Install" Content="{DynamicResource S_InstallService}" Click="InstallClicked" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
-                                    <Button x:Name="UninstallService" Content="{DynamicResource S_UninstallService}" Click="UninstallClicked" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
+                                    <Button x:Name="ToggleService" Click="ToggleServiceClicked" Visibility="Collapsed" Margin="0,0,10,6" ToolTipService.ShowOnDisabled="True"/>
                                 </WrapPanel>
                                 <Border Height="1" Background="{StaticResource Edge}" Margin="0,10,0,14"/>
                                 <CheckBox x:Name="BootGuardCheck" Content="{DynamicResource S_BootGuardCheck}" Click="SettingsOptionToggled"/>

@@ -12,7 +12,7 @@ using RouteProtect.Core;
 
 namespace RouteProtect.Service;
 
-internal sealed class GuardService : ServiceBase
+internal sealed partial class GuardService : ServiceBase
 {
     private readonly CancellationTokenSource stop = new();
     private readonly SemaphoreSlim packageWake = new(0, 1);
@@ -20,9 +20,9 @@ internal sealed class GuardService : ServiceBase
     private readonly object codePathsSync = new();
     private readonly object watcherSync = new();
     private readonly Dictionary<string, FileSystemWatcher> watchers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> appliedCodeDeny = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> appliedCodeAllow = new(StringComparer.OrdinalIgnoreCase);
+    private CodeScope? appliedCode;
     private Task? runner;
+    private Task? routeInspection;
     private Task? packageMonitor;
     private WfpGuard? guard;
     private WfpEvents? events;
@@ -37,10 +37,11 @@ internal sealed class GuardService : ServiceBase
     private const string BootGuardValue = "BootGuard";
     private const string ThirdPartySelectionValue = "ThirdPartyApps";
     private volatile bool approved, audit, signedMode;
-    private volatile bool stale, suspended, isMsixApp, bootGuard;
+    private volatile bool stale, suspended, bootGuard;
     private volatile int claudeCodeAllowedCount, claudeCodeInvalidCount;
     private int desktopGeneration;
-    private readonly HashSet<string> covered = new(StringComparer.OrdinalIgnoreCase);
+    private string[] desktopPaths = [];
+    private readonly object desktopScanSync = new();
     private readonly HashSet<string> initialVersions = new(StringComparer.OrdinalIgnoreCase);
     private static void Main(string[] args)
     {
@@ -93,15 +94,7 @@ internal sealed class GuardService : ServiceBase
         else key.SetValue(ThirdPartySelectionValue, selection, RegistryValueKind.MultiString);
     }
 
-    private static bool IsMsixClaudePath(string candidate)
-    {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
-        return Path.IsPathFullyQualified(candidate) &&
-            string.Equals(candidate, Path.GetFullPath(candidate), StringComparison.OrdinalIgnoreCase) &&
-            candidate.StartsWith(folder + @"\Claude_", StringComparison.OrdinalIgnoreCase) &&
-            candidate.EndsWith(@"__pzs8sxrjxfjjc\app\Claude.exe", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(Directory.GetParent(candidate)?.Parent?.Parent?.FullName, folder, StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsMsixClaudePath(string candidate) => GuardProtocol.DesktopFamilyForPath(candidate) is not null;
 
     internal static (bool Approved, bool Audit, bool SignedMode) EvaluateReleaseMode(
         string mode, bool stale, string appPath,
@@ -200,22 +193,6 @@ internal sealed class GuardService : ServiceBase
     private static bool IsValidNonMsixDesktop(string path) =>
         VerifyDesktopSignatureCached(path, msixColdChainFallback: false);
 
-    private static Version ParseMsixVersion(string exePath)
-    {
-        try
-        {
-            string? pkgName = Directory.GetParent(exePath)?.Parent?.Name;
-            if (pkgName is not null && pkgName.StartsWith("Claude_", StringComparison.OrdinalIgnoreCase))
-            {
-                int idx = pkgName.IndexOf("_x64__", StringComparison.OrdinalIgnoreCase);
-                if (idx > "Claude_".Length && Version.TryParse(pkgName["Claude_".Length..idx], out var v))
-                    return v;
-            }
-        }
-        catch { }
-        return new Version(0, 0, 0, 0);
-    }
-
     private static Version ParseAppDirVersion(string dirName)
     {
         if (!dirName.StartsWith("app-", StringComparison.OrdinalIgnoreCase))
@@ -226,21 +203,8 @@ internal sealed class GuardService : ServiceBase
         return Version.TryParse(raw, out var v) ? v : new Version(0, 0);
     }
 
-    private (string Path, bool IsMsix)? FindOfficialDesktop() => FindOfficialDesktop(ownerProfile);
-
-    internal static (string Path, bool IsMsix)? FindOfficialDesktop(string? profile)
+    private static string? FindClassicDesktop(string? profile)
     {
-        try
-        {
-            var msix = Versions()
-                .OrderByDescending(ParseMsixVersion)
-                .ThenByDescending(p => p, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
-            if (msix is not null)
-                return (msix, true);
-        }
-        catch { }
-
         try
         {
             if (!string.IsNullOrWhiteSpace(profile) && Directory.Exists(profile))
@@ -258,12 +222,12 @@ internal sealed class GuardService : ServiceBase
                     {
                         string exe = Path.Combine(dir, "Claude.exe");
                         if (IsValidNonMsixDesktop(exe))
-                            return (Path.GetFullPath(exe), false);
+                            return Path.GetFullPath(exe);
                     }
                 }
                 string programsExe = Path.Combine(local, "Programs", "Claude", "Claude.exe");
                 if (IsValidNonMsixDesktop(programsExe))
-                    return (Path.GetFullPath(programsExe), false);
+                    return Path.GetFullPath(programsExe);
             }
 
             string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -271,7 +235,7 @@ internal sealed class GuardService : ServiceBase
             {
                 string pfExe = Path.Combine(pf, "Anthropic", "Claude", "Claude.exe");
                 if (IsValidNonMsixDesktop(pfExe))
-                    return (Path.GetFullPath(pfExe), false);
+                    return Path.GetFullPath(pfExe);
             }
         }
         catch { }
@@ -432,125 +396,40 @@ internal sealed class GuardService : ServiceBase
         owner = new SecurityIdentifier(Read("owner.sid")).Value;
         ownerProfile = ClaudeCode.ResolveUserProfile(owner);
         releaseMode = Read("release.mode");
-        bool isSignedMode = string.Equals(releaseMode, "signed", StringComparison.OrdinalIgnoreCase);
-        app = Read("claude.path");
-        if (string.IsNullOrEmpty(app))
-        {
-            app = "";
-            isMsixApp = false;
-        }
-        else if (IsMsixClaudePath(app))
-        {
-            isMsixApp = true;
-            if (!File.Exists(app))
-            {
-                var newest = Versions()
-                    .OrderByDescending(ParseMsixVersion)
-                    .ThenByDescending(p => p, StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault();
-                if (newest is not null)
-                {
-                    app = newest;
-                    if (isSignedMode && IsValidSignedDesktop(newest))
-                    {
-                        try { PersistClaudePath(newest); } catch { }
-                    }
-                    else
-                    {
-                        stale = true;
-                    }
-                }
-                else if (isSignedMode)
-                {
-                    var found = FindOfficialDesktop();
-                    if (found is { Path: var fp, IsMsix: var fi } && IsValidSignedDesktop(fp))
-                    {
-                        app = fp;
-                        isMsixApp = fi;
-                        try { PersistClaudePath(fp); } catch { }
-                    }
-                    else
-                    {
-                        app = "";
-                        isMsixApp = false;
-                        try { PersistClaudePath(""); } catch { }
-                    }
-                }
-                else
-                {
-                    app = "";
-                    isMsixApp = false;
-                    stale = true;
-                }
-            }
-        }
-        else if (File.Exists(app))
-        {
-            if (!ClaudeCode.IsValidAnthropicDesktopExe(app))
-                throw new InvalidDataException("Claude package identity changed.");
-            isMsixApp = false;
-        }
-        else if (Path.IsPathFullyQualified(app) && app.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (isSignedMode)
-            {
-                var found = FindOfficialDesktop();
-                if (found is { Path: var fp, IsMsix: var fi } && IsValidSignedDesktop(fp))
-                {
-                    app = fp;
-                    isMsixApp = fi;
-                    try { PersistClaudePath(fp); } catch { }
-                }
-                else
-                {
-                    app = "";
-                    isMsixApp = false;
-                    try { PersistClaudePath(""); } catch { }
-                }
-            }
-            else
-            {
-                app = "";
-                isMsixApp = false;
-                stale = true;
-            }
-        }
-        else
-        {
+        signedMode = string.Equals(releaseMode, "signed", StringComparison.OrdinalIgnoreCase);
+        string configured = Read("claude.path");
+        if (configured.Length != 0 && !IsMsixClaudePath(configured) &&
+            (!Path.IsPathFullyQualified(configured) || !configured.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase) ||
+             configured.StartsWith(GuardProtocol.WindowsAppsRoot + @"\", StringComparison.OrdinalIgnoreCase) ||
+             (File.Exists(configured) && !IsValidNonMsixDesktop(configured))))
             throw new InvalidDataException("Claude package identity changed.");
-        }
+
+        var versions = Versions().ToArray();
+        initialVersions.UnionWith(versions);
+        var plan = DiscoverDesktopPlan(configured, versions);
+        app = plan.Primary;
+        stale = !plan.Valid;
+        (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
+        if (approved && signedMode && !string.Equals(configured, app, StringComparison.OrdinalIgnoreCase))
+            try { PersistClaudePath(app); } catch { }
         var (denyCode, allowCode) = ScanClaudeCode();
-        appliedCodeDeny.UnionWith(denyCode);
-        appliedCodeAllow.UnionWith(allowCode);
         claudeCodeAllowedCount = allowCode.Count;
         claudeCodeInvalidCount = denyCode.Count - allowCode.Count;
         events = new WfpEvents();
-        string initialFamily = isMsixApp || string.IsNullOrEmpty(app) ? GuardProtocol.Family : "";
-        guard = new WfpGuard(app, initialFamily, GuardProtocol.Worker, denyCode, allowCode, events);
+        guard = new WfpGuard(app, DesktopFamily(app), GuardProtocol.Worker, denyCode, allowCode, events);
         suspended = ReadSuspended();
         bootGuard = ReadBootGuard();
         thirdPartySelection = ReadThirdPartySelection();
-        if (!string.IsNullOrEmpty(app)) initialVersions.Add(app);
         if (suspended)
         {
             WfpGuard.Uninstall();
-            appliedCodeDeny.Clear();
-            appliedCodeAllow.Clear();
-            if (isMsixApp || string.IsNullOrEmpty(app))
-                foreach (var path in Versions()) initialVersions.Add(path);
         }
         else
         {
+            guard.SyncAdditionalDesktops(plan.Deny, plan.Allow);
             guard.Install();
-            if (!string.IsNullOrEmpty(app)) covered.Add(app);
-            if (isMsixApp || string.IsNullOrEmpty(app))
-            {
-                foreach (var path in Versions())
-                {
-                    Cover(path);
-                    initialVersions.Add(path);
-                }
-            }
+            appliedCode = new(denyCode, allowCode);
+            desktopPaths = plan.Scope;
             if (bootGuard)
             {
                 try { guard.SetBootGuard(true); }
@@ -562,116 +441,133 @@ internal sealed class GuardService : ServiceBase
             events.SyncSubscription(guard.ProtectedAppIds());
         else
             events.Unsubscribe();
-        (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
-        if (!suspended && string.IsNullOrEmpty(app))
-            TryAdoptDesktopOnDemand(allowWhenEmpty: true);
         if (Hash(GuardProtocol.Worker) != GuardProtocol.WorkerHash || (!suspended && !guard.Check()))
             throw new InvalidDataException("Protection integrity check failed.");
         EnsureWatchers();
         packageMonitor = Task.Run(MonitorPackages);
         runner = Task.Run(RunServer);
+        routeInspection = Task.Run(RunRouteInspection);
     }
 
-    private void TryAdoptDesktopOnDemand(bool allowWhenEmpty)
+    private static string DesktopFamily(string path) => path.Length == 0
+        ? GuardProtocol.Family : GuardProtocol.DesktopFamilyForPath(path) ?? "";
+
+    internal sealed record DesktopPlan(string Primary, string[] Deny, string[] Allow, bool Valid)
     {
-        string currentApp;
-        bool currentSigned;
-        lock (stateSync)
+        public string[] Scope => Primary.Length == 0 ? [] : [Primary, .. Allow];
+    }
+
+    // Select a single current executable per identity before checking signatures. A broken
+    // update must never silently grant its predecessor a new loopback exception.
+    internal static DesktopPlan PlanDesktops(string current, string[] versions, bool signed,
+        Func<string, bool> verify, Func<string?> findClassic)
+    {
+        var latest = GuardProtocol.LatestDesktopPaths(versions);
+        string primary = current;
+        string? classic = findClassic();
+        if (signed)
+            primary = latest.FirstOrDefault() ?? classic ?? (File.Exists(current) ? current : "");
+        // An older, still-installed classic client has no package SID. Keep its path
+        // blocked if the user now runs a packaged client.
+        var candidates = classic is null ? versions : versions.Append(classic);
+        var deny = candidates.Where(p => !p.Equals(primary, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!signed) return new(primary, deny, [], true);
+        bool valid = primary.Length == 0 || verify(primary);
+        var other = latest.Skip(1).ToArray();
+        foreach (string path in other) valid &= verify(path);
+        return new(primary, deny, valid ? other : [], valid);
+    }
+
+    private DesktopPlan DiscoverDesktopPlan(string current, string[] versions)
+    {
+        var plan = PlanDesktops(current, versions, signedMode, IsValidSignedDesktop, () => FindClassicDesktop(ownerProfile));
+        if (signedMode) return plan;
+        // A manual hash authorizes only the pinned executable, never a second package.
+        bool missing = current.Length != 0 && (!File.Exists(current) ||
+            (!IsMsixClaudePath(current) && !IsValidNonMsixDesktop(current)));
+        bool changed = versions.Any(path => !initialVersions.Contains(path));
+        return plan with { Primary = missing ? "" : current, Valid = !stale && !missing && !changed };
+    }
+
+    internal static bool PinStillValid(string mode, string path, Func<string, string> hash)
+    {
+        var result = EvaluateReleaseMode(mode, false, path, hash, static _ => false);
+        return !result.SignedMode && (result.Approved || result.Audit);
+    }
+
+    private void RefreshDesktopScope(bool refreshHelpers = false, bool preparing = false)
+    {
+        // The monitor and interactive Block can overlap. Do not let a slower, older scan
+        // replace newer approvals. Signature and file system I/O stay outside the lease lock.
+        lock (desktopScanSync)
         {
             if (suspended) return;
-            currentApp = app;
-            currentSigned = signedMode;
-        }
-        bool empty = string.IsNullOrEmpty(currentApp);
-        if (empty && !allowWhenEmpty) return;
-        if (!empty && !(currentSigned && !File.Exists(currentApp))) return;
-
-        var allMsix = Versions().ToArray();
-        var found = FindOfficialDesktop();
-        if (found is { Path: var foundPath, IsMsix: var foundIsMsix })
-        {
-            bool sigOk = IsValidSignedDesktop(foundPath);
-            lock (stateSync)
+            try
             {
-                if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) return;
-                if (sigOk && File.Exists(foundPath))
+                var plan = DiscoverDesktopPlan(app, Versions().ToArray());
+                // A signed replacement can occupy the same path. Recheck manual pins before
+                // a new lease and on package scans, without hashing on every blocked UI tick.
+                if (!signedMode && plan.Valid && (approved || audit) && (refreshHelpers || preparing) &&
+                    !PinStillValid(releaseMode, plan.Primary, Hash))
+                    plan = plan with { Valid = false };
+                var helpers = refreshHelpers ? WfpGuard.ScanDesktopHelpers(plan.Primary, plan.Deny) : null;
+                lock (stateSync)
                 {
-                    guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
-                    events?.SyncSubscription(guard.ProtectedAppIds());
-                    desktopGeneration++;
-                    app = foundPath;
-                    isMsixApp = foundIsMsix;
-                    covered.Add(foundPath);
-                    initialVersions.Add(foundPath);
-                    foreach (var v in allMsix)
+                    if (suspended) return;
+                    bool changed = !string.Equals(app, plan.Primary, StringComparison.OrdinalIgnoreCase);
+                    bool rebuild = changed || (signedMode && plan.Valid && NeedsSignedAdoption(app, plan.Primary, stale));
+                    if (!plan.Valid) guard!.Block();
+                    if (rebuild) guard!.AdoptDesktop(plan.Primary, DesktopFamily(plan.Primary));
+                    if (guard!.SyncAdditionalDesktops(plan.Deny, plan.Allow, helpers) || rebuild)
                     {
-                        if (!covered.Contains(v)) Cover(v);
-                        initialVersions.Add(v);
+                        if (!guard.Check()) throw new InvalidOperationException("Desktop block rules unavailable.");
+                        desktopGeneration++;
+                        events?.SyncSubscription(guard.ProtectedAppIds());
                     }
-                    if (signedMode) stale = false;
-                    try { PersistClaudePath(foundPath); } catch { }
-                    (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
-                }
-                else if (foundIsMsix)
-                {
-                    guard!.Block();
-                    foreach (var v in allMsix)
-                        if (!covered.Contains(v)) Cover(v);
-                }
-            }
-        }
-        else if (!empty && currentSigned && !File.Exists(currentApp))
-        {
-            lock (stateSync)
-            {
-                if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) return;
-                if (!File.Exists(app))
-                {
-                    guard!.Block();
-                    guard.AdoptDesktop("", GuardProtocol.Family);
-                    events?.SyncSubscription(guard.ProtectedAppIds());
-                    desktopGeneration++;
-                    app = "";
-                    isMsixApp = false;
-                    stale = false;
-                    try { PersistClaudePath(""); } catch { }
-                    (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
+                    app = plan.Primary;
+                    desktopPaths = plan.Scope;
+                    stale = !plan.Valid;
+                    if (!plan.Valid) approved = audit = false;
+                    else if (signedMode)
+                    {
+                        // The plan has just verified each current file, including the primary.
+                        approved = true;
+                        audit = false;
+                        if (rebuild)
+                            try { PersistClaudePath(app); } catch { }
+                    }
                 }
             }
-        }
-        else if (allMsix.Length > 0)
-        {
-            lock (stateSync)
+            catch
             {
-                if (suspended) return;
-                foreach (var v in allMsix)
-                    if (!covered.Contains(v)) Cover(v);
+                lock (stateSync)
+                {
+                    if (suspended) return;
+                    stale = true;
+                    approved = audit = false;
+                    desktopPaths = [];
+                    guard!.Block();
+                }
+                throw;
             }
         }
     }
 
     private static IEnumerable<string> Versions()
     {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+        var dir = GuardProtocol.WindowsAppsRoot;
         if (!Directory.Exists(dir)) yield break;
-        foreach (var folder in Directory.EnumerateDirectories(dir, "Claude_*_x64__pzs8sxrjxfjjc"))
+        foreach (string family in GuardProtocol.DesktopFamilies)
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(folder),
-                @"^Claude_\d+\.\d+\.\d+\.\d+_x64__pzs8sxrjxfjjc$")) continue;
-            var exe = Path.Combine(folder, "app", "Claude.exe");
-            if (!File.Exists(exe)) continue;
-            if (new[] { folder, Path.GetDirectoryName(exe)!, exe }.Any(p =>
-                File.GetAttributes(p).HasFlag(FileAttributes.ReparsePoint))) continue;
-            yield return exe;
+            var parts = family.Split('_');
+            foreach (var folder in Directory.EnumerateDirectories(dir, $"{parts[0]}_*_x64__{parts[1]}"))
+            {
+                if (GuardProtocol.DesktopFamilyForPackage(Path.GetFileName(folder), out _) != family) continue;
+                var exe = Path.Combine(folder, "app", "Claude.exe");
+                if (ClaudeCode.IsSafeLocalFile(exe)) yield return exe;
+            }
         }
-    }
-
-    private void Cover(string path)
-    {
-        if (string.IsNullOrEmpty(path) || covered.Contains(path)) return;
-        using var other = new WfpGuard(path, IsMsixClaudePath(path) ? GuardProtocol.Family : "", GuardProtocol.Worker, events: events);
-        other.Install();
-        covered.Add(path);
     }
 
     private void SyncBootGuardLocked(bool requested)
@@ -700,7 +596,8 @@ internal sealed class GuardService : ServiceBase
             activeExtra = extraCodePaths;
         }
 
-        var candidates = ClaudeCode.EnumerateCandidates(ownerProfile, activeExtra, owner).Select(x => x.Path);
+        var candidates = ClaudeCode.EnumerateCandidates(ownerProfile, activeExtra, owner)
+            .Select(x => x.Path).Where(path => !IsMsixClaudePath(path));
         // The shared verifier caches by file identity and retries transient trust failures.
         // Caching a second verdict here would keep unchanged binaries blocked after recovery.
         return ClassifyClaudeCode(candidates, static path => ClaudeCode.VerifyAnthropicSignature(path).Valid);
@@ -718,18 +615,28 @@ internal sealed class GuardService : ServiceBase
         return (deny, allow);
     }
 
+    internal sealed class CodeScope(IEnumerable<string> deny, IEnumerable<string> allow)
+    {
+        private readonly HashSet<string> denied = new(deny, StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> allowed = new(allow, StringComparer.OrdinalIgnoreCase);
+        internal bool Allows(string path) => allowed.Contains(path);
+        internal string[] Paths() => [.. allowed];
+
+        internal static bool NeedsUpdate(CodeScope? applied, IEnumerable<string> deny, IEnumerable<string> allow) =>
+            applied is null || !applied.denied.SetEquals(deny) || !applied.allowed.SetEquals(allow);
+    }
+
     private void ApplyClaudeCodeLocked(List<string> deny, List<string> allow)
     {
         if (suspended) return;
-        bool changed = !appliedCodeDeny.SetEquals(deny) || !appliedCodeAllow.SetEquals(allow);
-        if (changed)
+        if (CodeScope.NeedsUpdate(appliedCode, deny, allow))
         {
+            // An unknown scope differs from an empty scan. A failed update or rearm
+            // must explicitly remove any old exceptions even if no CLI is found.
+            appliedCode = null;
             guard!.UpdateClaudeCode(deny, allow);
             events?.SyncSubscription(guard.ProtectedAppIds());
-            appliedCodeDeny.Clear();
-            appliedCodeDeny.UnionWith(deny);
-            appliedCodeAllow.Clear();
-            appliedCodeAllow.UnionWith(allow);
+            appliedCode = new(deny, allow);
         }
         claudeCodeAllowedCount = allow.Count;
         claudeCodeInvalidCount = deny.Count - allow.Count;
@@ -769,19 +676,32 @@ internal sealed class GuardService : ServiceBase
     private Reply WithThirdPartyScopeLocked(Reply reply)
     {
         var active = suspended ? null : appliedThirdParty;
-        if (reply.Code == "Events" && active is { Paths.Length: > 0 } && !guard!.Check()) active = null;
         return reply with
         {
+            DesktopPaths = suspended ? [] : desktopPaths,
+            CoveredCodePaths = suspended ? [] : appliedCode?.Paths() ?? [],
             ThirdPartySelection = thirdPartySelection,
             ThirdPartyApps = active?.Covered ?? [],
-            ThirdPartyPaths = active?.Paths ?? []
+            ThirdPartyPaths = active?.Paths ?? [],
+            EventSubscriptionError = !reply.EventsSubscribed && !suspended ? events?.LastSubscriptionError ?? 0 : 0,
+            EventGeneration = reply.EventsSubscribed && !suspended ? events?.Generation ?? 0 : 0,
+            RouteTestReady = reply.Ok && !suspended && !stale && guard?.RouteTestReady == true
         };
     }
 
-    private void RefreshClaudeCode(string[]? extra = null)
+    private void RefreshClaudeCode()
     {
-        var (deny, allow) = ScanClaudeCode(extra);
-        lock (stateSync) ApplyClaudeCodeLocked(deny, allow);
+        // Signature checks can outlast a settings change. A background scan must
+        // never restore an older custom path after Block or Prepare replaced it.
+        string[] selection;
+        lock (codePathsSync) selection = extraCodePaths;
+        var (deny, allow) = ScanClaudeCode();
+        lock (stateSync)
+        {
+            lock (codePathsSync)
+                if (!ReferenceEquals(selection, extraCodePaths)) return;
+            ApplyClaudeCodeLocked(deny, allow);
+        }
     }
 
     // The package SID is a second line of defence. Full-trust executables can
@@ -807,148 +727,7 @@ internal sealed class GuardService : ServiceBase
             try
             {
                 EnsureWatchers();
-                string currentApp;
-                bool currentIsMsix;
-                bool currentSignedMode;
-                bool currentStale;
-                lock (stateSync)
-                {
-                    if (suspended) continue;
-                    currentApp = app;
-                    currentIsMsix = isMsixApp;
-                    currentSignedMode = signedMode;
-                    currentStale = stale;
-                }
-
-                if (string.IsNullOrEmpty(currentApp))
-                {
-                    TryAdoptDesktopOnDemand(allowWhenEmpty: true);
-                }
-                else if (currentSignedMode)
-                {
-                    var allMsix = Versions().ToArray();
-                    var found = FindOfficialDesktop();
-                    bool appExists = File.Exists(currentApp);
-
-                    if (!appExists && found is null)
-                    {
-                        lock (stateSync)
-                        {
-                            if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (!File.Exists(app))
-                            {
-                                guard!.Block();
-                                guard.AdoptDesktop("", GuardProtocol.Family);
-                                events?.SyncSubscription(guard.ProtectedAppIds());
-                                desktopGeneration++;
-                                app = "";
-                                isMsixApp = false;
-                                stale = false;
-                                try { PersistClaudePath(""); } catch { }
-                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
-                            }
-                        }
-                    }
-                    else if (found is { Path: var foundPath, IsMsix: var foundIsMsix } &&
-                        NeedsSignedAdoption(currentApp, foundPath, currentStale))
-                    {
-                        bool sigOk = IsValidSignedDesktop(foundPath);
-
-                        lock (stateSync)
-                        {
-                            if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) continue;
-                            if (isMsixApp && File.Exists(app) && !covered.Contains(app)) Cover(app);
-                            foreach (var v in allMsix)
-                                if (!covered.Contains(v)) Cover(v);
-
-                            if (sigOk && File.Exists(foundPath))
-                            {
-                                guard!.AdoptDesktop(foundPath, foundIsMsix ? GuardProtocol.Family : "");
-                                // A transient scan failure also invalidates an unchanged path.
-                                // Only leave the stale state after validating the rebuilt rules.
-                                if (!guard.Check()) throw new InvalidOperationException("Desktop block rules unavailable.");
-                                events?.SyncSubscription(guard.ProtectedAppIds());
-                                desktopGeneration++;
-                                app = foundPath;
-                                isMsixApp = foundIsMsix;
-                                covered.Add(foundPath);
-                                initialVersions.Add(foundPath);
-                                foreach (var v in allMsix) initialVersions.Add(v);
-                                stale = false;
-                                try { PersistClaudePath(foundPath); } catch { }
-                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
-                            }
-                            else
-                            {
-                                guard!.Block();
-                                approved = audit = false;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        bool sigOk = appExists && IsValidSignedDesktop(currentApp);
-                        lock (stateSync)
-                        {
-                            if (suspended || !string.Equals(app, currentApp, StringComparison.OrdinalIgnoreCase)) continue;
-                            foreach (var v in allMsix)
-                                if (!covered.Contains(v)) Cover(v);
-                            if (!sigOk)
-                            {
-                                approved = audit = false;
-                                guard!.Block();
-                            }
-                            else if (!approved && !stale)
-                            {
-                                (approved, audit, signedMode) = EvaluateReleaseMode(releaseMode, stale, app, Hash, IsValidSignedDesktop);
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    if (currentIsMsix)
-                    {
-                        var files = Versions().ToArray();
-                        bool needsAction;
-                        lock (stateSync)
-                        {
-                            if (suspended) continue;
-                            needsAction = !File.Exists(app) || files.Any(path => !covered.Contains(path));
-                            if (needsAction)
-                            {
-                                stale = true;
-                                approved = audit = false;
-                                guard!.Block();
-                            }
-                        }
-                        if (needsAction)
-                        {
-                            foreach (var file in files)
-                            {
-                                lock (stateSync)
-                                {
-                                    if (suspended) break;
-                                    Cover(file);
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        bool missing = !File.Exists(currentApp) || !IsValidNonMsixDesktop(currentApp);
-                        if (missing)
-                        {
-                            lock (stateSync)
-                            {
-                                if (suspended) continue;
-                                stale = true;
-                                approved = audit = false;
-                                guard!.Block();
-                            }
-                        }
-                    }
-                }
+                RefreshDesktopScope(refreshHelpers: true);
             }
             catch
             {
@@ -981,7 +760,11 @@ internal sealed class GuardService : ServiceBase
     {
         stop.Cancel();
         DisposeWatchers();
-        try { Task.WhenAll(runner ?? Task.CompletedTask, packageMonitor ?? Task.CompletedTask).GetAwaiter().GetResult(); }
+        try
+        {
+            Task.WhenAll(runner ?? Task.CompletedTask, packageMonitor ?? Task.CompletedTask,
+                routeInspection ?? Task.CompletedTask).GetAwaiter().GetResult();
+        }
         catch (OperationCanceledException) { }
         finally
         {
@@ -994,6 +777,8 @@ internal sealed class GuardService : ServiceBase
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out int pid);
+
+    internal static string InstalledClientPath => Path.Combine(GuardProtocol.Home, "app", "ProxyProtect-Claude.exe");
 
     private static bool MatchesProcess(int pid, string path)
     {
@@ -1024,10 +809,10 @@ internal sealed class GuardService : ServiceBase
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 8192, 8192, acl);
                 await pipe.WaitForConnectionAsync(stop.Token);
                 if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out int pid) &&
-                    MatchesProcess(pid, Path.Combine(GuardProtocol.Home, "app", "ProxyProtect-Claude.exe")))
+                    MatchesProcess(pid, InstalledClientPath))
                 {
                     authorized = true;
-                    await Serve(pipe);
+                    await Serve(pipe, pid);
                 }
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
@@ -1047,11 +832,31 @@ internal sealed class GuardService : ServiceBase
         }
     }
 
+    internal static bool AllowedLoopbackSource(string? image, string[] desktops) =>
+        !string.IsNullOrWhiteSpace(image) && Path.IsPathFullyQualified(image) &&
+        !image.Equals(GuardProtocol.Worker, StringComparison.OrdinalIgnoreCase) &&
+        !image.Equals(GuardProtocol.RouteTestWorker, StringComparison.OrdinalIgnoreCase) &&
+        !desktops.Contains(image, StringComparer.OrdinalIgnoreCase);
+
+    internal static bool AllowsDesktopIngress(Request q, bool signed, bool approved, bool audit, int desktopCount) =>
+        q.DesktopIngressPort == 0 ||
+        (signed && approved && !audit && desktopCount is 1 or 2 && q.UpstreamMode == "direct" &&
+            q.InterfaceLuid == 0 && q.DesktopIngressPort == GuardProtocol.IngressPort(q.LocalPort));
+
+    // The authenticated pipe process must own the relay itself. Never accept an
+    // image path or relay PID from IPC, or switch modes on an existing lease.
+    internal static bool IngressMatches(Request pending, Request request, int clientPid,
+        Func<int, int> owner, Func<int, bool> installedClient) =>
+        pending.DesktopIngressPort == request.DesktopIngressPort && (pending.DesktopIngressPort == 0 ||
+            clientPid > 4 && owner(pending.DesktopIngressPort) == clientPid && installedClient(clientPid));
+
     private bool ValidatePrepare(Request q, out string normalizedHost, out int upOwner)
     {
         normalizedHost = "";
         upOwner = 0;
-        if (q.LocalPort is < 30000 or > 46000 || LocalPorts.Owner(q.LocalPort) != 0) return false;
+        if (q.LocalPort is < 30000 or > 46000 || !LocalPorts.IsFree(q.LocalPort) ||
+            !AllowsDesktopIngress(q, signedMode, approved, audit, desktopPaths.Length) ||
+            q.DesktopIngressPort != 0 && !LocalPorts.IsFree(q.DesktopIngressPort)) return false;
         switch (q.UpstreamMode)
         {
             case "direct":
@@ -1066,7 +871,7 @@ internal sealed class GuardService : ServiceBase
                     return false;
                 int ownerPid = LocalPorts.Owner(q.UpstreamPort);
                 if (ownerPid <= 0 || ownerPid == Environment.ProcessId ||
-                    MatchesProcess(ownerPid, GuardProtocol.Worker) || MatchesProcess(ownerPid, app))
+                    !AllowedLoopbackSource(LocalPorts.ProcessImagePath(ownerPid), desktopPaths))
                     return false;
                 normalizedHost = "127.0.0.1";
                 upOwner = ownerPid;
@@ -1085,42 +890,134 @@ internal sealed class GuardService : ServiceBase
     {
         "direct" => true,
         "loopback" => upOwner > 0 && LocalPorts.Owner(p.UpstreamPort) == upOwner &&
-            !MatchesProcess(upOwner, GuardProtocol.Worker) && !MatchesProcess(upOwner, app),
+            AllowedLoopbackSource(LocalPorts.ProcessImagePath(upOwner), desktopPaths),
         "interface" => p.InterfaceLuid != 0 && WfpNative.IsVirtualInterfaceUp(p.InterfaceLuid),
         _ => false
     };
 
-    private async Task Serve(Stream pipe)
+    // Only a successful worker validation earns another five seconds. Event
+    // polling shares the remaining budget, including time spent inside WFP.
+    internal sealed class LeaseClock
+    {
+        private const int LeaseMs = 5000;
+        private long? validatedAt;
+
+        internal int RemainingMs(long now)
+        {
+            if (validatedAt is not long start) return 12000;
+            long age = now - start;
+            return age is >= 0 and < LeaseMs ? LeaseMs - (int)age : 0;
+        }
+
+        internal bool TryComplete(string operation, long now)
+        {
+            if (operation is "Block" or "Release")
+            {
+                validatedAt = null;
+                return true;
+            }
+            if (RemainingMs(now) == 0) return false;
+            if (operation == "Renew" && validatedAt is null) return false;
+            if (operation is "Enable" or "Renew") validatedAt = now;
+            return true;
+        }
+    }
+
+    // One cursor per authenticated pipe. Enable always carries a snapshot,
+    // even when empty, so a new client can distinguish older services that
+    // need separate polling. Subsequent heartbeats need only send changes.
+    internal sealed class LeaseEvents
+    {
+        private (long Total, long Generation, bool Subscribed)? sent;
+
+        internal Reply Attach(Reply reply, WfpEvents? source)
+        {
+            if (!reply.Ok || reply.Code is not ("Enabled" or "Live")) return reply;
+            if (reply.Code == "Live" && sent == (reply.TotalDrops, reply.EventGeneration, reply.EventsSubscribed))
+                return reply;
+            var (total, recent) = source?.Snapshot() ?? (0L, Array.Empty<WfpDropEvent>());
+            sent = (total, reply.EventGeneration, reply.EventsSubscribed);
+            return reply with { TotalDrops = total, RecentDrops = recent };
+        }
+    }
+
+    private async Task Serve(Stream pipe, int clientPid)
     {
         Request? pending = null;
         int worker = 0, upstreamOwner = 0, leaseGen = 0;
-        while (!stop.IsCancellationRequested)
+        string[] ingressDesktops = [];
+        var lease = new LeaseClock();
+        var delivery = new LeaseEvents();
+        bool IngressReady(Request p, Request q) =>
+            AllowsDesktopIngress(p, signedMode, approved, audit, desktopPaths.Length) &&
+            IngressMatches(p, q, clientPid, LocalPorts.Owner, static pid => MatchesProcess(pid, InstalledClientPath));
+
+        bool Revoke()
         {
+            bool wasSuspended;
+            int previousWorker = worker;
+            int previousPort = pending?.LocalPort ?? 0;
+            int previousIngress = pending?.DesktopIngressPort ?? 0;
+            string[] previousDesktops;
+            CodeScope? previousCode;
+            lock (stateSync)
+            {
+                bool active = !suspended && !stale && leaseGen == desktopGeneration && guard!.HasActiveLease;
+                guard!.Block();
+                previousDesktops = active ? desktopPaths : [];
+                previousCode = active && pending?.ProtectClaudeCode == true ? appliedCode : null;
+                pending = null; worker = 0; upstreamOwner = 0;
+                wasSuspended = suspended;
+            }
+            // Only the revoked lease determines the endpoints. Never use Block request data here.
+            if (previousWorker > 4 && previousIngress != 0)
+            {
+                LoopbackDrain.TryCloseIngress(previousPort, previousIngress, clientPid, ingressDesktops);
+                LoopbackDrain.TryClose(previousPort, previousWorker, [], previousCode, clientPid);
+            }
+            else if (previousWorker > 4 && (previousDesktops.Length != 0 || previousCode != null))
+                LoopbackDrain.TryClose(previousPort, previousWorker, previousDesktops, previousCode);
+            ingressDesktops = [];
+            return wasSuspended;
+        }
+        try
+        {
+            while (!stop.IsCancellationRequested)
+                if (!await ServeRequest()) return;
+        }
+        finally
+        {
+            // Also revoke on a broken pipe, cancellation or timeout, before losing worker identity.
+            if (worker > 0) Revoke();
+        }
+
+        async Task<bool> ServeRequest()
+        {
+            int remaining = lease.RemainingMs(Environment.TickCount64);
+            if (remaining == 0) return false;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-            deadline.CancelAfter(worker == 0 ? 12000 : 5000);
+            deadline.CancelAfter(remaining);
             var q = await GuardProtocol.Read<Request>(pipe, deadline.Token);
             ThirdPartyPlan? thirdPartyPlan = null;
             (List<string> Deny, List<string> Allow)? refreshedCode = null;
             if (q.Op == "Block")
             {
-                bool wasSuspended;
-                lock (stateSync)
+                if (!Revoke())
                 {
-                    guard!.Block();
-                    pending = null; worker = 0; upstreamOwner = 0;
-                    wasSuspended = suspended;
-                }
-                if (!wasSuspended)
-                {
-                    try { TryAdoptDesktopOnDemand(allowWhenEmpty: true); }
+                    try { RefreshDesktopScope(); }
                     catch { }
                 }
                 string[] selected = q.ThirdPartyApps is null ? thirdPartySelection : ThirdPartyPlan.Normalize(q.ThirdPartyApps);
                 thirdPartyPlan = ThirdPartyPlan.Discover(selected, ownerProfile);
                 refreshedCode = ScanClaudeCode(q.ExtraClaudeCodePaths);
             }
+            else if (q.Op == "Release" && pending?.DesktopIngressPort > 0)
+            {
+                Revoke();
+            }
             else if (q.Op == "Prepare" && pending is null && worker == 0)
             {
+                if (!signedMode) RefreshDesktopScope(preparing: true);
                 thirdPartyPlan = ThirdPartyPlan.Discover(thirdPartySelection, ownerProfile);
                 refreshedCode = ScanClaudeCode(q.ExtraClaudeCodePaths);
             }
@@ -1131,6 +1028,13 @@ internal sealed class GuardService : ServiceBase
                 switch (q.Op)
                 {
                     case "Events":
+                        // A watcher may have revoked the lease between Renew and this request.
+                        // Drop the pipe instead of confirming a stale status to the client.
+                        if (suspended || !guard!.Check() || (worker > 0 &&
+                            (stale || leaseGen != desktopGeneration || !guard.HasActiveLease)))
+                        {
+                            return false;
+                        }
                         var (totalDrops, recentDrops) = events is not null ? events.Snapshot(WfpEvents.MaxIpcEvents) : (0L, []);
                         reply = new(true, "Events",
                             TotalDrops: totalDrops,
@@ -1142,9 +1046,8 @@ internal sealed class GuardService : ServiceBase
                         guard!.Release();
                         appliedThirdParty = null;
                         events?.Unsubscribe();
-                        covered.Clear();
-                        appliedCodeDeny.Clear();
-                        appliedCodeAllow.Clear();
+                        desktopPaths = [];
+                        appliedCode = null;
                         pending = null; worker = 0; upstreamOwner = 0;
                         suspended = true;
                         WriteSuspended(true);
@@ -1165,57 +1068,13 @@ internal sealed class GuardService : ServiceBase
                                 if (rearm) WriteSuspended(false);
                                 suspended = false;
                                 guard.Install();
-                                covered.Clear();
-                                if (!string.IsNullOrEmpty(app)) covered.Add(app);
-                                if (isMsixApp)
-                                {
-                                    var currentVersions = Versions().ToArray();
-                                    if (!File.Exists(app) || currentVersions.Any(path => !initialVersions.Contains(path)))
-                                    {
-                                        if (!signedMode)
-                                        {
-                                            stale = true;
-                                            approved = audit = false;
-                                        }
-                                        else
-                                        {
-                                            approved = false;
-                                            SignalPackageWake();
-                                        }
-                                    }
-                                    foreach (var path in currentVersions)
-                                        if (!covered.Contains(path)) Cover(path);
-                                }
-                                else if (!string.IsNullOrEmpty(app))
-                                {
-                                    if (!File.Exists(app) || !IsValidNonMsixDesktop(app))
-                                    {
-                                        if (!signedMode)
-                                        {
-                                            stale = true;
-                                            approved = audit = false;
-                                        }
-                                        else
-                                        {
-                                            approved = false;
-                                            SignalPackageWake();
-                                        }
-                                    }
-                                }
-                                else
-                                {
-                                    foreach (var path in Versions())
-                                        if (!covered.Contains(path)) Cover(path);
-                                    SignalPackageWake();
-                                }
                                 ok = guard.Check();
                             }
                             catch { ok = false; }
                         }
                         if (ok) events?.SyncSubscription(guard.ProtectedAppIds());
                         else events?.Unsubscribe();
-                        if (rearm && ok && (string.IsNullOrEmpty(app) || (signedMode && !File.Exists(app))))
-                            adoptAfterRearm = true;
+                        adoptAfterRearm = rearm && ok;
                         if (ok && refreshedCode is { } blockCode)
                         {
                             try { ApplyClaudeCodeLocked(blockCode.Deny, blockCode.Allow); }
@@ -1236,7 +1095,10 @@ internal sealed class GuardService : ServiceBase
                         SyncBootGuardLocked(q.BootGuard);
                         ApplyThirdPartyLocked(thirdPartyPlan!);
                         guard!.SetAccess(q.LocalPort, host.Length > 0 ? [host] : [], q.UpstreamPort, false,
-                            q.ProtectClaudeCode, q.UpstreamMode, q.UpstreamProtocol, q.InterfaceLuid);
+                            q.ProtectClaudeCode, q.UpstreamMode, q.UpstreamProtocol, q.InterfaceLuid, q.DesktopIngressPort);
+                        // Catch a listener acquired in the gap before the WFP transaction committed.
+                        if (q.DesktopIngressPort != 0 &&
+                            (!LocalPorts.IsFree(q.DesktopIngressPort) || !LocalPorts.IsFree(q.LocalPort))) return false;
                         pending = q with { Host = host };
                         upstreamOwner = upOwner;
                         leaseGen = desktopGeneration;
@@ -1248,11 +1110,13 @@ internal sealed class GuardService : ServiceBase
                         break;
                     case "Enable" when !suspended && !stale && (approved || audit) && worker == 0 && pending is not null &&
                         leaseGen == desktopGeneration && guard!.HasActiveLease && q.WorkerPid > 0 &&
-                        q.WorkerPid != upstreamOwner &&
+                        q.WorkerPid != upstreamOwner && IngressReady(pending, q) &&
                         LocalPorts.Owner(pending.LocalPort) == q.WorkerPid && MatchesProcess(q.WorkerPid, GuardProtocol.Worker) &&
                         UpstreamStillValid(pending, upstreamOwner):
                         guard!.SetAccess(pending.LocalPort, pending.Host.Length > 0 ? [pending.Host] : [], pending.UpstreamPort, true,
-                            pending.ProtectClaudeCode, pending.UpstreamMode, pending.UpstreamProtocol, pending.InterfaceLuid);
+                            pending.ProtectClaudeCode, pending.UpstreamMode, pending.UpstreamProtocol, pending.InterfaceLuid,
+                            pending.DesktopIngressPort);
+                        if (pending.DesktopIngressPort != 0) ingressDesktops = [.. desktopPaths];
                         worker = q.WorkerPid;
                         reply = new(guard.Check(), "Enabled",
                             ClaudeCodeAllowed: claudeCodeAllowedCount, ClaudeCodeInvalid: claudeCodeInvalidCount,
@@ -1261,7 +1125,7 @@ internal sealed class GuardService : ServiceBase
                             EventsSubscribed: events?.Subscribed ?? false);
                         break;
                     case "Renew" when !suspended && !stale && (approved || audit) && worker > 0 && pending is not null &&
-                        leaseGen == desktopGeneration && guard!.HasActiveLease &&
+                        leaseGen == desktopGeneration && guard!.HasActiveLease && IngressReady(pending, q) &&
                         LocalPorts.Owner(pending.LocalPort) == worker && MatchesProcess(worker, GuardProtocol.Worker) &&
                         UpstreamStillValid(pending, upstreamOwner):
                         reply = new(guard!.Check(), "Live",
@@ -1270,14 +1134,18 @@ internal sealed class GuardService : ServiceBase
                             BootGuardActive: guard.BootGuardActive,
                             EventsSubscribed: events?.Subscribed ?? false);
                         break;
-                    default: return;
+                    default: return false;
                 }
-                if (!reply.Ok || (stale && q.Op is not ("Block" or "Release" or "Events"))) { guard!.Block(); return; }
+                if (!reply.Ok || (stale && q.Op is not ("Block" or "Release" or "Events"))) return false;
+                if (q.Op is "Prepare" or "Enable" or "Renew")
+                    reply = reply with { DesktopIngressPort = pending!.DesktopIngressPort };
                 reply = WithThirdPartyScopeLocked(reply);
+                if (q.Op is "Enable" or "Renew")
+                    reply = delivery.Attach(reply, events);
             }
             if (adoptAfterRearm)
             {
-                try { TryAdoptDesktopOnDemand(allowWhenEmpty: true); }
+                try { RefreshDesktopScope(); }
                 catch { }
                 lock (stateSync)
                 {
@@ -1293,11 +1161,20 @@ internal sealed class GuardService : ServiceBase
                         TotalDrops: events?.TotalDrops ?? 0,
                         BootGuardActive: guard!.BootGuardActive,
                         EventsSubscribed: events?.Subscribed ?? false);
-                    if (!reply.Ok) { guard.Block(); return; }
+                    if (!reply.Ok) { guard.Block(); return false; }
                     reply = WithThirdPartyScopeLocked(reply);
                 }
             }
-            await GuardProtocol.Write(pipe, reply, deadline.Token);
+            long checkedAt = Environment.TickCount64;
+            if (!lease.TryComplete(q.Op, checkedAt)) return false;
+            // Block and Release already removed access. Their acknowledgements
+            // must survive an old lease expiring during cleanup. All other writes
+            // remain bounded by both the request deadline and the worker lease.
+            using var response = CancellationTokenSource.CreateLinkedTokenSource(
+                q.Op is "Block" or "Release" ? stop.Token : deadline.Token);
+            response.CancelAfter(lease.RemainingMs(checkedAt));
+            await GuardProtocol.Write(pipe, reply, response.Token);
+            return true;
         }
     }
 }

@@ -25,7 +25,9 @@ public static class UpgradeCases
         TestCliIntegration();
         TestNetworkEvents();
         TestDesktopProxyPolicy();
+        TestDesktopPolicyRenewal().GetAwaiter().GetResult();
         TestDesktopCleanup();
+        TestDesktopPackageDirectories();
         TestTunnelTraceParsing();
         TestLocationFormatterAndSigCache();
         TestMcpProxyManager();
@@ -692,6 +694,8 @@ public static class UpgradeCases
         string userPolicy = testRoot + @"\UserPolicy";
         string ownership = testRoot + @"\Ownership";
         string fakeMachinePolicy = testRoot + @"\MachinePolicy";
+        bool Matches(int port) => DesktopProxyPolicy.MatchesCurrentPortAt(port, Registry.CurrentUser,
+            userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
         try
         {
             // 1. Apply fresh, update port, restore cleanly
@@ -705,6 +709,14 @@ public static class UpgradeCases
             Check(apply2 is { Applied: true, Conflict: false }, "port update ApplyAt failed");
             var inspect2 = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
             Check(inspect2 is { Active: true, CurrentUrl: "http://127.0.0.1:34568" }, "port update not reflected");
+            Check(Matches(34568) && !Matches(34567), "ownership check retained the old port");
+            using (var mk = Registry.CurrentUser.CreateSubKey(fakeMachinePolicy, writable: true))
+            {
+                mk.SetValue("egressProxyPacUrl", "https://corp.example/proxy.pac", RegistryValueKind.String);
+                Check(!Matches(34568), "machine override appeared on an active lease");
+                mk.DeleteValue("egressProxyPacUrl");
+            }
+            Check(Matches(34568), "policy did not recover after the machine override cleared");
 
             var restore1 = DesktopProxyPolicy.RestoreAt(Registry.CurrentUser, userPolicy, ownership);
             Check(restore1 is { Restored: true, Conflict: false }, "RestoreAt fresh failed");
@@ -730,6 +742,7 @@ public static class UpgradeCases
                 k.SetValue("egressProxyUrl", "http://127.0.0.1:9999", RegistryValueKind.String);
             var extInspect = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
             Check(extInspect is { Active: false, ExternalConflict: true }, "external mod not detected");
+            Check(!Matches(34570) && !Matches(9999), "external replacement retained route evidence");
             Check(DesktopProxyPolicy.ApplyAt(34571, Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy) is { Applied: false, Conflict: true },
                 "ApplyAt overwrote externally modified value");
             Check(DesktopProxyPolicy.RestoreAt(Registry.CurrentUser, userPolicy, ownership) is { Restored: false, Conflict: true },
@@ -757,11 +770,137 @@ public static class UpgradeCases
             var hklmInspect = DesktopProxyPolicy.InspectAt(Registry.CurrentUser, userPolicy, ownership, Registry.CurrentUser, fakeMachinePolicy);
             Check(hklmInspect is { Active: false, MachineManaged: true, ExternalConflict: true },
                 "HKLM policy not reported in InspectAt");
+
+            // An unreadable or malformed value is not an absent value. Preserve
+            // the original type instead of coercing and overwriting it.
+            Registry.CurrentUser.DeleteSubKeyTree(fakeMachinePolicy);
+            using (var key = Registry.CurrentUser.OpenSubKey(userPolicy, writable: true))
+                key!.SetValue("egressProxyUrl", 77, RegistryValueKind.DWord);
+            Check(!DesktopProxyPolicy.ApplyAt(34574, Registry.CurrentUser, userPolicy, ownership,
+                Registry.CurrentUser, fakeMachinePolicy).Applied, "malformed policy was overwritten");
+            using (var key = Registry.CurrentUser.OpenSubKey(userPolicy, writable: false))
+                Check(key!.GetValue("egressProxyUrl") is 77, "external value type changed");
+            using (var key = Registry.CurrentUser.OpenSubKey(userPolicy, writable: true))
+                key!.SetValue("egressProxyUrl", "http://127.0.0.1:34574", RegistryValueKind.String);
+            using (var key = Registry.CurrentUser.CreateSubKey(ownership, writable: true))
+                key.SetValue("url", "http://127.0.0.1:34574", RegistryValueKind.String);
+            Check(!Matches(34574) && !DesktopProxyPolicy.RestoreAt(Registry.CurrentUser, userPolicy, ownership).Restored,
+                "incomplete ownership marker was trusted");
+            using (var key = Registry.CurrentUser.OpenSubKey(userPolicy, writable: false))
+                Check(key!.GetValue("egressProxyUrl") as string == "http://127.0.0.1:34574",
+                    "incomplete ownership marker deleted a policy");
         }
         finally
         {
             try { Registry.CurrentUser.DeleteSubKeyTree(testRoot, throwOnMissingSubKey: false); } catch { }
         }
+    }
+
+    private static async Task TestDesktopPolicyRenewal()
+    {
+        int writes = 0, restores = 0, ownedPort = 0;
+        bool matches = true, readable = true, failWrite = false;
+        var options = new Settings { SyncDesktopProxyPolicy = true };
+        var env = new SimulatedEnvironment { Running = true };
+        bool Read(int port) => readable ? matches && ownedPort == port : throw new UnauthorizedAccessException();
+        using var session = new Session(new SimulatedGuard(), env,
+            port => { writes++; ownedPort = port; return (!failWrite, false, "test"); },
+            () => restores++, matchesDesktopPolicy: Read);
+        Task<Dashboard> Tick(bool sync = true) => session.Step(options with { SyncDesktopProxyPolicy = sync },
+            false, true, false, _ => { }, default);
+
+        Check((await Tick()).State == GuardState.Switching, "policy renewal startup");
+        Check((await Tick()).DesktopPolicyActive && writes == 1, "initial policy not verified");
+        env.Traffic = new TrafficSample(true, false, "", "") { Observed = true, DesktopTunnelTcp = 1 };
+        var good = await Tick();
+        Check(good.PolicyObservation is { Established: 1 }, "Desktop policy traffic missing");
+        var policy = new DesktopPolicyStatus(true, $"http://127.0.0.1:{ownedPort}", false, false, "ok");
+        var view = session.View();
+        bool Active(Dashboard state, ChannelView current) =>
+            DesktopController.PolicyForChannel(policy, options, state, session.ChannelId, current, Read).Active;
+        Check(Active(good, view) && !Active(good with { ChannelId = "stale" }, view) &&
+            !Active(good, view with { Pid = view.Pid + 1 }) && !Active(good, view with { Port = view.Port + 1 }),
+            "live policy evidence accepted from another lease");
+
+        matches = false;
+        Check(!Active(good, view), "cached status hid external modification");
+        var external = await Tick();
+        Check(!external.DesktopPolicyActive && external.PolicyObservation == null && writes == 1,
+            "external change retained evidence or triggered a write");
+        readable = false;
+        var denied = await Tick();
+        Check(!denied.DesktopPolicyActive && denied.PolicyObservation == null && writes == 1,
+            "unreadable policy retained evidence or triggered a write");
+        readable = matches = true;
+        var renewed = await Tick();
+        Check(renewed.DesktopPolicyActive && renewed.PolicyObservation == null && writes == 1,
+            "read-only recovery reused stale evidence or rewrote the policy");
+        Check((await Tick()).PolicyObservation is { Established: 1 }, "new observation not accepted");
+        matches = false;
+        await Tick();
+        await session.Halt("test interruption");
+        env.Traffic = null;
+        await Tick();
+        var restart = await Tick();
+        Check(restart.State == GuardState.Protected && !restart.DesktopPolicyActive && writes == 1 && restores == 1,
+            "automatic reconnect took over externally changed policy");
+        await Tick(false);
+        failWrite = true;
+        matches = true;
+        Check(!(await Tick()).DesktopPolicyActive && !(await Tick()).DesktopPolicyActive && writes == 2,
+            "failed write retried on renewal or appeared active");
+        await Tick(false);
+        failWrite = false;
+        Check((await Tick()).DesktopPolicyActive && writes == 3, "explicit retry after failed write");
+    }
+
+    private static void TestDesktopPackageDirectories()
+    {
+        var temp = Directory.CreateTempSubdirectory("ppc-msix-");
+        try
+        {
+            string local = Path.Combine(temp.FullName, "Local");
+            string roaming = Path.Combine(temp.FullName, "Roaming");
+            string CreateRoot(string subdir)
+            {
+                string dir = Directory.CreateDirectory(Path.Combine(local, subdir)).FullName;
+                File.WriteAllText(Path.Combine(dir, "Cookies"), "session");
+                return dir;
+            }
+
+            string store = CreateRoot(@"Claude-Data\anthropicpbc.claude_fnn82j28hfe8t");
+            string cache = CreateRoot(@"Packages\AnthropicPBC.Claude_fnn82j28hfe8t\LocalCache\Roaming\Claude");
+            string localCache = CreateRoot(@"Packages\AnthropicPBC.Claude_fnn82j28hfe8t\LocalCache\Local\Claude");
+            string decoy = CreateRoot(@"Claude-Data\claude_fnn82j28hfe8t");
+            var inspected = DesktopCleanup.Inspect(localAppData: local, roamingAppData: roaming);
+            Check(inspected.Root.Equals(store, StringComparison.OrdinalIgnoreCase) &&
+                inspected.DiscoveredRoots.SequenceEqual(new[] { store, cache, localCache }, StringComparer.OrdinalIgnoreCase),
+                "Store-only cleanup must find exact data and cache roots");
+            string direct = CreateRoot(@"Claude-Data\claude_pzs8sxrjxfjjc");
+            Check(!DesktopCleanup.Apply(decoy, () => false, local, roaming).Applied &&
+                DesktopCleanup.Apply(store, () => false, local, roaming).Applied &&
+                !File.Exists(Path.Combine(store, "Cookies")) &&
+                new[] { direct, cache, localCache, decoy }.All(d => File.Exists(Path.Combine(d, "Cookies"))),
+                "cleanup must affect only the selected Store data directory");
+
+            const string config = """{"mcpServers":{"playwright":{"command":"npx"}}}""";
+            static string ConfigPath(string dir) => Path.Combine(dir, "claude_desktop_config.json");
+            foreach (string dir in new[] { store, direct, cache, localCache, decoy })
+                File.WriteAllText(ConfigPath(dir), config);
+            var sources = McpProxyManager.ConfigSources(roaming, local, temp.FullName);
+            var allowed = sources.Select(x => x.Path).ToArray();
+            var state = Path.Combine(temp.FullName, "mcp-proxy-state.json");
+            var servers = McpProxyManager.DiscoverAt(sources, state);
+            Check(servers.Count == 3 && servers.Count(x => x.Source.Contains("Microsoft Store")) == 2,
+                "MCP should identify both Store config paths and direct Desktop separately");
+            bool Enable(string dir) => McpProxyManager.SetServerProxyAt(
+                ConfigPath(dir), "playwright", true, 34567, state, allowed).Ok;
+            Check(!Enable(decoy) && !Enable(localCache) && Enable(store) &&
+                File.ReadAllText(ConfigPath(store)).Contains("127.0.0.1:34567") &&
+                new[] { direct, cache, localCache, decoy }.All(d => File.ReadAllText(ConfigPath(d)) == config),
+                "MCP proxy changes must affect only the selected, allowlisted Store config");
+        }
+        finally { temp.Delete(recursive: true); }
     }
 
     private static void TestDesktopCleanup()
@@ -1101,6 +1240,66 @@ public static class UpgradeCases
 
             var afterAll = McpProxyManager.DiscoverAt(sources, stateFile);
             Check(afterAll.All(s => !s.ProxyEnabled), "some MCP still reported ProxyEnabled after RestoreAll");
+
+            // A pre-existing local proxy may use the exact same port and defaults as this app.
+            string ownConfig = Path.Combine(temp.FullName, "external.json");
+            const string externalJson = """
+            {"mcpServers":{"external":{"command":"npx","env":{
+              "HTTPS_PROXY":"http://127.0.0.1:34567","http_proxy":"http://127.0.0.1:35432",
+              "NO_PROXY":"localhost,127.0.0.1,::1","NODE_USE_ENV_PROXY":"1"
+            }}}}
+            """;
+            File.WriteAllText(ownConfig, externalJson);
+            bool Toggle(bool enabled) =>
+                McpProxyManager.SetServerProxyAt(ownConfig, "external", enabled, 34567, stateFile).Ok;
+            bool IsManaged() => McpProxyManager.HasManagedProxiesAt(stateFile);
+            McpServerEntry External() => McpProxyManager.DiscoverAt([("Desktop", ownConfig)], stateFile).Single();
+            Check(!External().ProxyEnabled && !IsManaged() && Toggle(false) && File.ReadAllText(ownConfig) == externalJson,
+                "an unmanaged loopback proxy must never be claimed or removed");
+            Check(Toggle(true) && External().ProxyEnabled && IsManaged() &&
+                McpProxyManager.SyncManagedPortAt(35678, stateFile).Ok && Toggle(false) &&
+                JsonNode.DeepEquals(JsonNode.Parse(externalJson), JsonNode.Parse(File.ReadAllText(ownConfig))) &&
+                !External().ProxyEnabled && !IsManaged(), "could not restore a pre-existing local proxy");
+
+            Check(Toggle(true), "enable before external edits");
+            var edited = JsonNode.Parse(File.ReadAllText(ownConfig))!;
+            var editedEnv = edited["mcpServers"]!["external"]!["env"]!.AsObject();
+            editedEnv["NO_PROXY"] = "new.example";
+            editedEnv.Remove("NODE_USE_ENV_PROXY");
+            File.WriteAllText(ownConfig, edited.ToJsonString());
+            Check(McpProxyManager.SyncManagedPortAt(35678, stateFile).Ok, "port sync on an unrelated external edit");
+            edited = JsonNode.Parse(File.ReadAllText(ownConfig))!;
+            editedEnv = edited["mcpServers"]!["external"]!["env"]!.AsObject();
+            Check(editedEnv["NO_PROXY"]?.ToString() == "new.example" && !editedEnv.ContainsKey("NODE_USE_ENV_PROXY"),
+                "sync overwrote external changes to non-port variables");
+            editedEnv["HTTP_PROXY"] = "http://127.0.0.1:39999";
+            editedEnv.Remove("ALL_PROXY");
+            File.WriteAllText(ownConfig, edited.ToJsonString());
+            Check(!McpProxyManager.SyncManagedPortAt(36789, stateFile).Ok && File.ReadAllText(ownConfig) == edited.ToJsonString(),
+                "port sync did not respect an externally edited proxy");
+            Check(Toggle(false), "restore after external edits");
+            editedEnv = JsonNode.Parse(File.ReadAllText(ownConfig))!["mcpServers"]!["external"]!["env"]!.AsObject();
+            Check(editedEnv["NO_PROXY"]?.ToString() == "new.example" && !editedEnv.ContainsKey("NODE_USE_ENV_PROXY") &&
+                editedEnv["HTTP_PROXY"]?.ToString() == "http://127.0.0.1:39999" && !editedEnv.ContainsKey("ALL_PROXY") &&
+                editedEnv["HTTPS_PROXY"]?.ToString() == "http://127.0.0.1:34567" && !IsManaged(),
+                "restoration should change only variables still matching this app's last values");
+
+            Check(Toggle(true) && McpProxyManager.SetServerProxyAt(codeCfg, "fetch-web", true, 34567, stateFile).Ok,
+                "setup partial sync test");
+            File.Delete(ownConfig);
+            Check(!McpProxyManager.SyncManagedPortAt(36789, stateFile).Ok && IsManaged() &&
+                JsonNode.Parse(File.ReadAllText(codeCfg))!["mcpServers"]!["fetch-web"]!["env"]!["HTTPS_PROXY"]?.ToString() ==
+                    "http://127.0.0.1:36789", "one successful sync must not hide a missing config");
+            File.Delete(codeCfg);
+            Check(!IsManaged() && !McpProxyManager.SyncManagedPortAt(36789, stateFile).Ok &&
+                McpProxyManager.RestoreAllAt(stateFile).Ok, "deleted MCP configs must not lock the port");
+
+            File.WriteAllText(ownConfig, externalJson);
+            File.WriteAllText(stateFile, "{");
+            Check(!IsManaged() && !Toggle(true) && File.ReadAllText(ownConfig) == externalJson &&
+                File.ReadAllText(stateFile) == "{", "invalid ownership state must not be overwritten");
+            Check(!McpProxyManager.SetServerProxyAt(ownConfig, "external", true, 34567, temp.FullName).Ok &&
+                File.ReadAllText(ownConfig) == externalJson, "failed recovery record write left untracked proxy settings");
         }
         finally
         {
@@ -1208,9 +1407,11 @@ public static class UpgradeCases
 
             // 4. IsolationCheck passes under En and Ru as well as Zh
             L10n.SetLanguage(AppLanguage.En);
-            Check(IsolationCheck.Run(default).GetAwaiter().GetResult().Level == "通过", "IsolationCheck En");
+            Check(IsolationCheck.Run(default, ex => throw new InvalidOperationException("IsolationCheck En", ex))
+                .GetAwaiter().GetResult().Level == "通过", "IsolationCheck En");
             L10n.SetLanguage(AppLanguage.Ru);
-            Check(IsolationCheck.Run(default).GetAwaiter().GetResult().Level == "通过", "IsolationCheck Ru");
+            Check(IsolationCheck.Run(default, ex => throw new InvalidOperationException("IsolationCheck Ru", ex))
+                .GetAwaiter().GetResult().Level == "通过", "IsolationCheck Ru");
 
             // 5. Storage Language persistence & legacy settings.json compatibility + preference-only SaveAsync
             L10n.SetLanguage(AppLanguage.Zh);
@@ -1358,7 +1559,7 @@ public static class UpgradeCases
         return val;
     }
 
-    private static bool TryCreateJunction(string junctionPath, string targetPath)
+    internal static bool TryCreateJunction(string junctionPath, string targetPath)
     {
         try
         {

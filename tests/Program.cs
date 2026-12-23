@@ -15,6 +15,165 @@ using RouteProtect.Core;
 using RouteProtect.Service;
 using RouteProtect.Tests;
 
+if (args is ["--controller-stability"])
+{
+    if (!await ControllerStability.RunAsync()) Environment.ExitCode = 1;
+    return;
+}
+if (args is ["--stability-regression"])
+{
+    WfpTests.Run();
+    await NetworkPathCases.Run();
+    await RecoveryCases.Run();
+    await ControllerStability.CheckSlowOperationsAsync();
+    Console.WriteLine("PASS launch concurrency, full renewal, failure and recovery checks");
+    return;
+}
+if (args is ["--isolation-regression"])
+{
+    foreach (var locale in new[] { AppLanguage.En, AppLanguage.Ru, AppLanguage.Zh, AppLanguage.En })
+    {
+        L10n.SetLanguage(locale);
+        var clock = Stopwatch.StartNew();
+        var check = await IsolationCheck.Run(default, ex => Console.Error.WriteLine(ex));
+        Console.WriteLine($"{locale} {clock.ElapsedMilliseconds}ms {check.Level} {check.Detail}");
+        if (check.Level != "通过") Environment.ExitCode = 1;
+    }
+    return;
+}
+if (args is ["--test-update-cache"])
+{
+    UpdateCacheCases.Run();
+    return;
+}
+if (args is ["--test-update-cache-package", var archiveForCache])
+{
+    UpdateCacheCases.TestRelease(archiveForCache);
+    return;
+}
+if (args is ["--check-event-subscriptions"] or ["--observe-local-isolation"])
+{
+    // Short lived and scoped exclusively to installed product images. Never
+    // set global audit options or install any filter. Return status by exit code.
+    using var events = new WfpEvents();
+    var testImage = WfpNative.ApplicationId(GuardProtocol.RouteTestWorker);
+    events.SyncSubscription([testImage, WfpNative.ApplicationId(GuardProtocol.Worker)]);
+    bool registered = events.Subscribed && events.SubscribedAppIdCount == 2;
+    Console.WriteLine($"Two test subscriptions: {registered}, status=0x{events.LastSubscriptionError:X8}");
+    if (!registered) Environment.ExitCode = events.LastSubscriptionError != 0
+        ? unchecked((int)events.LastSubscriptionError) : 1;
+    else if (args[0] == "--observe-local-isolation")
+    {
+        // Consume only matching test-image outbound deny IDs. A missing event
+        // is inconclusive even when the sockets behaved as expected.
+        using var reader = new WfpNative.Engine(false);
+        foreach (var rule in WfpPolicy.RouteTestBaseline(testImage))
+        {
+            if (rule.Layer != WfpNative.Connect4 && rule.Layer != WfpNative.Connect6) continue;
+            if (!WfpGuard.Exists(reader, rule, out ulong id) || id == 0)
+            {
+                Environment.ExitCode = 4001;
+                return;
+            }
+            events.RegisterFilter(id, "route-test", "loopback test");
+        }
+        var started = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool observed = false;
+        for (int n = 0; n < 80 && !observed; ++n)
+        {
+            await Task.Delay(200);
+            observed = events.Snapshot().Recent.Any(e => e.TimestampMs >= started &&
+                e.Subject == "route-test" && e.Protocol == "TCP" && e.RemoteKind == "本机回环");
+        }
+        if (!observed) Environment.ExitCode = 4002;
+    }
+    events.Unsubscribe();
+    Console.WriteLine($"Unsubscribe status=0x{events.LastUnsubscribeError:X8}");
+    if (events.LastUnsubscribeError != 0 || events.Subscribed) Environment.ExitCode = 4003;
+    return;
+}
+if (args is ["--installed-loopback-isolation", var fixtureImage])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(34));
+    var token = deadline.Token;
+    string fixturePath = Path.GetFullPath(fixtureImage);
+    if (fixturePath.Equals(GuardProtocol.Worker, StringComparison.OrdinalIgnoreCase) ||
+        fixturePath.Equals(GuardProtocol.RouteTestWorker, StringComparison.OrdinalIgnoreCase))
+        throw new InvalidDataException("Use the local build fixture as the control.");
+    using var fixture = await LiveRouteTest.PinAsync(fixturePath, token);
+    using var test = await LiveRouteTest.PinAsync(GuardProtocol.RouteTestWorker, token);
+    List<string> notes = [];
+    await LocalRouteIsolation.CheckAsync(fixturePath, false, notes, token);
+    Console.WriteLine("PASS isolated fixture can reach the local control targets.");
+    await LocalRouteIsolation.VerifyAsync(GuardProtocol.RouteTestWorker, notes, token);
+    foreach (string note in notes) Console.WriteLine(note);
+    Console.WriteLine("PASS installed restricted test image and ordinary process loopback comparison.");
+    return;
+}
+if (args is ["--native-vpn-reader-check"])
+{
+    if (!NativeVpnConnection.LayoutValid ||
+        NativeVpnConnection.Find("RouteProtect.Tests." + Guid.NewGuid().ToString("N"), default).Length != 0)
+        throw new InvalidOperationException("Unexpected RAS result.");
+    if (!NativeVpnInterface.LayoutValid) throw new InvalidOperationException("Unexpected unicast table layout.");
+    var loopbackProjection = new NativeVpnInterface.Projection(2, IPAddress.Loopback, IPAddress.IPv6Loopback);
+    var loopbackRows = NativeVpnInterface.ReadRows(loopbackProjection, default);
+    if (!loopbackRows.Any(r => r.Address.Equals(IPAddress.Loopback)))
+        throw new InvalidOperationException("No IPv4 loopback address in the Windows unicast table.");
+    foreach (var localRow in loopbackRows)
+    {
+        var byIndex = new WfpNative.IfRow2 { InterfaceIndex = localRow.Index };
+        string? alias = NetworkChecks.ReadInterfaceName(localRow.Luid);
+        if (alias == null || !NetworkChecks.MatchesInterfaceName(localRow.Luid, alias, NetworkChecks.ReadInterfaceName) ||
+            NetworkChecks.MatchesInterfaceName(localRow.Luid, alias + "-other", NetworkChecks.ReadInterfaceName))
+            throw new InvalidOperationException("Interface alias mismatch.");
+        if (!IPAddress.IsLoopback(localRow.Address) || localRow.Index <= 0 || localRow.Luid == 0 ||
+            WfpNative.GetIfEntry2(ref byIndex) != 0 || byIndex.Type != 24 ||
+            byIndex.InterfaceLuid != localRow.Luid || WfpNative.IsVirtualInterfaceUp(localRow.Luid))
+            throw new InvalidOperationException("Loopback interface identity mismatch.");
+    }
+    if (NativeVpnInterface.Match(loopbackProjection, loopbackRows, (_, _) => true).Binding.Luid != 0)
+        throw new InvalidOperationException("Loopback mistaken for a VPN interface.");
+    Console.WriteLine("PASS Windows RAS enumeration, absent profile, real unicast table and loopback LUID rejection (read-only).");
+    return;
+}
+if (args is ["--inspection-pipe-cold", var inspectionSid])
+{
+    await RouteInspectionPipeCases.CheckColdPipeAsync(new SecurityIdentifier(inspectionSid));
+    return;
+}
+if (args is ["--ingress-live-check", var installedPort] && int.TryParse(installedPort, out int livePort))
+{
+    await IngressLiveCheck.Run(livePort);
+    return;
+}
+if (args is ["--managed-route-tests", var testWorker])
+{
+    ManagedRoutePolicyCases.Run();
+    ManagedWfpEncodingCases.CheckEncoding();
+    WindowsRouteProviderCases.Run();
+    RouteInspectionCases.Run();
+    await RunIngressTests();
+    RouteEgressCases.Run();
+    RouteBaselineCases.Run();
+    await RouteInspectionPipeCases.RunAsync();
+    await ManagedRouteCases.Run();
+    await ManagedRouteCases.EngineCheck(Path.GetFullPath(testWorker));
+    await WorkerCases.RunAsync(testWorker);
+    return;
+}
+if (args.Length > 0 && args[0].StartsWith("--managed-", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("Expected --managed-route-tests <worker>.");
+    Environment.ExitCode = 2;
+    return;
+}
+if (args is ["--verify-assets", var packageDirectory])
+{
+    ReleaseAssets.Verify(packageDirectory);
+    return;
+}
+
 static void Check(bool pass, string name)
 {
     if (!pass) throw new InvalidOperationException(name);
@@ -81,6 +240,8 @@ CoworkHistoryCases.Run();
 CoworkCases.Run();
 Console.WriteLine("PASS Cowork direct and Store services, dual installs, VM identity, storage, history and TCP ownership");
 ServiceSignatureCases.Run();
+await StoreDesktopCases.Run();
+Console.WriteLine("PASS Microsoft Store Desktop identity, dual installations, update and scope revocation (simulated)");
 Console.WriteLine("PASS Claude Code service signature recovery and revocation");
 Console.WriteLine("PASS ExitPolicy, STUN RFC 5389 probe, ProcessHygiene, ProtectedBrowser and CliIntegration");
 await ClaudeExitCases.Run();
@@ -90,6 +251,10 @@ Console.WriteLine("PASS v2rayN and Mihomo selections, DIRECT and ambiguous nodes
 await TrafficCases.Run();
 Console.WriteLine("PASS process IPv4/IPv6 snapshots, stale streams and Windows event evidence");
 await RecoveryCases.Run();
+GuardLeaseCases.Run();
+await LoopbackDrainCases.Run();
+Console.WriteLine("PASS retired tunnel peer checks, PID and address mismatch, live self-connection exclusion");
+Console.WriteLine("PASS activation concurrency, live observations, renewal failures and guard lease expiry");
 Console.WriteLine("PASS periodic HTTPS recheck, automatic TCP drain recovery and stable blocked-state launch audit");
 await RemoteCases.Run();
 Console.WriteLine("PASS offline fixtures for address families, service status, latency, reputation and refusal");
@@ -97,6 +262,77 @@ await NodeRatingCases.Run();
 Console.WriteLine("PASS RIPEstat prefix, ASN, cache and per-exit isolation (offline fixtures)");
 await LoginPathCases.Run();
 Console.WriteLine("PASS login routes, paired exit checks and cancellation (offline fixtures)");
+PathProxyCases.Run();
+ManagedRoutePolicyCases.Run();
+ManagedWfpEncodingCases.CheckEncoding();
+WindowsRouteProviderCases.Run();
+RouteInspectionCases.Run();
+await RunIngressTests();
+RouteEgressCases.Run();
+RouteBaselineCases.Run();
+await RouteInspectionPipeCases.RunAsync();
+await ManagedRouteCases.Run();
+
+static async Task RunIngressTests()
+{
+    IngressWfpCases.Run();
+    IngressMonitorCases.Run();
+    await IngressDnsCases.RunAsync();
+    await DesktopIngressCases.RunAsync();
+    await RunIngressLeaseTests();
+    Console.WriteLine("Desktop ingress policy, DNS, TLS relay and recovery passed.");
+}
+
+static async Task RunIngressLeaseTests()
+{
+    var options = new Settings { DesktopIngress = true, SyncDesktopProxyPolicy = false };
+    Check(!new Settings().DesktopIngress, "Desktop ingress must be explicit");
+    foreach (var noAck in new[] { "Prepare", "Enable", "Renew", "DNS", "policy", "" })
+    {
+        var guard = new SimulatedGuard { SkipIngressAck = noAck };
+        var env = new SimulatedEnvironment { IngressDnsOk = noAck != "DNS", PolicyClear = noAck != "policy" };
+        using var session = new Session(guard, env);
+        Task<Dashboard> Tick(bool manual = false) => session.Step(options, manual, true, true, _ => { }, default);
+        await Tick();
+        var result = await Tick();
+        if (noAck is "Prepare" or "Enable" or "DNS" or "policy")
+        {
+            Check(!session.Live && !guard.Enabled && result.DesktopIngressPort == 0 &&
+                (noAck == "Enable" || guard.EnableCalls == 0), "Unsafe admission: " + noAck);
+            continue;
+        }
+        int port = GuardProtocol.IngressPort(env.LastPort);
+        Check(port > 0 && result.DesktopIngressPort == port && session.Live && guard.Enabled &&
+            guard.LastPrepare?.DesktopIngressPort == port && LocalPorts.Owner(port) == Environment.ProcessId,
+            "Dedicated route not live: " + result.State);
+        var next = await Tick();
+        if (noAck == "Renew")
+        {
+            Check(!session.Live && !guard.Enabled && next.DesktopIngressPort == 0, "Stale route survived Renew");
+            continue;
+        }
+        Check(guard.RenewCalls > 0 && next.DesktopIngressPort == port && env.LastIngressSample == port,
+            "Missing Desktop route sample");
+        session.PrepareLaunch(() => true, out var launch);
+        Check(launch != null, "Routed launch unavailable");
+        launch!();
+        Check(env.RoutedPort == port, "Launcher used HTTP worker instead of TLS ingress");
+        session.NotifyNetworkChanged("test");
+        Check(!session.Live && LocalPorts.IsFree(port), "Network change left route open");
+        await Tick();
+        Check(!guard.Enabled, "Route was not revoked on network change");
+        env.Running = true;
+        for (int i = 0; i < 3 && !session.Live; ++i) await Tick();
+        Check(session.Live && session.DesktopIngressPort == port, "Could not restore port while Desktop was open");
+        bool expired = false;
+        try { launch(); } catch (OperationCanceledException) { expired = true; }
+        Check(expired, "Old launcher reused new route");
+        await Tick(true);
+        Check(!session.Live && !guard.Enabled && LocalPorts.IsFree(port), "Manual block left ingress open");
+    }
+    Console.WriteLine("PASS ingress session admission, policy, probe failures, lease, relaunch and network change (simulated service)");
+}
+await NetworkPathCases.Run();
 await DiagnosticCases.Run();
 Console.WriteLine("PASS diagnostic levels, closed channel, local fault simulation, reporting, history and expiry");
 foreach (var ip in new[] { "::", "::1", "::ffff:1.1.1.1", "fc00::1", "fe80::1", "0.0.0.0", "127.0.0.2", "192.168.1.1", "172.21.1.1", "169.254.169.254", "100.64.0.1", "198.18.1.1", "224.0.0.1" })
@@ -113,9 +349,17 @@ using (var data = new MemoryStream())
 }
 Console.WriteLine("PASS private endpoint rejection and bounded IPC framing");
 var pipeName = "RouteProtect.Test." + Guid.NewGuid().ToString("N");
-var acl = new PipeSecurity();
-acl.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User!,
-    PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
+// Keep WindowsIdentity out of the entry method's JIT dependencies so the
+// --inspection-pipe-cold child starts without System.Security.Claims loaded.
+static PipeSecurity TestPipeSecurity()
+{
+    using var identity = WindowsIdentity.GetCurrent();
+    var security = new PipeSecurity();
+    security.AddAccessRule(new PipeAccessRule(identity.User!,
+        PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, AccessControlType.Allow));
+    return security;
+}
+var acl = TestPipeSecurity();
 using (var localServer = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1,
            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 8192, 8192, acl))
 using (var timeout = new CancellationTokenSource(3000))
@@ -150,6 +394,15 @@ Console.WriteLine("PASS local named-pipe ACL, PID verification and round trip");
     preferences = preferences with { ThirdPartyApps = "" };
     Check((await AppTick(true)).ThirdPartyApps is [] && simulated.SelectedApps is [],
         "explicit deselection reaches the service even under manual block");
+    string cli = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "PpcTestNoFile", "claude.exe");
+    preferences = preferences with { ClaudeCodePaths = cli };
+    Check((await AppTick(true)).State == GuardState.Manual &&
+        simulated.LastBlock?.ExtraClaudeCodePaths is [var configuredCli] && configuredCli == cli,
+        "manual blocking must update the service with new custom CLI paths");
+    preferences = preferences with { ClaudeCodePaths = "" };
+    Check((await AppTick(true)).State == GuardState.Manual && simulated.LastBlock?.ExtraClaudeCodePaths is [],
+        "manual blocking must clear removed custom CLI paths");
 }
 var runtime = new SimulatedEnvironment();
 var channel = new SimulatedGuard();
@@ -191,6 +444,10 @@ Check(await Tick() == GuardState.Unknown && !channel.Enabled, "updated package")
 runtime.Package = "current";
 channel.Available = false;
 Check(await Tick() == GuardState.Unknown && !channel.Enabled, "missing service");
+var unavailable = await session.Step(new(), false, true, false, _ => { }, default);
+Check(unavailable is { State: GuardState.Unknown, RulesOk: false, TunnelOk: false } &&
+    unavailable.Reason.Contains("保护服务") && !unavailable.Reason.Contains("Claude 版本"),
+    "a detected proxy with no guard connection must point to the service, not a Claude version mismatch");
 channel.Available = true;
 channel.Mode = "Unverified";
 Check(await Tick() == GuardState.Blocked && !channel.Enabled, "unverified app opened");
@@ -315,12 +572,16 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         relGuard.LastOp == "Release" && !relGuard.Connected && !relGuard.Enabled,
         "ReleaseAsync must close tunnel and send Release");
 
-    var offlineEnv = new SimulatedEnvironment { ServiceOnline = false };
+    var offlineEnv = new SimulatedEnvironment { ServiceOnline = false, AbsentOrDisabled = true };
     var offlineGuard = new SimulatedGuard();
     using var offlineSession = new Session(offlineGuard, offlineEnv);
     var offlineRel = await offlineSession.ReleaseAsync(default);
     Check(offlineRel is { Ok: true, ServiceUnavailable: true } && offlineGuard.LastOp == "",
-        "ReleaseAsync without running service must report ServiceUnavailable");
+        "ReleaseAsync with no installation or intentionally disabled service should skip release");
+    offlineEnv.AbsentOrDisabled = false;
+    var stopped = await offlineSession.ReleaseAsync(default);
+    Check(stopped is { Ok: false, ServiceUnavailable: true } && offlineGuard.LastOp == "",
+        "an installed but stopped service cannot confirm removal of persistent rules");
 
     var failEnv = new SimulatedEnvironment { ServiceOnline = true };
     var failGuard = new SimulatedGuard { Available = false };
@@ -575,7 +836,7 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
         var polEnv = new SimulatedEnvironment();
         using var polSession = new Session(polGuard, polEnv,
             p => { applyCount++; lastAppliedPort = p; return (true, false, "ok"); },
-            () => restoreCount++);
+            () => restoreCount++, matchesDesktopPolicy: p => p == lastAppliedPort);
         var syncOn = new Settings { SyncDesktopProxyPolicy = true };
         Check((await polSession.Step(syncOn, false, true, false, _ => { }, default)).State == GuardState.Switching, "policy sync startup");
         var polReady = await polSession.Step(syncOn, false, true, false, _ => { }, default);
@@ -954,7 +1215,8 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
             var p2 = await preSession.Step(new(), false, true, true, _ => { }, default);
             Check(p2.State == GuardState.Protected && !p2.ClaudeInstalled && preGuard.Enabled && preSession.Live,
                 "desktop-absent must reach Protected with ClaudeInstalled=false");
-            string launchMsg = preSession.Launch();
+            string launchMsg = preSession.PrepareLaunch(() => true, out var activation);
+            Check(activation is null, "desktop-absent returned a launch operation");
             Check(launchMsg.Contains("尚未检测到已安装的 Claude Desktop"),
                 "Session.Launch without Desktop must return clear pre-protection guidance");
 
@@ -1047,6 +1309,11 @@ Check(await Tick() == GuardState.Blocked && !channel.Enabled, "late selection ch
             var compatErr = LocalChecks.Compatibility(preSettings, dummySnap, "", "", unconfirmedDash, []);
             Check(compatErr.Level == "异常" && compatErr.Detail.Contains("未识别受支持的 Claude 软件包"),
                 "Check 08 must still report anomaly when RulesOk is false and Desktop is absent");
+            var noRules = LocalChecks.Compatibility(preSettings, dummySnap, "", "",
+                unconfirmedDash with { Issue = GuardIssue.ServiceDisabled },
+                [new(@"C:\example\claude.exe", false, "custom", "", "")]);
+            Check(noRules.Detail.Contains("未通过签名校验") && !noRules.Detail.Contains("已阻断"),
+                "a local signature scan cannot confirm a service block");
         }
         Console.WriteLine("PASS desktop-optional pre-protection, WfpPolicy empty claude, signed release mode, auto-adoption and empty-scope classification");
     }
@@ -1347,62 +1614,43 @@ finally
 }
 Console.WriteLine("PASS local preferences, corrupt preferences and history export without credentials");
 {
-    // GUI Uninstall Service backend tests: BuildUninstallEncodedCommand & FindSetupUninstaller
-    string expectedScript = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
-    string encoded = DesktopController.BuildUninstallEncodedCommand(
-        4321,
-        expectedScript,
-        GuardProtocol.Worker,
-        "Uninstall 'Done' $(whoami)",
-        "User's settings & \u2019quotes\u2019 kept",
-        "Err'Title");
-    string decoded = System.Text.Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
-    Check(decoded.Contains("Set-Location -LiteralPath $env:SystemRoot", StringComparison.Ordinal) &&
-        decoded.Contains("Wait-Process -Id 4321 -Timeout 10 -ErrorAction SilentlyContinue", StringComparison.Ordinal) &&
-        decoded.Contains("sing-box.exe", StringComparison.Ordinal) &&
-        decoded.Contains("Uninstall.ps1", StringComparison.Ordinal) &&
-        decoded.Contains("System.Windows.Forms", StringComparison.Ordinal) &&
-        decoded.Contains("Uninstall ''Done'' $(whoami)", StringComparison.Ordinal) &&
-        decoded.Contains("User''s settings & ''quotes'' kept", StringComparison.Ordinal) &&
-        decoded.Contains("Err''Title", StringComparison.Ordinal) &&
-        !decoded.Contains('\u2019'),
-        "BuildUninstallEncodedCommand payload or single-quote escaping mismatch");
-
-    foreach (int badPid in new[] { 0, -1 })
-    {
-        bool threw = false;
-        try { DesktopController.BuildUninstallEncodedCommand(badPid, expectedScript, GuardProtocol.Worker, "ok", "body", "err"); }
-        catch (ArgumentOutOfRangeException) { threw = true; }
-        Check(threw, $"BuildUninstallEncodedCommand accepted invalid PID {badPid}");
-    }
-    foreach (string badScript in new[] { "", @"Uninstall.ps1", @"C:\Temp\Uninstall.ps1", Path.Combine(GuardProtocol.Home, "evil.ps1") })
-    {
-        bool threw = false;
-        try { DesktopController.BuildUninstallEncodedCommand(4321, badScript, GuardProtocol.Worker, "ok", "body", "err"); }
-        catch (ArgumentException) { threw = true; }
-        Check(threw, $"BuildUninstallEncodedCommand accepted untrusted script path '{badScript}'");
-    }
-    {
-        bool threw = false;
-        try { DesktopController.BuildUninstallEncodedCommand(4321, expectedScript, @"C:\Temp\sing-box.exe", "ok", "body", "err"); }
-        catch (ArgumentException) { threw = true; }
-        Check(threw, "BuildUninstallEncodedCommand accepted untrusted engine path");
-    }
-
-    var uninstTemp = Directory.CreateTempSubdirectory("rp-uninst-test-");
+    var root = Directory.CreateTempSubdirectory("ppc-mcp-port-");
     try
     {
-        Check(DesktopController.FindSetupUninstaller(uninstTemp.FullName) is null,
-            "FindSetupUninstaller must return null when unins000.exe is absent");
-        string setupDir = Path.Combine(uninstTemp.FullName, "ProxyProtect-Claude", "Setup");
-        Directory.CreateDirectory(setupDir);
-        string fakeUnins = Path.Combine(setupDir, "unins000.exe");
-        File.WriteAllBytes(fakeUnins, [0x4D, 0x5A]);
-        Check(string.Equals(DesktopController.FindSetupUninstaller(uninstTemp.FullName), Path.GetFullPath(fakeUnins), StringComparison.OrdinalIgnoreCase),
-            "FindSetupUninstaller did not return exact safe unins000.exe path");
+        var settingsStore = new Storage(root.FullName);
+        settingsStore.Save(new Settings { FixedPort = 34567 }, true);
+        bool managed = true;
+        using var controller = new DesktopController(settingsStore,
+            session: new Session(new SimulatedGuard(), new SimulatedEnvironment()),
+            hasManagedMcp: () => managed, syncMcpPort: _ => new(false, "MCP sync warning"));
+        string blocked = await controller.SaveAsync(controller.Settings with { FixedPort = 0 });
+        Check(blocked.Contains("MCP") && controller.Settings.FixedPort == 34567 &&
+            settingsStore.Load().Settings.FixedPort == 34567, "cannot orphan active MCP settings on an automatic port");
+        string warning = await controller.SaveAsync(controller.Settings with { FixedPort = 34568 });
+        Check(warning.Contains("MCP sync warning") && controller.Settings.FixedPort == 34568,
+            "a partial MCP port sync must not be silently reported as successful");
+        managed = false;
+        await controller.SaveAsync(controller.Settings with { FixedPort = 0 });
+        Check(settingsStore.Load().Settings.FixedPort == 0, "restoring MCP settings must unlock automatic ports");
     }
-    finally { try { uninstTemp.Delete(recursive: true); } catch { } }
-    Console.WriteLine("PASS uninstall service backend: FindSetupUninstaller and safe Base64 PowerShell command builder");
+    finally { root.Delete(recursive: true); }
+    Console.WriteLine("PASS MCP managed port preferences and synchronization failure handling");
+}
+{
+    foreach (bool enable in new[] { false, true })
+    {
+        var command = DesktopController.ServiceActionCommand(enable);
+        Check(command.UseShellExecute && command.Verb == "runas" &&
+            command.FileName == Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe") &&
+            command.ArgumentList.SequenceEqual(new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-File", Path.Combine(GuardProtocol.Home, "ProxyProtect-Claude.Common.ps1"),
+                "-ServiceAction", enable ? "Enable" : "Disable" }),
+            "the service toggle may only invoke the dedicated action on the installed helper");
+    }
+    var disabledService = DesktopController.DisabledServiceStatus();
+    Check(disabledService is { State: GuardState.Unknown, Issue: GuardIssue.ServiceDisabled,
+        RulesOk: false, TunnelOk: false, ProcessOk: false }, "disabled service cannot report protection");
+    Console.WriteLine("PASS guard service toggle does not launch an uninstaller and disabled protection is explicit");
 
     // v1.1.4 MSIX Win10 LocalSystem cold-chain signature fallback predicate & Session IdentityOk backoff
     {
@@ -2083,17 +2331,31 @@ NotificationIconCases.Run();
 Console.WriteLine("PASS notification icon ICO frames, desktop wiring and embedded PE manifest resources");
 if (args.Contains("--live-read"))
 {
-    Check(ClaudePackage.Current() is not null, "expected installed MSIX identity");
-    var snapshot = await ProxyAdapter.ReadAsync(new Settings(), default);
-    NetworkChecks.Verify(new Settings(), snapshot);
+    var settings = DiagnosticPipe.SavedSettings();
+    var installed = ClaudePackage.CurrentDesktops();
+    Check(installed.Length != 0, "expected installed Claude identity");
+    var snapshot = await ProxyAdapter.ReadAsync(settings, default);
+    NetworkChecks.Verify(settings, snapshot);
+    var pathProbe = (await LocalChecks.Inspect(["31"], settings, Session.Unknown("read-only"),
+        new ChannelView(0, 0, null, 0, null), null, default)).Single();
+    Console.WriteLine($"Live #31 (standalone, no guard lease) {pathProbe.Level} {pathProbe.Detail}");
+    Check(pathProbe.Level != "通过", "standalone probe claimed verified isolation");
+    var cowork = ProcessHygiene.InspectCoworkVm(settings.Tun);
+    var ws = CliIntegration.InspectWsl2(settings.Tun);
+    Console.WriteLine($"Live probe: Direct={installed.Any(p => GuardProtocol.DesktopFamilyForPath(p) == GuardProtocol.Family)} " +
+        $"Store={installed.Any(p => GuardProtocol.DesktopFamilyForPath(p) == GuardProtocol.StoreFamily)} " +
+        $"Cowork={cowork.State} WSL2={ws.Installed} WSLUnknown={ws.Unknown}");
+    foreach (var finding in TrafficAudit.Read(installed[0], 0, null, new TrafficSample(false, false, "", ""), desktopPaths: installed))
+        Console.WriteLine($"Audit source {finding.Id} {finding.Source}");
     Console.WriteLine("PASS local read-only Claude package identity and proxy inspection (no remote requests)");
 }
 int engine = Array.IndexOf(args, "--engine");
 if (engine >= 0)
 {
     string path = Path.GetFullPath(args[engine + 1]);
+    await ManagedRouteCases.EngineCheck(path);
     await WorkerCases.RunAsync(path);
-    Console.WriteLine("PASS loopback HTTP CONNECT + encrypted upstream round trip, live stream closure and no direct fallback");
+    Console.WriteLine("PASS loopback HTTP CONNECT, encrypted upstream switch A/B/DIRECT/stop/restart, live stream closure and no direct fallback");
     using var child = Process.Start(new ProcessStartInfo(path, "run -c stdin")
     { CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true, RedirectStandardError = true })!;
     try
@@ -2139,18 +2401,22 @@ if (engine >= 0)
 
 sealed class SimulatedGuard : IGuardChannel
 {
+    public string? SkipIngressAck;
+    public string[]? DesktopPaths;
     public Func<CancellationToken, Task<Reply>>? BlockResponse;
     public string Mode = "Ready";
     public string ClaudePath = "current";
     public bool Connected { get; private set; }
     public bool Enabled, Available = true, FailPrepare;
-    public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls, BlockCalls;
+    public int ClaudeCodeAllowed, ClaudeCodeInvalid, EnableCalls, BlockCalls, RenewCalls;
+    public Exception? RenewalFailure;
+    public string[]? CoveredCodePaths;
     public long SimulatedDrops;
     public WfpDropEvent[] SimulatedEvents = [];
     public bool SimulatedEventsSubscribed;
     public bool BootGuardActive;
     public string LastOp = "";
-    public Request? LastPrepare;
+    public Request? LastPrepare, LastBlock;
     public string[]? SelectedApps;
     public bool LostAppRules;
     public int ReleaseAttempts, FailReleaseCount, DisposeCalls, DisposeCountBeforeRelease;
@@ -2175,12 +2441,18 @@ sealed class SimulatedGuard : IGuardChannel
         }
         Connected = true;
         LastOp = req.Op;
+        if (req.Op == "Renew")
+        {
+            RenewCalls++;
+            if (RenewalFailure is { } failure) throw failure;
+        }
         if (req.Op == "Events")
             return Task.FromResult(new Reply(true, "Events", TotalDrops: SimulatedDrops,
                 RecentDrops: SimulatedEvents, BootGuardActive: BootGuardActive, EventsSubscribed: SimulatedEventsSubscribed,
-                ThirdPartySelection: SelectedApps, ThirdPartyApps: LostAppRules ? [] : SelectedApps));
+                ThirdPartySelection: SelectedApps, ThirdPartyApps: LostAppRules ? [] : SelectedApps,
+                DesktopPaths: DesktopPaths, CoveredCodePaths: CoveredCodePaths));
         if (req.Op is "Block" or "Release") Enabled = false;
-        if (req.Op == "Block") BlockCalls++;
+        if (req.Op == "Block") { BlockCalls++; LastBlock = req; }
         if (req.Op == "Block" && BlockResponse != null) return BlockResponse(token);
         if (req.Op == "Block" && req.ThirdPartyApps is not null) SelectedApps = req.ThirdPartyApps;
         if (req.Op is "Block" or "Prepare") BootGuardActive = req.BootGuard;
@@ -2192,12 +2464,28 @@ sealed class SimulatedGuard : IGuardChannel
         if (req.Op == "Enable") { Enabled = true; EnableCalls++; }
         return Task.FromResult(new Reply(true, req.Op == "Release" ? "Released" : Mode, ClaudePath, Mode == "Ready",
             ClaudeCodeAllowed, ClaudeCodeInvalid, SimulatedDrops, null, BootGuardActive, SimulatedEventsSubscribed,
-            ThirdPartyApps: SelectedApps, ThirdPartySelection: SelectedApps));
+            ThirdPartyApps: SelectedApps, ThirdPartySelection: SelectedApps, DesktopPaths: DesktopPaths,
+            CoveredCodePaths: CoveredCodePaths, DesktopIngressPort: req.Op == SkipIngressAck ? 0 : req.DesktopIngressPort));
     }
     public void Dispose() { DisposeCalls++; Enabled = false; Connected = false; }
 }
 sealed class SimulatedEnvironment : SessionEnvironment
 {
+    public int RoutedPort, LastIngressSample;
+    public bool IngressDnsOk = true, PolicyClear = true;
+    public override bool DesktopPolicyClear() => PolicyClear;
+    public override Task<bool> ProbeIngress(int port, ITunnel worker, CancellationToken token) => Task.FromResult(IngressDnsOk);
+    public override void LaunchRoutedDesktop(int port, int ingressPort, string path, Func<bool> current)
+    {
+        if (!current() || port != LastPort || path != Package) throw new InvalidOperationException();
+        RoutedPort = ingressPort;
+    }
+    public Action<int, string, Func<bool>>? OnLaunch;
+    public ProcessStartInfo? LastTerminal;
+    public override void LaunchTerminal(ProcessStartInfo info) => LastTerminal = info;
+    public Action? OnDiscover;
+    public override void LaunchDesktop(int port, string path, Func<bool> current) =>
+        (OnLaunch ?? throw new InvalidOperationException("Unexpected launch"))(port, path, current);
     public bool SampleAvailable = true, UnsafeSample;
     public TrafficSample? Traffic;
     public int LastSamplePid;
@@ -2205,9 +2493,11 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public IReadOnlyCollection<IPAddress>? LastWorkerLocalIps;
     public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
     {
         LastSamplePid = pid;
+        LastIngressSample = desktopIngressPort;
         LastUpstreamMode = upstreamMode;
         LastWorkerLocalIps = workerLocalIps;
         return Traffic ?? new(SampleAvailable, UnsafeSample, "未观测", "未观测");
@@ -2227,13 +2517,23 @@ sealed class SimulatedEnvironment : SessionEnvironment
     public string NextAsn = "";
     public string NextOrg = "";
     public SimulatedTunnel? Worker;
-    public override string? CurrentPackage() => Package;
+    public string[]? InstalledDesktops;
+    public bool RegistrationUnavailable;
+    public override string[] CurrentDesktops() => RegistrationUnavailable
+        ? throw new InvalidDataException("simulated package registration change")
+        : InstalledDesktops ?? (string.IsNullOrEmpty(Package) ? [] : [Package]);
     public override bool ClaudeRunning() => Running;
     public string? RunningNativeCode;
     public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) =>
         CodeRunning || (RunningNativeCode is not null && extraPaths?.Contains(RunningNativeCode) == true);
     public override bool ServiceRunning() => ServiceOnline;
-    public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => DiscoveredCode;
+    public bool AbsentOrDisabled;
+    public override bool ServiceAbsentOrDisabled() => AbsentOrDisabled;
+    public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null)
+    {
+        OnDiscover?.Invoke();
+        return DiscoveredCode;
+    }
     public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token)
     {
         if (Direct) throw new AdapterError("direct");

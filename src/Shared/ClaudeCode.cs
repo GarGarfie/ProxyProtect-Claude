@@ -618,16 +618,19 @@ public static class ClaudeCode
         if (hasProfile)
         {
             // 7. Claude Desktop bundled Claude Code (0/1/2-level trees including migrated Claude-Data)
-            AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Claude-Data",
-                "claude_pzs8sxrjxfjjc", "claude-code"), "Desktop 内置");
-            AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Claude-Data",
-                "claude_pzs8sxrjxfjjc", "claude-code-spare"), "Desktop 内置");
+            foreach (var family in GuardProtocol.DesktopFamilies)
+            {
+                var data = Path.Combine(profileDir, "AppData", "Local", "Claude-Data", family.ToLowerInvariant());
+                AddClaudeCodeTree(Path.Combine(data, "claude-code"), "Desktop 内置");
+                AddClaudeCodeTree(Path.Combine(data, "claude-code-spare"), "Desktop 内置");
+            }
             AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Claude-Data",
                 "claude-code"), "Desktop 内置");
             AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Roaming", "Claude",
                 "claude-code"), "Desktop 内置");
-            AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Packages",
-                GuardProtocol.Family, "LocalCache", "Roaming", "Claude", "claude-code"), "Desktop 内置");
+            foreach (var family in GuardProtocol.DesktopFamilies)
+                AddClaudeCodeTree(Path.Combine(profileDir, "AppData", "Local", "Packages",
+                    family, "LocalCache", "Roaming", "Claude", "claude-code"), "Desktop 内置");
 
             // 8. IDE extensions (VS Code family + JetBrains plugins)
             foreach (var editor in EditorRoots)

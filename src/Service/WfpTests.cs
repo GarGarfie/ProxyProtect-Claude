@@ -6,7 +6,7 @@ using static RouteProtect.Service.WfpPolicy;
 namespace RouteProtect.Service;
 
 // Permission-free checks. Neither opening a BFE session nor editing policy is
-// necessary. Integration tests on an isolated Windows VM are still required.
+// necessary. Live enforcement needs separate Windows integration tests.
 public static class WfpTests
 {
     public static void Run()
@@ -22,6 +22,23 @@ public static class WfpTests
             if (!ok) throw new InvalidOperationException($"WFP policy test failed: {reason}");
         }
         Assert(denies.Length == 16 && denies.All(r => r.IsPersistent && !r.Allow), "baseline");
+        var selected = new Dictionary<string, DesktopIdentity>
+        {
+            ["store"] = new([12], [], true), ["old"] = new([13], [], false)
+        };
+        var scoped = new WfpPolicy(app, [sid], worker, [helper], [], [], selected.Values.ToArray()).Baseline();
+        foreach (var denial in scoped)
+        {
+            string? expected = denial.Layer != Connect4 && denial.Layer != Connect6 ? null :
+                denial.Terms[0].Bytes![0] switch
+                {
+                    1 => RouteInspection.Scope(["main"]), 12 => RouteInspection.Scope(["store"]), _ => null
+                };
+            Assert(WfpGuard.DropScope(denial, "main", app, selected) == expected,
+                "package, inactive and helper filters must not impersonate the live Desktop");
+            if (denial.Terms[0].Field == PackageId) Assert(denial.SubjectLabel != "Claude Desktop", "package attribution");
+        }
+        TestRouteWorker(policy, Assert);
         Assert(denies.Select(r => r.Key).Distinct().Count() == denies.Length &&
             denies.Select(r => r.Key).SequenceEqual(policy.Baseline().Select(r => r.Key)), "stable filter keys");
         foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
@@ -80,6 +97,7 @@ public static class WfpTests
             codeDisabled.All(r => r.Terms.All(t => t.Bytes != codeValid && t.Bytes != codeInvalid)),
             "claude code permitted when allowClaudeCode is false");
 
+        TestAdditionalDesktops(Assert);
         TestThirdParty(codePolicy, Assert);
 
         // Direct UDP mode (e.g. Hysteria2 / TUIC)
@@ -167,7 +185,8 @@ public static class WfpTests
 
         // IPC Reply with 8 WfpDropEvents fits cleanly under 4096 bytes
         var maxDrops = Enumerable.Range(1, WfpEvents.MaxIpcEvents)
-            .Select(i => new WfpDropEvent(1765770000000L + i, "Claude Desktop", "TCP", "公网 IPv4", 443, "禁止直连外网"))
+            .Select(i => new WfpDropEvent(1765770000000L + i, "Claude Desktop", "TCP", "公网 IPv4", 443, "禁止直连外网",
+                RouteInspection.Scope(["current"])))
             .ToArray();
         var eventsReply = new Reply(true, "Events", TotalDrops: 144, RecentDrops: maxDrops, BootGuardActive: true, EventsSubscribed: true);
         using (var ms = new MemoryStream())
@@ -203,6 +222,35 @@ public static class WfpTests
                 foundHelpers.Contains(resHelper, StringComparer.OrdinalIgnoreCase) &&
                 foundHelpers.Contains(nestedHelper, StringComparer.OrdinalIgnoreCase),
                 "full MSIX package helper discovery");
+
+            string storeRoot = Path.Combine(tempPkg.FullName, "AnthropicPBC.Claude_5.0.0.0_x64__fnn82j28hfe8t");
+            string storeMain = Path.Combine(storeRoot, "app", "Claude.exe");
+            string storeHelper = Path.Combine(storeRoot, "root-helper.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(storeMain)!);
+            File.WriteAllBytes(storeMain, [1]);
+            File.WriteAllBytes(storeHelper, [1]);
+            Assert(WfpGuard.DiscoverPackageHelpers(storeMain).SequenceEqual([storeHelper]),
+                "Microsoft Store root helper discovery without manifest access");
+
+            var initial = WfpGuard.ScanDesktopHelpers(mainExe, [storeMain]);
+            Assert(WfpGuard.SameDesktopHelpers(initial, WfpGuard.ScanDesktopHelpers(mainExe, [storeMain])) &&
+                WfpGuard.ScanDesktopHelpers("", []).Count == 0, "stable or empty helper scan");
+            string lateStoreHelper = Path.Combine(storeRoot, "app", "late-helper.exe");
+            File.WriteAllBytes(lateStoreHelper, [1]);
+            var afterStore = WfpGuard.ScanDesktopHelpers(mainExe, [storeMain]);
+            Assert(!WfpGuard.SameDesktopHelpers(initial, afterStore) &&
+                afterStore[storeMain].Contains(lateStoreHelper, StringComparer.OrdinalIgnoreCase) &&
+                WfpGuard.SameDesktopHelpers(afterStore, WfpGuard.ScanDesktopHelpers(mainExe, [storeMain])),
+                "new helper in existing Store version detected once");
+            string latePrimaryHelper = Path.Combine(pkgRoot, "late-primary-helper.exe");
+            File.WriteAllBytes(latePrimaryHelper, [1]);
+            var afterPrimary = WfpGuard.ScanDesktopHelpers(mainExe, [storeMain]);
+            Assert(!WfpGuard.SameDesktopHelpers(afterStore, afterPrimary) &&
+                afterPrimary[mainExe].Contains(latePrimaryHelper, StringComparer.OrdinalIgnoreCase),
+                "new helper in existing primary version detected");
+            File.Delete(lateStoreHelper);
+            Assert(!WfpGuard.SameDesktopHelpers(afterPrimary, WfpGuard.ScanDesktopHelpers(mainExe, [storeMain])),
+                "removed helper detected");
 
             // Non-MSIX Squirrel install (AnthropicClaude\app-1.2.3\Claude.exe + Update.exe)
             string sqRoot = Path.Combine(tempPkg.FullName, "AnthropicClaude");
@@ -244,7 +292,128 @@ public static class WfpTests
             Assert(identity.Length > 2 && identity.Length % 2 == 0, "native app ID");
             var package = PackageSid("Example.RouteProtect_8wekyb3d8bbwe");
             Assert(package.Length == 8 + 4 * package[1] && package[0] == 1, "native package SID");
+            Assert(!PackageSid(GuardProtocol.Family).SequenceEqual(PackageSid(GuardProtocol.StoreFamily)),
+                "independent Microsoft Store and direct download family SIDs");
+
+            string store = Path.Combine(GuardProtocol.WindowsAppsRoot, @"AnthropicPBC.Claude_5.0.0.0_x64__fnn82j28hfe8t\app\Claude.exe");
+            string old = store.Replace("_5.0.", "_4.0.");
+            string missing = store.Replace("_5.0.", "_6.0.");
+            string helperPath = store.Replace(@"app\Claude.exe", @"app\resources\Claude.exe");
+            var copies = WfpGuard.SelectAdditionalDesktops([store, store.ToUpperInvariant(), old, helperPath],
+                [missing, store.ToLowerInvariant(), old, helperPath]);
+            Assert(copies.Count == 3 && copies[store] && !copies[old] && !copies[helperPath] && !copies.ContainsKey(missing),
+                "only current installed, explicitly approved MSIX mains are eligible");
+            Assert(!WfpGuard.SelectAdditionalDesktops([old, store], [old]).Values.Any(allowed => allowed),
+                "no fallback to old approved path when the new copy is unsigned");
         }
+    }
+
+    private static unsafe void TestRouteWorker(WfpPolicy policy, Action<bool, string> assert)
+    {
+        byte[] id = [31, 32];
+        var rules = RouteTestBaseline(id);
+        var boot = RouteTestBaseline(id, boot: true);
+        var identity = new Term(AppId, BlobType, Bytes: id);
+        assert(RouteTestBaseline([]).Length == 0 && rules.Length == 8 &&
+            rules.All(r => !r.Allow && r.IsPersistent && !r.IsBootTime && r.Sublayer == SublayerKey &&
+                r.Terms.Contains(identity)), "test engine must have isolated persistent denies only");
+        assert(boot.Length == 4 && boot.All(r => !r.IsPersistent && r.IsBootTime && r.Sublayer == BootSublayerKey &&
+            !r.Allow && r.Terms.Length == 1 && r.Terms.Contains(identity)), "deny test engine during boot");
+        var all = rules.Concat(boot).Concat(policy.Baseline()).Concat(policy.BootBaseline()).ToArray();
+        assert(all.Select(r => r.Key).Distinct().Count() == all.Length &&
+            rules.Select(r => r.Key).SequenceEqual(RouteTestBaseline(id).Select(r => r.Key)) &&
+            rules.Select(r => r.Key).Intersect(RouteTestBaseline([32, 31]).Select(r => r.Key)).Count() == 0,
+            "test engine rule keys collide or change across restarts");
+        assert(policy.Exceptions(34567, ["203.0.113.1"], 443, true).All(r => !r.Terms.Contains(identity)),
+            "test engine was added to the production lease");
+        foreach (var layer in new[] { Connect6, Accept6 })
+            assert(rules.Single(r => r.Layer == layer).Terms.Length == 1, "test engine IPv6 was not blocked");
+        foreach (var layer in new[] { Connect4, Accept4 })
+        {
+            var boundaries = rules.Where(r => r.Layer == layer).Select(r => r.Terms.Single(t => t.Field != AppId)).ToArray();
+            assert(boundaries.Length == 3 && boundaries.Contains(new Term(LocalAddress, Uint32Type, 0x7F000001, Match: 10)) &&
+                boundaries.Contains(new Term(RemoteAddress, Uint32Type, 0x7F000001, Match: 10)) &&
+                boundaries.Contains(new Term(Protocol, Uint8Type, 6, Match: 10)), "test engine needs independent mismatch denies");
+        }
+        // BFE read-back may reorder terms. A changed comparator must never be
+        // accepted as an equivalent rule even if the address still matches.
+        var expected = rules.Single(r => r.Layer == Connect4 && r.Terms.Any(t => t.Field == RemoteAddress));
+        fixed (byte* pointer = id)
+        {
+            var blob = new Blob { Size = (uint)id.Length, Data = pointer };
+            Condition* terms = stackalloc Condition[2];
+            terms[0] = new() { Field = RemoteAddress, Match = 10, Value = new() { Type = Uint32Type, Data = 0x7F000001 } };
+            terms[1] = new() { Field = AppId, Match = 0, Value = new() { Type = BlobType, Data = (nuint)(&blob) } };
+            var filter = new Filter { Count = 2, Conditions = terms };
+            assert(WfpGuard.ConditionsMatch(&filter, expected), "valid reversed test filters rejected");
+            terms[0].Match = 0;
+            assert(!WfpGuard.ConditionsMatch(&filter, expected), "wrong comparator passed WFP read-back");
+            terms[0].Match = 10;
+            terms[0].Value.Data = 0x7F000002;
+            assert(!WfpGuard.ConditionsMatch(&filter, expected), "wrong address passed WFP read-back");
+        }
+        assert(!GuardService.AllowedLoopbackSource(null, []) &&
+            !GuardService.AllowedLoopbackSource(GuardProtocol.RouteTestWorker.ToUpperInvariant(), []) &&
+            !GuardService.AllowedLoopbackSource(GuardProtocol.Worker, []) &&
+            !GuardService.AllowedLoopbackSource(@"C:\Apps\Claude.exe", [@"C:\Apps\claude.exe"]) &&
+            GuardService.AllowedLoopbackSource(@"C:\Apps\v2rayN.exe", []), "unexpected loopback upstream ownership");
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<Reply>("""{"Ok":true,"Code":"Live"}""");
+        assert(legacy is { RouteTestReady: false }, "legacy service reply enabled test worker");
+    }
+
+    private static void TestAdditionalDesktops(Action<bool, string> assert)
+    {
+        byte[] app = [1], worker = [2], helper = [3], store = [4], storeHelper = [5], old = [6], code = [7];
+        byte[] directSid = [8], storeSid = [9];
+        byte[][] sids = [directSid, storeSid];
+        var noDesktop = new WfpPolicy([], sids, worker, [], [], [], []).Baseline();
+        var multi = new WfpPolicy(app, sids, worker, [helper], [code], [code, old, storeHelper],
+            [new DesktopIdentity(store, [storeHelper], true), new DesktopIdentity(old, [], false)]);
+        var baseline = multi.Baseline();
+        var boot = multi.BootBaseline();
+        assert(noDesktop.Length == 12 && baseline.Length == 36 && boot.Length == 28 &&
+            baseline.Select(r => r.Key).Distinct().Count() == baseline.Length &&
+            baseline.All(r => r.IsPersistent && !r.Allow && r.Terms.Length == 1) &&
+            boot.All(r => r.IsBootTime && !r.Allow && r.Terms.Length == 1 && r.Terms[0].Field == AppId),
+            "persistent dual-family and explicit boot-time path denies");
+        foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
+        {
+            foreach (var sid in sids)
+            {
+                var rule = noDesktop.Single(r => r.Layer == layer &&
+                    r.Terms.Contains(new Term(PackageId, SidType, Bytes: sid)));
+                assert(rule.IsPersistent && !rule.Allow && rule.Terms.Length == 1 &&
+                    baseline.Any(r => r.Key == rule.Key), "stable independent family deny before install");
+            }
+            foreach (var id in new[] { store, storeHelper, old })
+                assert(new[] { baseline, boot }.All(rules => rules.Any(r =>
+                    r.Layer == layer && r.Terms.Contains(new Term(AppId, BlobType, Bytes: id)))),
+                    "Store and historic image path denies");
+        }
+
+        var staged = multi.Exceptions(34567, ["203.0.113.15"], 443, false);
+        assert(staged.Where(r => r.Allow).All(r => r.Terms.Any(t => t.Bytes == worker)),
+            "no Desktop access before tunnel verification");
+        foreach (bool enableCode in new[] { false, true })
+        {
+            var live = multi.Exceptions(34567, ["203.0.113.15"], 443, true, enableCode,
+                thirdParty: [new("conflicting path", old), new("conflicting helper", storeHelper)]);
+            var permits = live.Where(r => r.Allow && !r.Terms.Any(t => t.Bytes == worker)).ToArray();
+            assert(permits.Length == (enableCode ? 3 : 2) &&
+                permits.All(r => r.Layer == Connect4 && !r.IsPersistent && !r.IsBootTime && r.Terms.Length == 4 &&
+                    r.Terms.Contains(new Term(Protocol, Uint8Type, 6)) &&
+                    r.Terms.Contains(new Term(RemoteAddress, Uint32Type, 0x7F000001)) &&
+                    r.Terms.Contains(new Term(RemotePort, Uint16Type, 34567))) &&
+                new[] { app, store, code }.All(id => permits.Any(r =>
+                    r.Terms.Contains(new Term(AppId, BlobType, Bytes: id))) == (id != code || enableCode)),
+                "only approved Desktop mains and enabled CLI get the dedicated TCP endpoint");
+        }
+        var revoked = new WfpPolicy(app, sids, worker, [helper], [code], [],
+            [new DesktopIdentity(store, [storeHelper], false), new DesktopIdentity(old, [], false)]);
+        assert(baseline.Select(r => r.Key).SequenceEqual(revoked.Baseline().Select(r => r.Key)) &&
+            revoked.Exceptions(34567, ["203.0.113.15"], 443, true).All(r =>
+                r.Terms.All(t => t.Bytes != store && t.Bytes != storeHelper && t.Bytes != old)),
+            "revoking Store approval leaves its persistent denies intact");
     }
 
     private static void TestThirdParty(WfpPolicy policy, Action<bool, string> assert)
@@ -314,7 +483,7 @@ public static class WfpTests
     private static unsafe void TestWfpEvents(Action<bool, string> assert)
     {
         using var events = new WfpEvents();
-        events.RegisterFilter(1001UL, "Claude Desktop", "禁止直连外网");
+        events.RegisterFilter(1001UL, "Claude Desktop", "禁止直连外网", RouteInspection.Scope(["current"]));
         events.RegisterFilter(1002UL, "Claude Code", "禁止直连外网");
 
         var drop = new NetEventClassifyDrop2 { FilterId = 9999UL };
@@ -348,8 +517,9 @@ public static class WfpTests
         var s1 = events.Snapshot(8);
         assert(s1.Total == 1 && s1.Recent.Length == 1 &&
             s1.Recent[0] is { Subject: "Claude Desktop", Protocol: "TCP", RemoteKind: "公网 IPv4", RemotePort: 443, Reason: "禁止直连外网" } &&
-            !s1.Recent[0].ToString().Contains("1.1.1.1"),
+            s1.Recent[0].DesktopScope == RouteInspection.Scope(["current"]) && !s1.Recent[0].ToString().Contains("1.1.1.1"),
             "public IPv4 TCP drop attribution or privacy");
+        assert(s1.Recent[0].TimestampMs == 0, "missing event time must not be rewritten to the current time");
 
         // Public IPv6 UDP drop
         drop.FilterId = 1002UL;
@@ -402,5 +572,103 @@ public static class WfpTests
             "WfpEvents.NormalizeAppIds deduplication or canonical sort failed");
         var capped = WfpEvents.NormalizeAppIds(Enumerable.Range(1, 40).Select(i => new byte[] { (byte)i }).ToArray());
         assert(capped.Count == WfpEvents.MaxSubscriptionAppIds, "WfpEvents.NormalizeAppIds cap at 32 failed");
+        TestScopedSubscriptions(assert);
+    }
+
+    // Inspect the actual pointer graph passed to WFP while it is pinned.
+    // No engine handle is opened. Callbacks cross the same unmanaged entry point.
+    private sealed unsafe class EventSessionFixture : INetEventSession
+    {
+        public readonly List<byte[]> Ids = [];
+        public readonly List<nint> Cancelled = [];
+        private delegate* unmanaged[Stdcall]<nint, NetEvent5*, void> callback;
+        private nint context;
+        public bool Disposed;
+        public int FailAt, NullHandleAt;
+        public uint CancelError;
+        public const uint Rejected = 0x8032002A; // FWP_E_DUPLICATE_CONDITION
+
+        public uint Subscribe(in NetEventSubscription request, delegate* unmanaged[Stdcall]<nint, NetEvent5*, void> fn,
+            nint token, out nint handle)
+        {
+            handle = 0;
+            if (Disposed || token == 0 || fn == null || context != 0 && context != token) return 87;
+            var template = (NetEventEnumTemplate*)request.EnumTemplate;
+            if (template == null || template->NumFilterConditions != 1 ||
+                template->FilterCondition == null || template->EndTime < template->StartTime) return 87;
+            var term = template->FilterCondition;
+            if (term->Field != AppId || term->Match != 0 || term->Value.Type != BlobType) return 87;
+            var blob = (Blob*)term->Value.Data;
+            if (blob == null || blob->Size == 0 || blob->Data == null) return 87;
+            Ids.Add(new ReadOnlySpan<byte>(blob->Data, checked((int)blob->Size)).ToArray());
+            callback = fn;
+            context = token;
+            if (Ids.Count == FailAt) return Rejected;
+            if (Ids.Count != NullHandleAt) handle = Ids.Count;
+            return 0;
+        }
+
+        public void SendDrop(ulong id)
+        {
+            var drop = new NetEventClassifyDrop2 { FilterId = id };
+            var ev = new NetEvent5 { Type = NetEventTypeClassifyDrop, Payload = (nint)(&drop) };
+            if (callback != null) callback(context, &ev);
+        }
+
+        public uint Unsubscribe(nint handle)
+        {
+            Cancelled.Add(handle);
+            SendDrop(101); // Simulate a callback racing the unsubscribe RPC.
+            return CancelError;
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    private static void TestScopedSubscriptions(Action<bool, string> assert)
+    {
+        var first = new EventSessionFixture { CancelError = 5 };
+        var partial = new EventSessionFixture { FailAt = 3 };
+        var invalid = new EventSessionFixture { NullHandleAt = 2 };
+        var recovered = new EventSessionFixture();
+        var sessions = new Queue<EventSessionFixture>([first, partial, invalid, recovered]);
+        using var events = new WfpEvents(() => sessions.Dequeue());
+        events.RegisterFilter(101, "Claude Desktop", "禁止直连外网");
+        events.SyncSubscription([[], []]);
+        assert(sessions.Count == 4, "empty scope opened a BFE session");
+        events.SyncSubscription([[3, 1], [1], [3, 1], [2]]);
+        assert(events.Subscribed && events.LastSubscriptionError == 0 && events.SubscribedAppIdCount == 3 &&
+            first.Ids.Count == 3 && first.Ids[0] is [1] && first.Ids[1] is [2] && first.Ids[2] is [3, 1],
+            "application IDs must be submitted as separate nonempty exact-match templates");
+        events.SyncSubscription([[1], [2], [3, 1]]);
+        assert(sessions.Count == 3 && first.Cancelled.Count == 0, "unchanged scope replaced subscriptions");
+        first.SendDrop(101);
+        first.SendDrop(999);
+        assert(events.TotalDrops == 1, "callback lost an owned drop or accepted an unowned filter");
+
+        events.SyncSubscription([[4], [5], [6]]);
+        assert(first.Disposed && first.Cancelled.SequenceEqual(new nint[] { 1, 2, 3 }) &&
+            partial.Disposed && partial.Cancelled.SequenceEqual(new nint[] { 1, 2 }) &&
+            !events.Subscribed && events.SubscribedAppIdCount == 0 &&
+            events.LastSubscriptionError == EventSessionFixture.Rejected && events.TotalDrops == 1,
+            "partial subscription or cancellation failure left active callbacks");
+        events.SyncSubscription([[4], [5], [6]]);
+        assert(!events.Subscribed && invalid.Disposed && invalid.Cancelled.SequenceEqual(new nint[] { 1 }) &&
+            events.LastSubscriptionError == 6, "empty handle left partial coverage");
+        events.SyncSubscription(Enumerable.Range(1, 40).Select(i => new byte[] { (byte)i }).ToArray());
+        assert(events.Subscribed && events.LastSubscriptionError == 0 &&
+            recovered.Ids.Count == WfpEvents.MaxSubscriptionAppIds, "scoped subscription recovery or cap failed");
+        first.SendDrop(101);
+        partial.SendDrop(101);
+        invalid.SendDrop(101);
+        assert(events.TotalDrops == 1, "late callback was attributed to a later subscription");
+        recovered.SendDrop(101);
+        recovered.CancelError = 5;
+        events.Dispose();
+        recovered.SendDrop(101);
+        events.SyncSubscription([[1]]);
+        assert(recovered.Disposed && recovered.Cancelled.Count == WfpEvents.MaxSubscriptionAppIds &&
+            events.TotalDrops == 2 && !events.Subscribed && events.LastUnsubscribeError == 5,
+            "failed unsubscribe lost its status or left a receiver active after disposal");
     }
 }

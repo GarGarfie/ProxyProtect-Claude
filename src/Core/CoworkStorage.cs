@@ -20,7 +20,7 @@ internal sealed record CoworkStorage(bool Inspected, long? ImageBytes, bool? Dis
         CoworkStorage ReadFamily(string family) =>
             ReadAt(Path.Combine(local, "Claude-Data", family, "vm_bundles"), attachment);
         var direct = ReadFamily(GuardProtocol.Family);
-        var store = ReadFamily("AnthropicPBC.Claude_fnn82j28hfe8t");
+        var store = ReadFamily(GuardProtocol.StoreFamily);
         return new(direct.Inspected && store.Inspected, checked(direct.ImageBytes + store.ImageBytes),
             direct.DiskAttached | store.DiskAttached);
     }

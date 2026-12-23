@@ -14,14 +14,15 @@ internal sealed class TrafficAudit
     private readonly List<(string Device, string Drive)> devices = [];
     private int tcpDenied, tcpAllowed, udpDenied, udpAllowed, udpSent, udp443;
     private int dnsSent, dnsUnknown, dnsLocal;
-    private bool securityRead, kernelRead, dnsRead;
+    private AuditRead securityRead, kernelRead, dnsRead;
+    private int v6Denied, v6Allowed, v6UdpSent;
     private static readonly XNamespace Ns = "http://schemas.microsoft.com/win/2004/08/events/event";
 
     internal TrafficAudit(string claudePath, int workerPid,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-        bool allowWorkerUdp = false)
+        bool allowWorkerUdp = false, IEnumerable<string>? desktopPaths = null)
     {
-        scope = new(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
+        scope = new(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode, desktopPaths);
         this.allowWorkerUdp = allowWorkerUdp;
         var seenDrives = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var buffer = new char[1024];
@@ -37,6 +38,7 @@ internal sealed class TrafficAudit
             }
         }
         RegisterDrive(claudePath);
+        if (desktopPaths is not null) foreach (var p in desktopPaths) RegisterDrive(p);
         RegisterDrive(GuardProtocol.Worker);
         RegisterDrive(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
         if (allowedClaudeCode is not null) foreach (var p in allowedClaudeCode) RegisterDrive(p);
@@ -45,9 +47,10 @@ internal sealed class TrafficAudit
 
     internal static IReadOnlyList<Finding> Read(string claudePath, int workerPid, bool? nodeRequiresDns, TrafficSample sample,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-        string upstreamMode = "direct", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
+        string upstreamMode = "direct", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false,
+        IEnumerable<string>? desktopPaths = null)
     {
-        var audit = new TrafficAudit(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode, allowWorkerUdp);
+        var audit = new TrafficAudit(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode, allowWorkerUdp, desktopPaths);
         if (Path.IsPathFullyQualified(claudePath) || (allowEmptyClaudePath && string.IsNullOrEmpty(claudePath)))
         {
             audit.securityRead = audit.Scan("Security", "Microsoft-Windows-Security-Auditing",
@@ -65,12 +68,13 @@ internal sealed class TrafficAudit
     internal IReadOnlyList<Finding> Results(bool? nodeRequiresDns, TrafficSample sample, string upstreamMode = "direct")
     {
         string window = L10n.T("近 60 秒，最多 192 条/日志", "last 60s, up to 192 events/log", "последние 60 с, до 192 событий");
+        string security = "Security · " + AuditChannel.Label(securityRead);
         string tcpEvidence = tcpDenied + tcpAllowed > 0
             ? L10n.T(
                 $" 外部 TCP 审计记录中，拦截 {tcpDenied}，许可 {tcpAllowed}。许可不代表已建立。",
                 $" External TCP audit events: {tcpDenied} blocked, {tcpAllowed} permitted (permit does not imply established).",
                 $" События аудита внешнего TCP: заблокировано {tcpDenied}, разрешено {tcpAllowed} (разрешение не означает соединение).")
-            : securityRead
+            : securityRead == AuditRead.Complete
                 ? L10n.T(" 未查到外部 TCP 审计记录。", " No external TCP audit events found.", " Событий аудита внешнего TCP не найдено.")
                 : L10n.T(" 安全日志不可用或不完整。", " Security event log unavailable or incomplete.", " Журнал безопасности недоступен или неполон.");
         string bootstrap = upstreamMode switch
@@ -90,28 +94,37 @@ internal sealed class TrafficAudit
                 ? L10n.T($"发现 {dnsUnknown} 次聊天域名解析发出记录，发起进程未知。", $"Observed {dnsUnknown} Claude domain DNS query(ies) with unknown caller PID.", $"Зафиксировано {dnsUnknown} DNS-запрос(ов) доменов Claude с неизвестным процессом.")
                 : dnsLocal > 0
                     ? L10n.T("有聊天域名解析记录，发起进程与是否发往网络未知。", "Local Claude domain DNS cache event seen; caller and wire emission unknown.", "Обнаружены локальные события DNS для доменов Claude; источник и выход в сеть неизвестны.")
-                    : dnsRead
+                    : dnsRead == AuditRead.Complete
                         ? L10n.T("未查到聊天域名记录，实际解析路径未知。", "No Claude domain DNS records found; actual path unknown.", "Записей DNS для доменов Claude не найдено.")
                         : L10n.T("DNS 日志未启用、不可读或样本不足。", "DNS Client Operational log disabled, unreadable, or insufficient samples.", "Журнал DNS Client отключён, недоступен или недостаточно данных.");
         string udp = (udpDenied + udpAllowed > 0
             ? L10n.T($"UDP 拦截 {udpDenied}，许可 {udpAllowed}。", $"UDP: {udpDenied} blocked, {udpAllowed} permitted. ", $"UDP: заблокировано {udpDenied}, разрешено {udpAllowed}. ")
-            : securityRead
+            : securityRead == AuditRead.Complete
                 ? L10n.T("未查到 UDP 审计记录。", "No UDP audit events found. ", "Событий аудита UDP не найдено. ")
                 : L10n.T("UDP 拦截与许可记录不足。", "Insufficient UDP security audit records. ", "Недостаточно записей аудита UDP. ")) +
             (udpSent > 0
                 ? L10n.T($"内核记录外发 {udpSent} 次，其中 UDP/443 为 {udp443} 次，协议待核实。", $"Kernel recorded {udpSent} outbound UDP packet(s) ({udp443} on UDP/443); protocol unverified.", $"Ядро зафиксировало {udpSent} исходящих UDP-пакетов ({udp443} на порт 443).")
-                : kernelRead
+                : kernelRead == AuditRead.Complete
                     ? L10n.T("未观测到内核外发记录，实际发送未知。", "No kernel outbound UDP events observed.", "Исходящих UDP-событий ядра не наблюдалось.")
                     : L10n.T("内核发送记录不足，实际发送未知。", "Kernel network trace unavailable; actual UDP emission unknown.", "Журнал Kernel-Network недоступен; отправка UDP неизвестна."));
+        var v6 = sample.IPv6;
+        if (v6Allowed + v6Denied > 0)
+            v6 += L10n.T($" 应用外部 IPv6 审计中，拦截 {v6Denied}，许可 {v6Allowed}。许可不能证明已经发送。",
+                $" External IPv6 events for apps: {v6Denied} denied, {v6Allowed} permitted. A permit does not prove transmission.",
+                $" Внешний IPv6 приложений: заблокировано {v6Denied}, разрешено {v6Allowed}. Разрешение не доказывает отправку.");
+        if (v6UdpSent > 0)
+            v6 += L10n.T($" 内核记录外发 IPv6 UDP {v6UdpSent} 次。",
+                $" Kernel recorded {v6UdpSent} IPv6 UDP send(s).", $" Ядро зарегистрировало отправки UDP по IPv6: {v6UdpSent}.");
         return [
             new("02", sample.Unsafe ? "异常" : tcpAllowed > 0 || tcpDenied > 0 ? "提醒" :
                 sample.Available && sample.Observed ? "通过" : "未知",
-                sample.Summary + tcpEvidence, L10n.T($"可识别进程的 TCP 快照及安全日志，{window}", $"Process TCP snapshot & Security log ({window})", $"Снимок TCP процессов и журнал безопасности ({window})")),
-            new("05", dnsSent > 0 ? "提醒" : "未知", bootstrap + dns, L10n.T($"DNS Client 3010/3008，{window}", $"DNS Client 3010/3008 ({window})", $"DNS Client 3010/3008 ({window})")),
-            new("06", sample.IPv6Unsafe ? "异常" : sample.IPv6Observed ? "通过" : "未知",
-                sample.IPv6, L10n.T("Windows IPv6 TCP 快照，按进程和端点核对", "Windows IPv6 TCP snapshot by process and endpoint", "Снимок TCP IPv6 Windows по процессам и адресам")),
+                sample.Summary + tcpEvidence, $"TCP · {security} · {window}"),
+            new("05", dnsSent > 0 ? "提醒" : "未知", bootstrap + dns, $"DNS Client 3010/3008 · {AuditChannel.Label(dnsRead)} · {window}"),
+            new("06", sample.IPv6Unsafe || v6UdpSent > 0 ? "异常" :
+                v6Allowed + v6Denied > 0 ? "提醒" : sample.Available && sample.IPv6Observed ? "通过" : "未知",
+                v6, $"IPv6 TCP · {security} · UDP/58 · {AuditChannel.Label(kernelRead)}"),
             new("07", udpSent > 0 ? "异常" : udpDenied + udpAllowed > 0 ? "提醒" : "未知",
-                udp, L10n.T($"安全日志与 Kernel-Network 42/58，{window}", $"Security log & Kernel-Network 42/58 ({window})", $"Журнал безопасности и Kernel-Network 42/58 ({window})"))
+                udp, $"{security} · Kernel-Network 42/58 · {AuditChannel.Label(kernelRead)} · {window}")
         ];
     }
 
@@ -153,6 +166,14 @@ internal sealed class TrafficAudit
                 int.TryParse(Field("ProcessID"), out int pid);
                 var role = scope.Classify(path, pid);
                 if (role == TrafficMonitor.Role.Other) break;
+                if (Field("Protocol") is "6" or "17" &&
+                    role is TrafficMonitor.Role.Claude or TrafficMonitor.Role.ClaudeCode or TrafficMonitor.Role.Helper &&
+                    IPAddress.TryParse(Field("DestAddress"), out var remote) && !remote.IsIPv4MappedToIPv6 &&
+                    remote.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                {
+                    if (id == 5156) v6Allowed++;
+                    else v6Denied++;
+                }
                 if (Field("Protocol") == "17")
                 {
                     if (allowWorkerUdp && role == TrafficMonitor.Role.Worker && id == 5156) break;
@@ -173,6 +194,7 @@ internal sealed class TrafficAudit
                     !(allowWorkerUdp && senderRole == TrafficMonitor.Role.Worker))
                 {
                     udpSent++;
+                    if (id == 58) v6UdpSent++;
                     if (Field("dport") == "443") udp443++;
                 }
                 break;
@@ -193,7 +215,7 @@ internal sealed class TrafficAudit
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern int QueryDosDeviceW(string name, [Out] char[] target, int size);
-    [DllImport("wevtapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport("wevtapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern nint EvtQuery(nint session, string path, string query, uint flags);
     [DllImport("wevtapi.dll", SetLastError = true)]
     private static extern bool EvtNext(nint query, int count, [Out] nint[] handles, int timeout, int flags, out int returned);
@@ -202,16 +224,17 @@ internal sealed class TrafficAudit
     [DllImport("wevtapi.dll")]
     private static extern bool EvtClose(nint handle);
 
-    private bool Scan(string log, string provider, string events, bool forward = false)
+    private AuditRead Scan(string log, string provider, string events, bool forward = false)
     {
         long deadline = Environment.TickCount64 + 600;
         nint query = 0;
         try
         {
+            if (AuditChannel.Enabled(log) == false) return AuditRead.Disabled;
             const int max = 192;
             var xpath = $"*[System[Provider[@Name='{provider}'] and ({events}) and TimeCreated[timediff(@SystemTime) <= 60000]]]";
             query = EvtQuery(0, log, xpath, forward ? 0x101u : 0x201u);
-            if (query == 0) return false;
+            if (query == 0) return AuditChannel.Failure(Marshal.GetLastWin32Error());
             var handles = new nint[16];
             var xml = new char[16384];
             int read = 0;
@@ -219,10 +242,14 @@ internal sealed class TrafficAudit
             while (read < max && Environment.TickCount64 < deadline)
             {
                 if (!EvtNext(query, handles.Length, handles, 100, 0, out int count))
-                    return complete && Marshal.GetLastWin32Error() == 259; // ERROR_NO_MORE_ITEMS
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error != 259) return AuditChannel.Failure(error);
+                    return complete ? AuditRead.Complete : AuditRead.Partial;
+                }
                 try
                 {
-                    if (count <= 0) return false;
+                    if (count <= 0) return AuditRead.Partial;
                     for (int i = 0; i < count; ++i)
                     {
                         if (!EvtRender(0, handles[i], 1, xml.Length * 2, xml, out int size, out _) ||
@@ -240,10 +267,10 @@ internal sealed class TrafficAudit
                     for (int i = 0; i < count; ++i) EvtClose(handles[i]);
                 }
             }
+            return read == max ? AuditRead.Partial : AuditRead.Timeout;
         }
-        catch { /* This channel is optional and local. Do not change its settings. */ }
+        catch { return AuditRead.Unavailable; }
         finally { if (query != 0) EvtClose(query); }
-        return false;
     }
 }
 

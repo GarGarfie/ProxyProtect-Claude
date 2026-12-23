@@ -368,10 +368,8 @@ public static class ProxyAutoDetector
         string? image = LocalPorts.ProcessImagePath(pid);
         if (string.IsNullOrEmpty(image)) return false;
         if (image.Equals(GuardProtocol.Worker, StringComparison.OrdinalIgnoreCase)) return true;
-        string? claude = ClaudePackage.Current();
-        if (!string.IsNullOrEmpty(claude) && image.Equals(claude, StringComparison.OrdinalIgnoreCase)) return true;
-        return image.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase) &&
-               image.Contains("__pzs8sxrjxfjjc\\", StringComparison.OrdinalIgnoreCase);
+        if (GuardProtocol.DesktopFamilyForPath(image) is not null) return true;
+        return image.Equals(ClaudePackage.Current(), StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeProtocol(string? raw) =>

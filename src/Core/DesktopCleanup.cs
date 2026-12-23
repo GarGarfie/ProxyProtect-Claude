@@ -124,14 +124,19 @@ public static class DesktopCleanup
         var candidates = new List<string>();
         if (!string.IsNullOrWhiteSpace(local))
         {
-            candidates.Add(Path.Combine(local, "Claude-Data", "claude_pzs8sxrjxfjjc"));
-            candidates.Add(Path.Combine(local, "Claude"));
-            candidates.Add(Path.Combine(local, "Packages", GuardProtocol.Family, "LocalCache", "Roaming", "Claude"));
-            candidates.Add(Path.Combine(local, "Packages", GuardProtocol.Family, "LocalCache", "Local", "Claude"));
+            foreach (var family in GuardProtocol.DesktopFamilies)
+                candidates.Add(Path.Combine(local, "Claude-Data", family.ToLowerInvariant()));
         }
         if (!string.IsNullOrWhiteSpace(roaming))
+            candidates.Add(Path.Combine(roaming, "Claude"));
+        if (!string.IsNullOrWhiteSpace(local))
         {
-            candidates.Insert(Math.Min(1, candidates.Count), Path.Combine(roaming, "Claude"));
+            candidates.Add(Path.Combine(local, "Claude"));
+            foreach (var family in GuardProtocol.DesktopFamilies)
+            {
+                candidates.Add(Path.Combine(local, "Packages", family, "LocalCache", "Roaming", "Claude"));
+                candidates.Add(Path.Combine(local, "Packages", family, "LocalCache", "Local", "Claude"));
+            }
         }
 
         var result = new List<string>();

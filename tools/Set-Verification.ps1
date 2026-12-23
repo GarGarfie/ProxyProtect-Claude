@@ -9,11 +9,19 @@ param(
 )
 . (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
 
+# A v1.2.1 update runner repeats Test after Install.ps1. The installer already
+# kept the identical pin or selected Pending. Never issue a new pin here.
+if ($Mode -eq 'Test') {
+    $legacy = Get-Variable -Name rpLegacyUpgradeState -ValueOnly -ErrorAction SilentlyContinue
+    if ($legacy -and $legacy.Home -eq $rpHome -and $PSScriptRoot -eq $rpHome -and
+        (Get-Variable -Name wasTest -ValueOnly -ErrorAction SilentlyContinue) -eq $true) { return }
+}
+
 if ($Mode -eq 'Verified' -and -not $PacketCapturePassed) {
     throw 'Verification requires -PacketCapturePassed after a successful isolated packet capture.'
 }
 if ($Mode -eq 'Test') {
-    Write-Warning 'Test grants network access to an unverified build. Use only in an isolated Windows VM with packet capture. Never use a personal Claude account for testing.'
+    Write-Warning 'Test grants network access to an unverified build. Use only on a dedicated, isolated Windows test host with packet capture. Never use a personal Claude account for testing.'
 }
 Assert-RouteProtectClosed
 if (-not (Get-RouteProtectInstallation)) { throw 'ProxyProtect-Claude service is missing.' }
@@ -35,7 +43,7 @@ else {
 Stop-RouteProtectService
 try {
     [IO.File]::WriteAllText($rpMode, $newMode, $rpUtf8)
-    Start-Service -Name $rpService
+    if (!(Test-RouteProtectServiceDisabled)) { Start-Service -Name $rpService }
 }
 catch {
     [IO.File]::WriteAllText($rpMode, 'pending', $rpUtf8)

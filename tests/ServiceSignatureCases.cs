@@ -27,5 +27,21 @@ internal static class ServiceSignatureCases
         var revoked = GuardService.ClassifyClaudeCode(paths, Verify);
         if (!revoked.Deny.SequenceEqual(paths) || revoked.Allow.Count != 0)
             throw new InvalidOperationException("Failed re-verification must revoke the local tunnel exception.");
+
+        var active = new GuardService.CodeScope(paths, [retry]);
+        if (GuardService.CodeScope.NeedsUpdate(active, paths.Reverse(), [retry.ToUpperInvariant()]) ||
+            !GuardService.CodeScope.NeedsUpdate(active, paths, []) ||
+            !GuardService.CodeScope.NeedsUpdate(null, [], []) ||
+            GuardService.CodeScope.NeedsUpdate(new([], []), [], []))
+            throw new InvalidOperationException("Rearm must replace retained CLI permits even after an empty scan.");
+
+        string pinned = new('A', 64);
+        foreach (var mode in new[] { "test:" + pinned, "verified:" + pinned })
+        {
+            if (!GuardService.PinStillValid(mode, retry, _ => pinned) ||
+                GuardService.PinStillValid(mode, retry, _ => new string('B', 64)) ||
+                GuardService.PinStillValid(mode, retry, _ => throw new IOException()))
+                throw new InvalidOperationException("A changed or unreadable binary cannot inherit a manual hash pin.");
+        }
     }
 }

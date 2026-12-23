@@ -47,10 +47,21 @@ internal interface ITunnel : IDisposable
 
 internal class SessionEnvironment
 {
-    public virtual string? CurrentPackage() => ClaudePackage.Current();
+    public virtual void LaunchDesktop(int port, string path, Func<bool> current) => ClaudePackage.Launch(port, path, current);
+    public virtual void LaunchRoutedDesktop(int port, int ingressPort, string path, Func<bool> current) =>
+        ClaudePackage.Launch(port, path, current, ingressPort);
+    public virtual bool DesktopPolicyClear() => DesktopProxyPolicy.HasProxyConfiguration() == false;
+    public virtual Task<bool> ProbeIngress(int port, ITunnel worker, CancellationToken token) =>
+        IngressDns.ProbeAsync(port, () => worker.Healthy, token);
+    public virtual void LaunchTerminal(ProcessStartInfo info)
+    {
+        using var process = Process.Start(info) ?? throw new InvalidOperationException();
+    }
+    public virtual string[] CurrentDesktops() => ClaudePackage.CurrentDesktops();
     public virtual bool ClaudeRunning() => ClaudePackage.Running();
     public virtual bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => ClaudePackage.CodeRunning(extraPaths);
     public virtual bool ServiceRunning() => WindowsGuard.IsServiceRunning();
+    public virtual bool ServiceAbsentOrDisabled() => WindowsGuard.ServiceAbsentOrDisabled();
     public virtual IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) =>
         ClaudeCode.Discover(null, extraPaths);
     public virtual Task<ProxySnapshot> Read(Settings settings, CancellationToken token) => ProxyAdapter.ReadAsync(settings, token);
@@ -59,19 +70,22 @@ internal class SessionEnvironment
     public virtual ITunnel CreateTunnel(int port) => new Tunnel(port);
     public virtual TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
+        string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+        IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
         => TrafficMonitor.Capture(path, pid, port, address, remotePort, allowedClaudeCode, blockedClaudeCode,
-            upstreamMode, workerLocalIps, allowEmptyClaudePath: true);
+            upstreamMode, workerLocalIps, allowEmptyClaudePath: true, desktopPaths: desktopPaths, desktopIngressPort: desktopIngressPort);
 }
 
 internal sealed record ChannelView(int Pid, int Port, IPAddress? Address, int RemotePort, Tunnel? Tunnel,
-    string UpstreamMode = "direct", string UpstreamProtocol = "tcp", string AdapterName = "", IPAddress[]? WorkerLocalIps = null);
+    string UpstreamMode = "direct", string UpstreamProtocol = "tcp", string AdapterName = "", IPAddress[]? WorkerLocalIps = null,
+    string[]? DesktopPaths = null, PathBlock? LastPathBlock = null, int DesktopIngressPort = 0);
 
 internal sealed class Session : IDisposable
 {
     private readonly IGuardChannel guard;
     private readonly SessionEnvironment environment;
     private readonly Func<int, (bool Applied, bool Conflict, string Detail)> applyDesktopPolicy;
+    private readonly Func<int, bool> matchesDesktopPolicy;
     private readonly Action restoreDesktopPolicy;
     private readonly Func<long> clock;
     internal CancellationToken ShutdownToken { private get; set; }
@@ -80,11 +94,12 @@ internal sealed class Session : IDisposable
     internal Session(IGuardChannel guard, SessionEnvironment environment,
         Func<int, (bool Applied, bool Conflict, string Detail)>? applyDesktopPolicy = null,
         Action? restoreDesktopPolicy = null,
-        Func<long>? clock = null)
+        Func<long>? clock = null, Func<int, bool>? matchesDesktopPolicy = null)
     {
         this.guard = guard;
         this.environment = environment;
         this.applyDesktopPolicy = applyDesktopPolicy ?? DesktopProxyPolicy.Apply;
+        this.matchesDesktopPolicy = matchesDesktopPolicy ?? DesktopProxyPolicy.MatchesCurrentPort;
         this.restoreDesktopPolicy = restoreDesktopPolicy ?? (() => _ = DesktopProxyPolicy.Restore());
         this.clock = clock ?? (() => Environment.TickCount64);
     }
@@ -94,10 +109,16 @@ internal sealed class Session : IDisposable
     // Claude retains this port in its launch arguments across a temporary block.
     // Dashboard.TunnelPort is deliberately zero when the listener is not live.
     internal int DesktopLaunchPort => Volatile.Read(ref port);
+    private DesktopIngressRelay? ingress;
+    private int desktopIngressPort;
+    internal int DesktopIngressPort => Volatile.Read(ref desktopIngressPort);
+    internal bool DesktopRunning => environment.ClaudeRunning();
     private bool repickPort;
     private Reply? baseline;
     private Task<(string Ip, string Country)>? location;
-    private Task<ProbeResult>? probe;
+    private Task<(ProbeResult Result, long Milliseconds)>? probe;
+    private long previousProbeMs, lastGuardRequest, lastGuardReceipt;
+    private bool eventsOnHeartbeat;
     private Task<IReadOnlyList<ClaudeCodeBinary>>? codeScanTask;
     private string? codeScanKey, codeScanTaskKey;
     private IReadOnlyList<ClaudeCodeBinary> discoveredCode = [];
@@ -110,9 +131,14 @@ internal sealed class Session : IDisposable
     private ulong interfaceLuid;
     private IPAddress[] workerLocalIps = [];
     private string connection = "";
+    private bool? protectedConnectionObserved;
+    private bool? desktopConnectionObserved;
+    private DesktopPolicyObservation? policyObservation;
     private (string Ip,string Country) lastExit = ("","");
     private bool exitLookupFailed;
     private bool lastBootGuard, bootGuardActive, eventsSubscribed;
+    private uint eventSubscriptionError;
+    private long eventGeneration;
     private long totalDrops, lastFetchedDrops = -1;
     private WfpDropEvent[] recentDrops = [];
     private const int MaxAutoRetryFailures = 3;
@@ -125,23 +151,62 @@ internal sealed class Session : IDisposable
     private DateTimeOffset? lastStepUtc;
     private long lastStepUnbiasedMs;
     private int desktopPolicyAttemptedPort;
-    private bool desktopPolicyApplied, desktopPolicyActive;
+    private bool desktopPolicyApplied, desktopPolicyActive, desktopPolicyWriteSuspended;
     private ProbeResult previousProbe;
     private sealed class PolicyViolationError(string message) : Exception(message);
-    internal ChannelView View() => enabled
-        ? new(tunnel!.Pid, port, upstream, upstreamPort, tunnel as Tunnel,
-            upstreamMode, upstreamProtocol, adapterName, workerLocalIps)
-        : new(previousPid, port, null, 0, null);
-    private bool enabled;
+    private PathBlock? lastPathBlock;
+    internal ChannelView View() => enabled && tunnel is { } current
+        ? new(current.Pid, port, upstream, upstreamPort, current as Tunnel,
+            upstreamMode, upstreamProtocol, adapterName, workerLocalIps, baseline?.DesktopPaths, lastPathBlock, DesktopIngressPort)
+        : new(previousPid, port, null, 0, null, LastPathBlock: lastPathBlock);
+    private volatile bool enabled;
+    private volatile string? activeChannelId;
+    internal string? ChannelId => Volatile.Read(ref networkChangedPending) == 0 ? activeChannelId : null;
+    internal string[]? CoveredCodePaths => baseline?.CoveredCodePaths;
+    private long routeTestUntil;
+    internal bool RouteTestReady => guard.Connected && baseline is { Ok: true, RouteTestReady: true } &&
+        Environment.TickCount64 < Interlocked.Read(ref routeTestUntil);
 
-    public bool Live => enabled && guard.Connected && tunnel?.Healthy == true;
+    public bool Live => enabled && guard.Connected && tunnel?.Healthy == true &&
+        (DesktopIngressPort == 0 || ingress?.Healthy == true);
+    internal static bool IsLaunchLeaseFresh(long sent, long now) => sent >= 0 && now >= sent && now - sent < 4000;
+    internal bool LaunchLeaseFresh => Live &&
+        IsLaunchLeaseFresh(Interlocked.Read(ref lastGuardRequest), Environment.TickCount64);
     internal bool Connected => guard.Connected;
-    internal bool HasNewDrops => guard.Connected && totalDrops != lastFetchedDrops;
+    // Older services omit the initial Enable snapshot. Keep polling them as
+    // before, and never suppress explicit or blocked-state evidence requests.
+    internal bool ShouldQueryEvents(bool explicitCheck, bool periodicDue) =>
+        guard.Connected && (explicitCheck || totalDrops != lastFetchedDrops ||
+            periodicDue && (!enabled || !eventsOnHeartbeat));
     internal (long Total, WfpDropEvent[] Recent, bool Subscribed, bool BootGuard) EventsSnapshot() =>
         (totalDrops, recentDrops, eventsSubscribed, bootGuardActive);
     internal int LastClaudeStatus() => tunnel?.LastClaudeStatusCode ?? 0;
-    private bool IdentityOk => baseline is { Ok: true } &&
-        string.Equals(environment.CurrentPackage() ?? "", baseline.ClaudePath, StringComparison.OrdinalIgnoreCase);
+    private string[] matchedDesktops = [];
+    private bool IdentityOk
+    {
+        get
+        {
+            matchedDesktops = [];
+            if (baseline is not { Ok: true }) return false;
+            var paths = environment.CurrentDesktops();
+            if (!DesktopScopeMatches(paths, baseline)) return false;
+            matchedDesktops = paths;
+            return true;
+        }
+    }
+
+    internal static bool DesktopScopeMatches(string[] installed, Reply service)
+    {
+        if (!service.Ok) return false;
+        if (installed.Length == 0) return string.IsNullOrEmpty(service.ClaudePath);
+        // Older services know only the original family. Never infer Store coverage from a global Ready.
+        if (service.DesktopPaths is null)
+            return installed.Length == 1 && GuardProtocol.DesktopFamilyForPath(installed[0]) != GuardProtocol.StoreFamily &&
+                string.Equals(installed[0], service.ClaudePath, StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(service.ClaudePath) ||
+            !service.DesktopPaths.Contains(service.ClaudePath, StringComparer.OrdinalIgnoreCase)) return false;
+        return installed.All(path => service.DesktopPaths.Contains(path, StringComparer.OrdinalIgnoreCase));
+    }
 
     internal static bool CanBind(int candidate)
     {
@@ -177,50 +242,63 @@ internal sealed class Session : IDisposable
     {
         Volatile.Write(ref networkChangedReason, string.IsNullOrWhiteSpace(reason) ? L10n.T("网络或电源状态变化", "Network or power state changed", "Изменилось состояние сети или питания") : reason);
         Interlocked.Exchange(ref networkChangedPending, 1);
+        Volatile.Read(ref ingress)?.Dispose();
         Volatile.Write(ref nextProbe, 0);
     }
 
     private void SyncDesktopPolicy(bool shouldApply)
     {
-        if (shouldApply && enabled && port is >= 30000 and <= 46000)
+        if (!shouldApply || !enabled || port is < 30000 or > 46000)
         {
-            if (desktopPolicyAttemptedPort == port) return;
-            desktopPolicyAttemptedPort = port;
-            try
-            {
-                var (applied, _, _) = applyDesktopPolicy(port);
-                if (applied)
-                {
-                    desktopPolicyApplied = true;
-                    desktopPolicyActive = true;
-                }
-                else
-                {
-                    desktopPolicyActive = false;
-                }
-            }
-            catch { desktopPolicyActive = false; }
-        }
-        else
-        {
-            desktopPolicyAttemptedPort = 0;
             RestoreDesktopPolicyIfApplied();
+            if (!shouldApply) desktopPolicyWriteSuspended = false;
+            return;
         }
+
+        // Only write on entry. A renewal must observe external changes without
+        // fighting them, including when the owner marker itself disappears.
+        if (desktopPolicyAttemptedPort != port && !desktopPolicyWriteSuspended)
+        {
+            desktopPolicyAttemptedPort = port;
+            try { desktopPolicyApplied = applyDesktopPolicy(port).Applied; }
+            catch { desktopPolicyApplied = false; }
+        }
+        bool wasActive = desktopPolicyActive;
+        desktopPolicyActive = desktopPolicyApplied && desktopPolicyAttemptedPort == port && PolicyStillOwned();
+        if (!desktopPolicyActive || !wasActive) policyObservation = null;
+        desktopPolicyWriteSuspended = !desktopPolicyActive;
+    }
+
+    private bool PolicyStillOwned()
+    {
+        try { return matchesDesktopPolicy(desktopPolicyAttemptedPort); }
+        catch { return false; }
     }
 
     private void RestoreDesktopPolicyIfApplied()
     {
+        if (desktopPolicyApplied)
+        {
+            // Do not take over an external replacement on automatic reconnect.
+            // Restore itself rechecks ownership and preserves external values.
+            desktopPolicyWriteSuspended = !PolicyStillOwned();
+            try { restoreDesktopPolicy(); }
+            catch { desktopPolicyWriteSuspended = true; }
+        }
         desktopPolicyAttemptedPort = 0;
-        if (!desktopPolicyApplied && !desktopPolicyActive) return;
         desktopPolicyApplied = false;
         desktopPolicyActive = false;
-        try { restoreDesktopPolicy(); }
-        catch { }
+        policyObservation = null;
     }
 
     private void Close()
     {
+        lastPathBlock = null;
+        eventsOnHeartbeat = false;
+        activeChannelId = null;
         enabled = false;
+        Interlocked.Exchange(ref ingress, null)?.Dispose();
+        Volatile.Write(ref desktopIngressPort, 0);
         RestoreDesktopPolicyIfApplied();
         var closingTunnel = tunnel;
         int closedPid = closingTunnel?.Pid ?? 0;
@@ -229,6 +307,9 @@ internal sealed class Session : IDisposable
         if (closingTunnel is not null)
             previousPid = !closingTunnel.Exited && closedPid > 4 ? closedPid : 0;
         connection = "";
+        protectedConnectionObserved = null;
+        desktopConnectionObserved = null;
+        policyObservation = null;
         lastExit = ("","");
         exitLookupFailed = false;
         upstream = null;
@@ -244,8 +325,12 @@ internal sealed class Session : IDisposable
         selection.Reset();
     }
 
-    private async Task<bool> Deny(string[]? extraPaths = null, bool? bootGuard = null)
+    private async Task<bool> Deny(string[] extraPaths, bool bootGuard, bool continuingBlock = false)
     {
+        var prior = continuingBlock && !enabled && guard.Connected ? lastPathBlock : null;
+        PathBlock? retained = null;
+        activeChannelId = null;
+        Volatile.Read(ref ingress)?.Dispose();
         RestoreDesktopPolicyIfApplied();
         try
         {
@@ -255,10 +340,16 @@ internal sealed class Session : IDisposable
             var refreshToken = guard.Connected && baseline is { Ok: true }
                 ? ShutdownToken : CancellationToken.None;
             baseline = await guard.Send(new("Block", ExtraClaudeCodePaths: extraPaths,
-                BootGuard: bootGuard ?? lastBootGuard,
+                BootGuard: bootGuard,
                 ThirdPartyApps: ThirdPartyProtection.Parse(lastThirdPartySelection)), refreshToken);
             SyncReplyMeta(baseline);
-            if (IdentityOk) return true;
+            if (IdentityOk)
+            {
+                if (prior is { Recovered: false } && baseline.Approved &&
+                    prior.DesktopPaths.SequenceEqual(matchedDesktops, StringComparer.OrdinalIgnoreCase))
+                    retained = prior.Observe(totalDrops, [], eventsSubscribed, DateTimeOffset.UtcNow, eventGeneration);
+                return true;
+            }
         }
         catch (OperationCanceledException) when (ShutdownToken.IsCancellationRequested)
         {
@@ -266,7 +357,11 @@ internal sealed class Session : IDisposable
             throw;
         }
         catch { baseline = null; }
-        finally { Close(); }
+        finally
+        {
+            Close();
+            lastPathBlock = retained;
+        }
         return false;
     }
 
@@ -276,35 +371,48 @@ internal sealed class Session : IDisposable
         try
         {
             var reply = await guard.Send(new("Events"), ct);
-            if (reply.Ok)
-            {
-                // Events can revoke an earlier coverage report during a blocked
-                // retry interval. Their CLI counts are intentionally absent.
-                if (baseline is not null)
-                    baseline = baseline with
-                    {
-                        ThirdPartyApps = reply.ThirdPartyApps, ThirdPartyPaths = reply.ThirdPartyPaths,
-                        ThirdPartySelection = reply.ThirdPartySelection
-                    };
-                totalDrops = reply.TotalDrops;
-                recentDrops = reply.RecentDrops ?? [];
-                bootGuardActive = reply.BootGuardActive;
-                eventsSubscribed = reply.EventsSubscribed;
-                lastFetchedDrops = reply.TotalDrops;
-            }
+            if (!reply.Ok) throw new IOException("Guard event query failed.");
+            VerifyReplyScope(reply);
+            // Events omit CLI counts, but can revoke coverage since the previous step.
+            if (baseline is not null)
+                baseline = baseline with
+                {
+                    ThirdPartyApps = reply.ThirdPartyApps, ThirdPartyPaths = reply.ThirdPartyPaths,
+                    ThirdPartySelection = reply.ThirdPartySelection,
+                    CoveredCodePaths = reply.CoveredCodePaths, RouteTestReady = reply.RouteTestReady
+                };
+            totalDrops = reply.TotalDrops;
+            recentDrops = reply.RecentDrops ?? [];
+            bootGuardActive = reply.BootGuardActive;
+            eventsSubscribed = reply.EventsSubscribed;
+            eventSubscriptionError = reply.EventSubscriptionError;
+            eventGeneration = reply.EventGeneration;
+            lastFetchedDrops = reply.TotalDrops;
+            if (lastPathBlock is { Recovered: false } block)
+                lastPathBlock = block.Observe(totalDrops, recentDrops, eventsSubscribed, DateTimeOffset.UtcNow, eventGeneration);
         }
         catch
         {
-            if (baseline is not null) baseline = baseline with { ThirdPartyApps = [], ThirdPartyPaths = [] };
+            // Losing this pipe also loses the service lease. Never publish the previous
+            // Protected result or keep its dedicated worker alive after that happens.
+            Dispose();
+            baseline = null;
+            eventsSubscribed = bootGuardActive = false;
+            eventSubscriptionError = 0;
+            eventGeneration = 0;
         }
         return EventsSnapshot();
     }
 
-    internal Dashboard WithCurrentAppScope(Dashboard state) => state with
+    internal Dashboard WithCurrentAppScope(Dashboard state) => !guard.Connected
+        ? Unknown(L10n.T("保护服务连接已中断，正在重新核验。", "Guard connection lost. Rechecking protection.",
+            "Соединение со службой потеряно. Защита проверяется повторно."))
+        : state with
     {
         ThirdPartySelection = baseline?.ThirdPartySelection,
-        ThirdPartyApps = guard.Connected ? baseline?.ThirdPartyApps : null,
-        ThirdPartyPaths = guard.Connected ? baseline?.ThirdPartyPaths : null
+        ThirdPartyApps = baseline?.ThirdPartyApps,
+        EventSubscriptionError = eventSubscriptionError,
+        ThirdPartyPaths = baseline?.ThirdPartyPaths
     };
 
     public static Dashboard Unknown(string reason) => new(GuardState.Unknown, reason, "", "", "", "",
@@ -315,45 +423,67 @@ internal sealed class Session : IDisposable
 
     internal static string DesktopPackageVersion(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return "";
-        var folder = Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)));
-        return folder?.Split('_') is ["Claude", var version, ..] && Version.TryParse(version, out var parsed)
-            ? parsed.ToString() : "";
+        return GuardProtocol.DesktopFamilyForPackage(Path.GetFileName(GuardProtocol.DesktopPackageRoot(path)),
+            out var version) is null ? "" : version.ToString();
     }
 
     private Dashboard Status(GuardState state, string reason, ProxySnapshot? candidate = null, GuardIssue issue = GuardIssue.None)
     {
+        bool desktopInstalled;
+        try
+        {
+            desktopInstalled = baseline is { Ok: true }
+                ? !string.IsNullOrEmpty(baseline.ClaudePath) : environment.CurrentDesktops().Length > 0;
+        }
+        catch (InvalidDataException)
+        {
+            return Unknown(L10n.T("无法读取 Claude 的安装信息。请等待应用更新完成后重新自检。",
+                "Cannot read the Claude installation. Run the self-check after the update finishes.",
+                "Не удалось прочитать данные установки Claude. Повторите проверку после обновления."))
+                with { Issue = GuardIssue.AppVerification };
+        }
+        // One verified observation per dashboard snapshot. Live checks both listener tables.
+        bool live = Live;
         var display = exitLookupFailed ? (Ip: "", Country: "") : lastExit;
-        var metadata = Live && display.Ip.Length != 0 ? tunnel?.ExitFor(display.Ip) : null;
+        var metadata = live && display.Ip.Length != 0 ? tunnel?.ExitFor(display.Ip) : null;
         string loc = metadata?.Location is { Length: > 0 } resolved
             ? resolved
             : (display.Item2.Length == 2 ? LocationFormatter.CountryName(display.Item2) : "");
         int allowedCode = baseline is { Ok: true } ? baseline.ClaudeCodeAllowed : discoveredCode.Count(b => b.SignatureValid);
         int invalidCode = baseline is { Ok: true } ? baseline.ClaudeCodeInvalid : discoveredCode.Count(b => !b.SignatureValid);
         string asn = metadata?.Asn ?? "", org = metadata?.Org ?? "";
-        string asnTier = Live && (asn.Length > 0 || org.Length > 0) ? ExitPolicy.ClassifyAsn(asn, org) : "";
-        int asnNum = Live ? ParseAsnNumber(asn) : 0;
-        string asnOrg = Live ? org : "";
-        string mitmWarning = Live ? (tunnel?.MitmWarning ?? "") : "";
-        string http403Alert = Live && tunnel?.LastClaudeStatusCode == 403
+        string asnTier = live && (asn.Length > 0 || org.Length > 0) ? ExitPolicy.ClassifyAsn(asn, org) : "";
+        int asnNum = live ? ParseAsnNumber(asn) : 0;
+        string asnOrg = live ? org : "";
+        string mitmWarning = live ? (tunnel?.MitmWarning ?? "") : "";
+        string http403Alert = live && tunnel?.LastClaudeStatusCode == 403
             ? L10n.T(
                 "警告：claude.ai 返回 HTTP 403，当前出口 IP 可能已被 Anthropic/Cloudflare 限制访问，建议尽快更换节点。",
                 "Warning: claude.ai returned HTTP 403. Current exit IP may be blocked by Anthropic/Cloudflare — switch nodes promptly.",
                 "Предупреждение: claude.ai вернул HTTP 403. Текущий IP выхода может быть заблокирован Anthropic/Cloudflare — смените узел.")
             : "";
         return new(state, reason, candidate?.Mode ?? "", candidate?.Node ?? "", display.Item1, display.Item2,
-            DateTime.Now, state != GuardState.Unknown, Live, baseline?.Approved == true && state != GuardState.Unknown,
+            DateTime.Now, state != GuardState.Unknown, live, baseline?.Approved == true && state != GuardState.Unknown,
             environment.ClaudeRunning())
         {
             Issue = issue,
+            ChannelId = activeChannelId,
+            TunnelPid = live ? tunnel!.Pid : 0,
             LastKnownExit = exitLookupFailed ? lastExit : null,
             Connection = string.IsNullOrEmpty(connection) ? L10n.T("未观测", "Not observed", "Не наблюдалось") : connection,
+            ProtectedConnectionObserved = live ? protectedConnectionObserved : null,
+            DesktopConnectionObserved = live ? desktopConnectionObserved : null,
             Alert = http403Alert,
-            Location = Live ? loc : "",
-            TunnelPort = Live ? port : 0,
-            ClaudeInstalled = baseline is { Ok: true }
-                ? !string.IsNullOrEmpty(baseline.ClaudePath)
-                : !string.IsNullOrEmpty(environment.CurrentPackage()),
+            Location = live ? loc : "",
+            TunnelPort = live ? port : 0,
+            DesktopIngressPort = live ? DesktopIngressPort : 0,
+            DesktopIngressActivity = live && state == GuardState.Protected && baseline?.Approved == true
+                ? ingress?.Snapshot(ChannelId) : null,
+            ClaudeInstalled = desktopInstalled,
+            StoreDesktopVerified = state != GuardState.Unknown && baseline?.Approved == true &&
+                matchedDesktops.Any(p => GuardProtocol.DesktopFamilyForPath(p) == GuardProtocol.StoreFamily),
+            DirectDesktopVerified = state != GuardState.Unknown && baseline?.Approved == true &&
+                matchedDesktops.Any(p => GuardProtocol.DesktopFamilyForPath(p) == GuardProtocol.Family),
             ClaudeCodeRunning = issue == GuardIssue.AppVerification
                 ? RecoveryCodeRunning() : environment.ClaudeCodeRunning(lastExtraPaths),
             ClaudeCodeAllowed = allowedCode,
@@ -364,6 +494,7 @@ internal sealed class Session : IDisposable
             BlockedDropsTotal = totalDrops,
             BootGuardActive = bootGuardActive,
             EventsSubscribed = eventsSubscribed,
+            EventSubscriptionError = guard.Connected ? eventSubscriptionError : 0,
             AsnTier = asnTier,
             Asn = asnNum,
             AsnOrg = asnOrg,
@@ -371,7 +502,10 @@ internal sealed class Session : IDisposable
             ReputationCheckedAt = metadata?.CheckedAt,
             Ratings = metadata != null && state is (GuardState.Protected or GuardState.Audit)
                 ? tunnel!.RatingsFor(display.Ip) : NodeRatings.Empty,
-            DesktopPolicyActive = Live && desktopPolicyActive,
+            DesktopPolicyActive = live && desktopPolicyActive && state == GuardState.Protected &&
+                baseline?.Approved == true && ChannelId != null,
+            PolicyObservation = live && desktopPolicyActive && state == GuardState.Protected &&
+                baseline?.Approved == true && ChannelId != null ? policyObservation : null,
             MitmWarning = mitmWarning,
             NodeKey = candidate is null ? "" : EnvironmentStamp.Node(candidate),
             RouteKey = candidate?.Revision ?? ""
@@ -420,12 +554,32 @@ internal sealed class Session : IDisposable
         }
     }
 
+    private void VerifyReplyScope(Reply reply)
+    {
+        if (baseline?.DesktopPaths is { } expected &&
+            (reply.DesktopPaths is null || !expected.SequenceEqual(reply.DesktopPaths, StringComparer.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Claude Desktop coverage changed during the session.");
+    }
+
+    internal static Reply ConfirmIngress(Reply reply, int requested)
+    {
+        if (!reply.Ok || reply.DesktopIngressPort != requested)
+            throw new AdapterError(L10n.T("保护服务未确认 Desktop 专用入口。请同步更新客户端和服务。",
+                "Desktop route not confirmed. Update both the client and guard service.",
+                "Служба не подтвердила маршрут Desktop. Обновите клиент и службу вместе."));
+        return reply;
+    }
+
     private void SyncReplyMeta(Reply reply)
     {
+        VerifyReplyScope(reply);
+        Interlocked.Exchange(ref routeTestUntil, reply is { Ok: true, RouteTestReady: true }
+            ? Environment.TickCount64 + 5000 : 0);
         if (baseline is not null)
             baseline = baseline with
             {
                 ClaudeCodeAllowed = reply.ClaudeCodeAllowed, ClaudeCodeInvalid = reply.ClaudeCodeInvalid,
+                CoveredCodePaths = reply.CoveredCodePaths, RouteTestReady = reply.RouteTestReady,
                 ThirdPartySelection = reply.ThirdPartySelection,
                 ThirdPartyApps = reply.ThirdPartyApps,
                 ThirdPartyPaths = reply.ThirdPartyPaths
@@ -433,11 +587,40 @@ internal sealed class Session : IDisposable
         totalDrops = reply.TotalDrops;
         bootGuardActive = reply.BootGuardActive;
         eventsSubscribed = reply.EventsSubscribed;
+        eventSubscriptionError = reply.EventSubscriptionError;
+        eventGeneration = reply.EventGeneration;
         if (reply.RecentDrops is not null)
         {
             recentDrops = reply.RecentDrops;
             lastFetchedDrops = reply.TotalDrops;
         }
+    }
+
+    // The request timestamp remains the conservative bound for ingress.
+    // Receipt time is diagnostic only and cannot extend a lease.
+    private void AcceptHeartbeat(Reply reply, int requested, long sent, DateTimeOffset? beforeEnable = null)
+    {
+        long received = Environment.TickCount64;
+        SyncReplyMeta(ConfirmIngress(reply, requested));
+        if (beforeEnable.HasValue)
+        {
+            eventsOnHeartbeat = reply.RecentDrops != null;
+            // A denial can arrive between the final Events poll and Enable.
+            // Exclude later events, which could belong to a newly active app.
+            if (eventsOnHeartbeat && lastPathBlock is { Recovered: false } block)
+                lastPathBlock = block.Observe(totalDrops, recentDrops, eventsSubscribed, beforeEnable.Value, eventGeneration);
+        }
+        lastGuardReceipt = received;
+        Interlocked.Exchange(ref lastGuardRequest, sent);
+    }
+
+    internal static string RenewalTiming(long sent, long received, long start, long now)
+    {
+        long gap = start - sent, previous = received - sent, elapsed = start - received, wait = now - start;
+        return L10n.T(
+            $" 两次请求间隔 {gap} ms，上次回执耗时 {previous} ms，收到回执后经过 {elapsed} ms，本次等待 {wait} ms。",
+            $" Requests were {gap} ms apart. Previous reply took {previous} ms. Time since receipt {elapsed} ms. Current wait {wait} ms.",
+            $" Интервал между запросами {gap} мс. Предыдущий ответ получен за {previous} мс. С момента получения прошло {elapsed} мс. Текущее ожидание {wait} мс.");
     }
 
     private static string PolicyKey(Settings s) =>
@@ -492,12 +675,23 @@ internal sealed class Session : IDisposable
     private static string ProbeDetail(ProbeResult result) => result switch
     {
         ProbeResult.Timeout => L10n.T("请求超时", "request timed out", "время ожидания истекло"),
+        ProbeResult.IngressDns => L10n.T("专用 DNS 或解析后的 TLS 连接失败", "dedicated DNS or subsequent TLS failed", "сбой выделенного DNS или последующего TLS"),
         ProbeResult.Transport => L10n.T("连接失败或中断", "connection failed or was interrupted", "сбой или обрыв соединения"),
         ProbeResult.Tls => L10n.T("TLS 验证失败", "TLS verification failed", "ошибка проверки TLS"),
         ProbeResult.ProxyAuthentication => L10n.T("代理要求身份验证", "proxy authentication required", "прокси требует авторизации"),
         ProbeResult.ListenerLost => L10n.T("专用代理已退出或端口归属变化", "proxy stopped or port owner changed", "прокси остановлен или порт сменил владельца"),
         _ => L10n.T("未获得有效响应", "no valid response", "нет корректного ответа")
     };
+
+    private async Task<(ProbeResult, long)> TimedProbe(ITunnel worker, CancellationToken token, bool confirm = false,
+        int ingressWorkerPort = 0)
+    {
+        var timer = Stopwatch.StartNew();
+        var check = ingressWorkerPort == 0 ? null : environment.ProbeIngress(ingressWorkerPort, worker, token);
+        var result = await worker.Probe(token, confirm);
+        if (check != null && !await check && result == ProbeResult.Ok) result = ProbeResult.IngressDns;
+        return (result, timer.ElapsedMilliseconds);
+    }
 
     private TrafficSample ReadConnections(bool closing, Settings settings)
     {
@@ -507,10 +701,21 @@ internal sealed class Session : IDisposable
         IEnumerable<string> blockedCode = settings.ProtectClaudeCode
             ? discoveredCode.Where(b => !b.SignatureValid).Select(b => b.Path)
             : discoveredCode.Select(b => b.Path);
+        long sampledAt = Environment.TickCount64;
         var observed = environment.Sample(baseline!.ClaudePath, closing ? previousPid : tunnel!.Pid,
             port, closing ? null : upstream, closing ? 0 : upstreamPort, allowedCode, blockedCode,
-            closing ? "direct" : upstreamMode, closing ? null : workerLocalIps);
+            closing ? "direct" : upstreamMode, closing ? null : workerLocalIps, baseline.DesktopPaths,
+            closing ? 0 : DesktopIngressPort);
         connection = observed.Summary;
+        bool usable = !closing && observed.Available && !observed.Unsafe;
+        protectedConnectionObserved = usable ? observed.Observed : null;
+        desktopConnectionObserved = usable ? observed.DesktopTunnelTcp > 0 : null;
+        // Observed may also mean CLI or a helper. A policy match is specific to
+        // the approved Desktop scope on the current HTTP lease, never to those roles.
+        policyObservation = usable && settings.SyncDesktopProxyPolicy && !settings.DesktopIngress &&
+            desktopPolicyActive && ChannelId is { } channel &&
+            observed.DesktopOtherLoopbackTcp == 0 && observed.DesktopExternalTcp == 0
+            ? new(channel, port, [.. matchedDesktops], observed.DesktopTunnelTcp, sampledAt) : null;
         if (!observed.Available) throw new AdapterError(L10n.T("当前无法核实进程连接，暂停放行。", "Unable to verify process connections; traffic paused.", "Не удалось проверить соединения процессов; доступ приостановлен."));
         return observed;
     }
@@ -526,7 +731,7 @@ internal sealed class Session : IDisposable
     {
         if (manual) ClearPolicyLatch();
         else ClearFailureBackoff();
-        var confirmed = await Deny();
+        var confirmed = await Deny(lastExtraPaths, lastBootGuard);
         return Status(Selection.Inactive(confirmed, manual, false),
             confirmed ? reason : L10n.T(
                 "无法确认阻断。请检查保护服务、安装位置和 Claude 版本。",
@@ -542,6 +747,11 @@ internal sealed class Session : IDisposable
         {
             guard.Dispose();
             baseline = null;
+            if (!environment.ServiceAbsentOrDisabled())
+                return new(false, true, L10n.T(
+                    "无法连接已安装的保护服务，持久阻断规则可能仍在。请重新启动保护服务后重试。",
+                    "The installed service is unavailable. Persistent blocks may remain. Restart the service and retry.",
+                    "Установленная служба недоступна. Правила блокировки могут остаться. Перезапустите службу и повторите попытку."));
             return new(true, true, L10n.T("未检测到运行中的保护服务。", "No running guard service detected.", "Запущенная служба защиты не обнаружена."));
         }
         try
@@ -578,11 +788,13 @@ internal sealed class Session : IDisposable
         string[] extraPaths = [];
         string? currentRev = null, currentPolicyKey = null;
         ProxySnapshot? currentSnap = null;
+        bool channelFailed = false, checkingUpstream = false;
         try
         {
             extraPaths = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
             lastExtraPaths = extraPaths;
             lastBootGuard = settings.BootGuard;
+            if (!settings.SyncDesktopProxyPolicy) desktopPolicyWriteSuspended = false;
             bool appsChanged = settings.ThirdPartyApps != lastThirdPartySelection;
             lastThirdPartySelection = settings.ThirdPartyApps;
             var nowUtc = DateTimeOffset.UtcNow;
@@ -595,6 +807,7 @@ internal sealed class Session : IDisposable
             lastStepUtc = nowUtc;
             lastStepUnbiasedMs = nowUnbiasedMs;
             bool netChanged = Interlocked.Exchange(ref networkChangedPending, 0) == 1;
+            if (netChanged) lastPathBlock = null;
             if (!enabled && settings.FixedPort is >= 30000 and <= 46000 && port != settings.FixedPort)
                 port = settings.FixedPort;
             if (manual) return await Halt(L10n.T(
@@ -618,17 +831,29 @@ internal sealed class Session : IDisposable
                         return Unknown(L10n.T("未收到保护服务的有效响应，请检查服务状态。",
                             "No valid response from the guard service. Check its status.",
                             "Служба защиты не ответила. Проверьте её состояние."));
-                    var path = environment.CurrentPackage();
+                    var installed = environment.CurrentDesktops();
+                    var path = installed.FirstOrDefault(p =>
+                        !(baseline.DesktopPaths ?? [baseline.ClaudePath]).Contains(p, StringComparer.OrdinalIgnoreCase))
+                        ?? installed.FirstOrDefault();
+                    var family = GuardProtocol.DesktopFamilyForPath(path);
+                    string? servicePath = family is null ? baseline.ClaudePath :
+                        (baseline.DesktopPaths ?? [baseline.ClaudePath]).FirstOrDefault(p =>
+                            GuardProtocol.DesktopFamilyForPath(p) == family);
+                    var pending = baseline.Approved ? PendingDesktopUpdate.Detect(path, servicePath) : null;
                     RefreshCodeCache(settings, extraPaths);
-                    return new Dashboard(GuardState.Unknown, L10n.T(
+                    return new Dashboard(GuardState.Unknown, pending is not null ? L10n.T(
+                        "保护服务已识别新版 Claude，Windows 仍在使用旧版。完成更新并通过核验前，专用通道保持关闭。",
+                        "The service found a newer Claude package. Windows still uses the old one. The tunnel stays closed until the update is verified.",
+                        "Служба обнаружила новую версию Claude, но Windows всё ещё использует старую. Туннель закрыт до проверки обновления.") : L10n.T(
                         "当前 Claude 与保护服务记录的安装路径不一致。请先暂停使用，等待重新核验。",
                         "The installed Claude path differs from the service record. Wait for verification before using Claude.",
                         "Путь к Claude не совпадает с записью службы. Дождитесь проверки, прежде чем использовать Claude."),
                         "", "", "", "", DateTime.Now, false, false, false, environment.ClaudeRunning())
                     {
                         Issue = GuardIssue.AppUpdate,
+                        PendingUpdate = pending,
                         InstalledDesktopVersion = DesktopPackageVersion(path),
-                        ServiceDesktopVersion = DesktopPackageVersion(baseline.ClaudePath),
+                        ServiceDesktopVersion = DesktopPackageVersion(servicePath),
                         ClaudeInstalled = !string.IsNullOrEmpty(path),
                         ClaudeCodeRunning = RecoveryCodeRunning()
                     };
@@ -653,14 +878,21 @@ internal sealed class Session : IDisposable
                     "固定专用代理端口必须在 30000 到 46000 之间。",
                     "Fixed dedicated proxy port must be between 30000 and 46000.",
                     "Фиксированный порт выделенного прокси должен быть в диапазоне 30000–46000."));
+            checkingUpstream = true;
             var snap = await environment.Read(settings, token);
             currentSnap = snap;
             var bind = environment.Verify(settings, snap);
+            checkingUpstream = false;
             token.ThrowIfCancellationRequested();
             if (!guard.Connected || !IdentityOk)
             {
                 if (enabled || guard.Connected) await Deny(extraPaths, settings.BootGuard);
-                if (!guard.Connected || !IdentityOk)
+                if (!guard.Connected || baseline is not { Ok: true })
+                    return Status(GuardState.Unknown, L10n.T(
+                        "无法确认保护服务状态。请在「设置」中检查后台保护服务是否已安装并正在运行。",
+                        "Unable to confirm guard service status. In Settings, check that the guard service is installed and running.",
+                        "Не удалось проверить состояние службы защиты. В настройках убедитесь, что служба установлена и запущена."), snap);
+                if (!IdentityOk)
                     return Status(GuardState.Unknown, L10n.T(
                         "已识别本机代理。请检查 Claude 版本，并使用开始菜单中的已安装版本。",
                         "Local proxy detected. Check Claude installation and launch from the Start Menu.",
@@ -676,7 +908,15 @@ internal sealed class Session : IDisposable
                         "The guard service could not verify Claude Desktop. Check that you installed the official Anthropic build and that the service is running.",
                         "Службе защиты не удалось проверить Claude Desktop. Убедитесь, что установлена официальная версия Anthropic и служба запущена."), snap, GuardIssue.AppVerification);
             }
-            var rev = snap.Revision + "|" + bind;
+            if (settings.DesktopIngress && (settings.Client != "v2rayN" || snap.UpstreamMode != "direct" ||
+                baseline?.Approved != true || matchedDesktops.Length == 0 || settings.SyncDesktopProxyPolicy ||
+                !environment.DesktopPolicyClear()))
+                throw new AdapterError(L10n.T(
+                    "专用入口需要已核验的 Claude Desktop 和 v2rayN 独立节点，且不能同时设置 Desktop 代理策略。",
+                    "The dedicated route requires verified Claude Desktop, a dedicated v2rayN node and no Desktop proxy policy.",
+                    "Нужны проверенный Claude Desktop, отдельный узел v2rayN и отсутствие политики прокси Desktop."));
+            var rev = snap.Revision + "|" + bind + (settings.DesktopIngress ? "|desktop-ingress" : "");
+            if (lastPathBlock != null && lastPathBlock.Revision != rev) lastPathBlock = null;
             var policyKey = PolicyKey(settings);
             currentRev = rev;
             currentPolicyKey = policyKey;
@@ -697,7 +937,7 @@ internal sealed class Session : IDisposable
             if (!selection.Observe(rev))
             {
                 ClearFailureBackoff();
-                if (!await Deny(extraPaths, settings.BootGuard)) return Unknown(L10n.T("无法确认旧连接已阻断。", "Unable to confirm previous connections were blocked.", "Не удалось подтвердить блокировку старых соединений."));
+                if (!await Deny(extraPaths, settings.BootGuard, continuingBlock: true)) return Unknown(L10n.T("无法确认旧连接已阻断。", "Unable to confirm previous connections were blocked.", "Не удалось подтвердить блокировку старых соединений."));
                 selection.Observe(rev);
                 return Status(GuardState.Switching, L10n.T("正在确认代理状态和节点选择。", "Confirming proxy state and active node.", "Проверка состояния прокси и выбранного узла."), snap);
             }
@@ -721,7 +961,7 @@ internal sealed class Session : IDisposable
                         "等待旧连接关闭，将自动复查。",
                         " Waiting for old connections to close. Rechecking automatically.",
                         " Ожидание закрытия старых соединений. Проверка повторится автоматически.");
-                    nextAttempt = clock() + 1000;
+                    nextAttempt = clock() + 500;
                     return Status(GuardState.Blocked, lastFailureReason, snap, lastFailureIssue);
                 }
                 previousPid = 0;
@@ -794,20 +1034,28 @@ internal sealed class Session : IDisposable
                             : PickPort(port);
                     }
                 }
+                if (settings.DesktopIngress && !LocalPorts.IsFree(GuardProtocol.IngressPort(port)) &&
+                    settings.FixedPort == 0 && !environment.ClaudeRunning() && !environment.ClaudeCodeRunning(extraPaths))
+                    port = PickPort(port, p => CanBind(p) && LocalPorts.IsFree(GuardProtocol.IngressPort(p)));
+                int requested = settings.DesktopIngress ? GuardProtocol.IngressPort(port) : 0;
+                if (settings.DesktopIngress && (requested == 0 || !LocalPorts.IsFree(requested)))
+                    throw new AdapterError(L10n.T("Desktop 专用入口端口被占用，请更换固定端口或退出 Claude 后重试。",
+                        "Desktop route port is in use. Change the fixed port or quit Claude and retry.",
+                        "Порт маршрута Desktop занят. Измените порт или закройте Claude и повторите попытку."));
                 repickPort = true;
-                SyncReplyMeta(await guard.Send(new("Prepare", port, prepareHost, upstreamPort,
+                SyncReplyMeta(ConfirmIngress(await guard.Send(new("Prepare", port, prepareHost, upstreamPort,
                     ProtectClaudeCode: settings.ProtectClaudeCode, ExtraClaudeCodePaths: extraPaths,
                     UpstreamMode: upstreamMode, UpstreamProtocol: upstreamProtocol, InterfaceLuid: interfaceLuid,
-                    BootGuard: settings.BootGuard), ct));
+                    BootGuard: settings.BootGuard, DesktopIngressPort: requested), ct), requested));
                 tunnel = environment.CreateTunnel(port);
                 await tunnel.Start(Tunnel.Configuration(snap, upstream, port, bind), ct);
                 repickPort = false;
-                var startupProbe = await tunnel.Probe(ct);
+                var (startupProbe, startupMs) = await TimedProbe(tunnel, ct, ingressWorkerPort: requested == 0 ? 0 : port);
                 if (startupProbe != ProbeResult.Ok)
                     throw new AdapterError(L10n.T(
-                        $"专用通道未通过 HTTPS 连通性检测。{ProbeDetail(startupProbe)}。",
-                        $"Dedicated tunnel failed the HTTPS check ({ProbeDetail(startupProbe)}).",
-                        $"Туннель не прошёл проверку HTTPS ({ProbeDetail(startupProbe)})."), GuardIssue.HttpsProbe);
+                        $"专用通道未通过 HTTPS 连通性检测。{ProbeDetail(startupProbe)}（{startupMs} ms）。",
+                        $"Dedicated tunnel failed the HTTPS check ({ProbeDetail(startupProbe)}, {startupMs} ms).",
+                        $"Туннель не прошёл проверку HTTPS ({ProbeDetail(startupProbe)}, {startupMs} мс)."), GuardIssue.HttpsProbe);
                 if (settings.AutoBlockUnsafeExit && tunnel.LastClaudeStatusCode == 403)
                     throw new PolicyViolationError(L10n.T("出口风控已自动熔断：claude.ai 返回 HTTP 403，当前出口 IP 可能已被官方限制。", "Exit risk breaker triggered: claude.ai returned HTTP 403; current exit IP may be restricted.", "Сработала автоблокировка выхода: claude.ai вернул HTTP 403; текущий IP может быть ограничен."));
                 if (settings.AutoBlockUnsafeExit)
@@ -831,12 +1079,28 @@ internal sealed class Session : IDisposable
                     throw new AdapterError(L10n.T("检测期间节点或应用发生变化，正在重新确认。", "Node or application state changed during verification; rechecking.", "Узел или состояние приложения изменились во время проверки; перепроверка."));
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyActiveConnections(settings);
-                SyncReplyMeta(await guard.Send(new("Enable", WorkerPid: tunnel.Pid), ct));
+                if (requested != 0)
+                {
+                    var worker = tunnel;
+                    Volatile.Write(ref desktopIngressPort, requested);
+                    ingress = new DesktopIngressRelay(requested, port, [.. matchedDesktops],
+                        () => enabled && guard.Connected && !ShutdownToken.IsCancellationRequested &&
+                              ReferenceEquals(worker, Volatile.Read(ref tunnel)) && worker.Healthy &&
+                              Volatile.Read(ref networkChangedPending) == 0 &&
+                              IsLaunchLeaseFresh(Interlocked.Read(ref lastGuardRequest), Environment.TickCount64));
+                }
+                var beforeEnable = DateTimeOffset.UtcNow;
+                long enablingAt = Environment.TickCount64;
+                AcceptHeartbeat(await guard.Send(new("Enable", WorkerPid: tunnel.Pid,
+                    DesktopIngressPort: requested), ct), requested, enablingAt, beforeEnable);
                 enabled = true;
+                ingress?.Activate();
+                if (lastPathBlock is { } priorBlock) lastPathBlock = priorBlock with { Recovered = true };
+                activeChannelId = Guid.NewGuid().ToString("N");
                 ClearFailureBackoff();
                 previousProbe = ProbeResult.Ok;
                 Volatile.Write(ref nextProbe, clock() + 30000);
-                SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
+                SyncDesktopPolicy(settings.SyncDesktopProxyPolicy && !settings.DesktopIngress);
                 if (!settings.AutoBlockUnsafeExit)
                 {
                     location = tunnel.Lookup();
@@ -845,7 +1109,7 @@ internal sealed class Session : IDisposable
             }
             else
             {
-                if (netChanged && (settings.AutoBlockUnsafeExit || upstreamMode is "loopback" or "interface"))
+                if (netChanged && (settings.DesktopIngress || settings.AutoBlockUnsafeExit || upstreamMode is "loopback" or "interface"))
                 {
                     ClearPolicyLatch();
                     string changeReason = Volatile.Read(ref networkChangedReason) ?? L10n.T("网络或电源状态变化", "Network or power state changed", "Изменилось состояние сети или питания");
@@ -864,7 +1128,12 @@ internal sealed class Session : IDisposable
                     "interface" => interfaceLuid != 0 && workerLocalIps.Length > 0,
                     _ => false
                 };
-                if (!Live || !upstreamValid) throw new AdapterError(L10n.T("专用代理已退出或端口归属异常。", "Dedicated proxy exited or port ownership changed.", "Выделенный прокси завершился или сменился владелец порта."));
+                // A lost service lease, a manual pause or a selector change is not a tunnel failure.
+                if (!Live || !upstreamValid)
+                {
+                    channelFailed = enabled && guard.Connected && tunnel != null && upstreamValid;
+                    throw new AdapterError(L10n.T("专用代理已退出或端口归属异常。", "Dedicated proxy exited or port ownership changed.", "Выделенный прокси завершился или сменился владелец порта."));
+                }
                 if (upstreamMode == "direct") environment.Route(upstream!, bind);
                 VerifyActiveConnections(settings);
                 CheckExitPolicy(settings);
@@ -872,8 +1141,10 @@ internal sealed class Session : IDisposable
                 // result or erase a failure before the confirmation probe.
                 if (probe?.IsCompleted == true)
                 {
-                    var result = await probe;
+                    var (result, elapsedMs) = await probe;
                     probe = null;
+                    if (settings.DesktopIngress && result != ProbeResult.Ok)
+                        throw new AdapterError(ProbeDetail(result), GuardIssue.HttpsProbe);
                     if (result == ProbeResult.Ok)
                     {
                         previousProbe = ProbeResult.Ok;
@@ -881,30 +1152,62 @@ internal sealed class Session : IDisposable
                     }
                     else if (previousProbe != ProbeResult.Ok)
                     {
+                        static bool TransportFailure(ProbeResult r) =>
+                            r is ProbeResult.ListenerLost or ProbeResult.Timeout or ProbeResult.Transport;
+                        channelFailed = TransportFailure(previousProbe) && TransportFailure(result);
                         throw new AdapterError(L10n.T(
-                            $"专用通道连通性检测失败。首次{ProbeDetail(previousProbe)}，复查{ProbeDetail(result)}。",
-                            $"Dedicated tunnel HTTPS checks failed ({ProbeDetail(previousProbe)}, then {ProbeDetail(result)}).",
-                            $"Сбой проверок HTTPS через туннель ({ProbeDetail(previousProbe)}, затем {ProbeDetail(result)})."), GuardIssue.HttpsProbe);
+                            $"专用通道连通性检测失败。首次{ProbeDetail(previousProbe)}（{previousProbeMs} ms），复查{ProbeDetail(result)}（{elapsedMs} ms）。",
+                            $"Dedicated tunnel HTTPS checks failed ({ProbeDetail(previousProbe)}, {previousProbeMs} ms, then {ProbeDetail(result)}, {elapsedMs} ms).",
+                            $"Сбой проверок HTTPS через туннель ({ProbeDetail(previousProbe)}, {previousProbeMs} мс, затем {ProbeDetail(result)}, {elapsedMs} мс)."), GuardIssue.HttpsProbe);
                     }
                     else
                     {
                         previousProbe = result;
+                        previousProbeMs = elapsedMs;
                         Volatile.Write(ref nextProbe, clock() + 5000);
                     }
                 }
                 if (probe is null && (netChanged || selfTest || clock() >= Volatile.Read(ref nextProbe)))
                 {
                     bool confirm = previousProbe is ProbeResult.Timeout or ProbeResult.Transport;
-                    probe = tunnel!.Probe(CancellationToken.None, confirm);
+                    var probeTunnel = tunnel ?? throw new InvalidOperationException("Missing active tunnel");
+                    probe = TimedProbe(probeTunnel, CancellationToken.None, confirm, settings.DesktopIngress ? port : 0);
                     Volatile.Write(ref nextProbe, clock() + 30000);
                     if (netChanged || (previousProbe == ProbeResult.Ok && location is null))
-                        location = tunnel.Lookup();
+                        location = probeTunnel.Lookup();
                 }
                 CheckExitPolicy(settings);
-                SyncDesktopPolicy(settings.SyncDesktopProxyPolicy);
-                SyncReplyMeta(await guard.Send(new("Renew"), token));
+                SyncDesktopPolicy(settings.SyncDesktopProxyPolicy && !settings.DesktopIngress);
+                long previousStart = Interlocked.Read(ref lastGuardRequest), previousReceipt = lastGuardReceipt;
+                long renewalStart = Environment.TickCount64;
+                string Timing() => RenewalTiming(previousStart, previousReceipt, renewalStart, Environment.TickCount64);
+                try
+                {
+                    int requested = DesktopIngressPort;
+                    AcceptHeartbeat(await guard.Send(new("Renew", DesktopIngressPort: requested), token), requested, renewalStart);
+                    if (requested != 0 && !Live) throw new IOException("Desktop route closed.");
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && !ShutdownToken.IsCancellationRequested)
+                {
+                    throw new AdapterError(L10n.T("保护服务续约超时，正在阻断并重新核验。",
+                        "Guard renewal timed out. Blocking and rechecking.",
+                        "Время ожидания продления защиты истекло. Блокировка и повторная проверка.") + Timing());
+                }
+                catch (IOException)
+                {
+                    throw new AdapterError(L10n.T("保护服务续约时连接中断，正在阻断并重新核验。",
+                        "Guard connection lost during renewal. Blocking and rechecking.",
+                        "Связь со службой прервана при продлении защиты. Блокировка и повторная проверка.") + Timing());
+                }
             }
 
+            if (settings.DesktopIngress && (DesktopIngressPort == 0 || !Live || !guard.Connected))
+                throw new AdapterError(ProbeDetail(ProbeResult.ListenerLost));
+            if (settings.DesktopIngress)
+                return Status(GuardState.Protected, L10n.T(
+                    "Desktop 专用入口已就绪。请从此处启动 Claude，仅支持 TLS 443。",
+                    "Desktop route ready. Launch Claude here. TLS on port 443 only.",
+                    "Маршрут Desktop готов. Запустите Claude отсюда. Только TLS на порту 443."), snap);
             return baseline.Approved
                 ? Status(GuardState.Protected, L10n.T("当前节点、专用通道与系统规则已通过检查。", "Active node, dedicated tunnel, and WFP rules verified.", "Узел, выделенный туннель и правила WFP проверены."), snap)
                 : Status(GuardState.Audit, L10n.T("保护服务处于隔离测试模式，完整保护尚未确认。", "The service is in isolated test mode. Full protection is unconfirmed.", "Служба в режиме изолированного тестирования. Полная защита не подтверждена."), snap);
@@ -913,6 +1216,10 @@ internal sealed class Session : IDisposable
         // Do not interpret that ordering as a fault and start a second Block.
         catch (OperationCanceledException) when (token.IsCancellationRequested || ShutdownToken.IsCancellationRequested)
         {
+            // A cancelled adapter read can leave the pipe intact. Revoke the current lease
+            // while the service can still verify both ends of the old tunnel.
+            if (enabled && guard.Connected && !ShutdownToken.IsCancellationRequested)
+                await Deny(extraPaths, settings.BootGuard);
             guard.Dispose();
             Close();
             throw;
@@ -930,7 +1237,17 @@ internal sealed class Session : IDisposable
         {
             var issue = ex is AdapterError error ? error.Issue : GuardIssue.None;
             var baseMessage = ex is AdapterError ? ex.Message : L10n.T("连接检测失败，请检查代理、网络与保护服务。", "Connection check failed. Check your proxy, network, and guard service.", "Ошибка проверки подключения. Проверьте прокси, сеть и службу защиты.");
-            var confirmed = await Deny(extraPaths, settings.BootGuard);
+            // Losing the adapter/controller can precede a worker failure. Record that
+            // distinction and never treat it as a transport failure or a successful test.
+            var priorRevision = selection.Current;
+            var priorScope = (channelFailed || checkingUpstream) && ChannelId != null &&
+                guard.Connected && baseline?.Approved == true ? matchedDesktops : [];
+            var confirmed = await Deny(extraPaths, settings.BootGuard,
+                continuingBlock: checkingUpstream || currentRev != null);
+            if (confirmed && baseline?.Approved == true && priorScope.Length > 0 &&
+                priorScope.SequenceEqual(matchedDesktops, StringComparer.OrdinalIgnoreCase))
+                lastPathBlock = new(DateTimeOffset.UtcNow, totalDrops, eventsSubscribed, matchedDesktops,
+                    UpstreamUnverified: checkingUpstream, Revision: priorRevision, EventGeneration: eventGeneration);
             string message = baseMessage;
             if (confirmed && currentRev is not null)
             {
@@ -962,33 +1279,64 @@ internal sealed class Session : IDisposable
         }
     }
 
-    public string Launch()
+    public string PrepareLaunch(Func<bool> canLaunch, out Action? launch)
     {
-        if (!Live || !IdentityOk) return L10n.T("当前通道或应用版本未通过验证。", "Current tunnel or Claude installation is not verified.", "Текущий туннель или установка Claude не прошли проверку.");
+        launch = null;
+        if (!LaunchLeaseFresh || !IdentityOk) return L10n.T("当前通道或应用版本未通过验证。", "Current tunnel or Claude installation is not verified.", "Текущий туннель или установка Claude не прошли проверку.");
         if (string.IsNullOrEmpty(baseline?.ClaudePath)) return L10n.T(
             "尚未检测到已安装的 Claude Desktop。预保护已生效，安装官方 Claude Desktop 后将自动接管。",
             "Claude Desktop is not installed yet. Pre-protection is active and will automatically adopt official Claude Desktop once installed.",
             "Claude Desktop ещё не установлен. Предзащита активна и автоматически подключит официальный Claude Desktop после установки.");
         if (environment.ClaudeRunning()) return L10n.T("Claude 已运行。请先完全退出，再从受保护入口启动。", "Claude is already running. Quit it completely and launch from here.", "Claude уже запущен. Полностью закройте его и запустите отсюда.");
-        ClaudePackage.Launch(port, baseline!.ClaudePath);
+        var installed = environment.CurrentDesktops();
+        if (installed.Length == 0 || !DesktopScopeMatches(installed, baseline!))
+            return L10n.T("Claude 安装已变化，请重新自检。", "Claude installation changed. Run the self-check again.",
+                "Установка Claude изменилась. Повторите самопроверку.");
+        // Activation may outlast the guard lease. Retain only the verified tunnel and executable
+        // from this check, and recheck the lease after Windows package resolution.
+        var verified = tunnel;
+        int launchPort = port;
+        int routePort = DesktopIngressPort;
+        var verifiedId = ChannelId;
+        bool Current() => verifiedId != null && verifiedId == ChannelId && canLaunch() &&
+            ReferenceEquals(verified, Volatile.Read(ref tunnel)) && DesktopIngressPort == routePort && LaunchLeaseFresh;
+        if (!Current()) return L10n.T("保护授权已变化，请等待重新核验后启动。",
+            "Protection authorization changed. Wait for verification before launching.",
+            "Состояние защиты изменилось. Дождитесь проверки перед запуском.");
+        launch = () =>
+        {
+            if (!Current()) throw new OperationCanceledException();
+            if (routePort != 0) environment.LaunchRoutedDesktop(launchPort, routePort, installed[0], Current);
+            else environment.LaunchDesktop(launchPort, installed[0], Current);
+            if (!Current()) throw new OperationCanceledException();
+        };
+        // MSIX activation cannot supply the unpackaged launcher's HTTP_PROXY environment.
+        // A missing or changed policy can leave the app offline under the existing WFP rules.
+        if (routePort == 0 && ClaudePackage.ActivationId(installed[0]) != null)
+        {
+            var policy = DesktopProxyPolicy.Inspect();
+            if (policy.ExternalConflict || !string.Equals(policy.CurrentUrl, $"http://127.0.0.1:{launchPort}", StringComparison.OrdinalIgnoreCase))
+                return L10n.T(
+                    "已请求启动。未确认 Desktop 代理策略指向专用端口，如无法联网，请在设置中检查「同步官方 Claude Desktop 代理策略」。",
+                    "Launch requested. The Desktop proxy policy could not be matched to the dedicated port. If offline, check Desktop proxy policy sync in Settings.",
+                    "Запуск запрошен. Не удалось подтвердить порт в политике прокси Desktop. Если нет сети, проверьте синхронизацию политики в настройках.");
+        }
         return L10n.T("已向 Windows 发送启动请求。", "Launch request sent to Windows.", "Запрос на запуск отправлен в Windows.");
     }
 
-    public string LaunchCodeTerminal(Settings settings)
+    public string LaunchCodeTerminal(ChannelInfo initial, Func<ChannelInfo> status)
     {
-        if (!Live || !IdentityOk) return L10n.T("当前通道或应用版本未通过验证。", "Current tunnel or Claude installation is not verified.", "Текущий туннель или установка Claude не прошли проверку.");
-        if (!settings.ProtectClaudeCode) return L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках.");
-        var extra = ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths);
+        var extra = ClaudeCode.ParseExtraPaths(initial.ExtraPaths);
         var primary = ClaudeCode.SelectPrimary(environment.DiscoverClaudeCode(extra));
         if (primary is null) return L10n.T("未找到通过 Anthropic 官方签名的 claude.exe。请检查安装或自定义路径。", "No officially Anthropic-signed claude.exe found. Check your installation or custom paths.", "Не найден claude.exe с официальной подписью Anthropic. Проверьте установку или пользовательские пути.");
-        string proxy = $"http://127.0.0.1:{port}";
+        string proxy = $"http://127.0.0.1:{initial.Port}";
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
         {
             UseShellExecute = false,
             CreateNoWindow = false,
             WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
-        foreach (var arg in new[] { "-NoLogo", "-NoExit", "-Command", "& $env:PPC_CLAUDE_EXE" })
+        foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NoExit", "-Command", "& $env:PPC_CLAUDE_EXE" })
             info.ArgumentList.Add(arg);
         info.Environment["HTTP_PROXY"] = proxy;
         info.Environment["HTTPS_PROXY"] = proxy;
@@ -1001,7 +1349,11 @@ internal sealed class Session : IDisposable
         info.Environment.Remove("ALL_PROXY");
         info.Environment.Remove("all_proxy");
         info.Environment["PPC_CLAUDE_EXE"] = primary.Path;
-        using var process = Process.Start(info) ?? throw new InvalidOperationException();
+        if (!CliIntegration.CanLaunchCode(initial, status(), primary.Path))
+            return L10n.T("通道已变化，或保护服务尚未接管此路径。请重新自检后再启动 Claude Code。",
+                "The tunnel changed or the guard has not covered this path. Run a self-check before launching Claude Code.",
+                "Туннель изменился или служба не защищает этот путь. Повторите проверку перед запуском Claude Code.");
+        environment.LaunchTerminal(info);
         return L10n.T("已在新终端窗口中通过专用通道启动 Claude Code。", "Launched Claude Code through the dedicated tunnel in a new terminal.", "Claude Code запущен через выделенный туннель в новом окне терминала.");
     }
 

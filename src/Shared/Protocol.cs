@@ -7,27 +7,86 @@ using Microsoft.Win32;
 
 namespace RouteProtect.Core;
 
-public sealed record WfpDropEvent(long TimestampMs, string Subject, string Protocol, string RemoteKind, int RemotePort, string Reason);
+public sealed record WfpDropEvent(long TimestampMs, string Subject, string Protocol, string RemoteKind,
+    int RemotePort, string Reason, string? DesktopScope = null);
 public sealed record Request(string Op, int LocalPort = 0, string Host = "", int UpstreamPort = 0, int WorkerPid = 0,
     bool ProtectClaudeCode = true, string[]? ExtraClaudeCodePaths = null,
     string UpstreamMode = "direct", string UpstreamProtocol = "tcp", ulong InterfaceLuid = 0,
-    bool BootGuard = false, string[]? ThirdPartyApps = null);
+    bool BootGuard = false, string[]? ThirdPartyApps = null, int DesktopIngressPort = 0);
 public sealed record Reply(bool Ok, string Code, string ClaudePath = "", bool Approved = false,
     int ClaudeCodeAllowed = 0, int ClaudeCodeInvalid = 0,
     long TotalDrops = 0, WfpDropEvent[]? RecentDrops = null,
     bool BootGuardActive = false, bool EventsSubscribed = false,
-    string[]? ThirdPartyApps = null, string[]? ThirdPartyPaths = null, string[]? ThirdPartySelection = null);
+    string[]? ThirdPartyApps = null, string[]? ThirdPartyPaths = null, string[]? ThirdPartySelection = null,
+    string[]? DesktopPaths = null, string[]? CoveredCodePaths = null, bool RouteTestReady = false,
+    int DesktopIngressPort = 0, uint EventSubscriptionError = 0, long EventGeneration = 0);
 
 public static class GuardProtocol
 {
     public const string Service = "ProxyProtectClaude";
     public const string Pipe = "ProxyProtectClaude.v1";
+    public const string RouteInspectionPipe = "ProxyProtectClaude.RouteInspection.v1";
+    public const string RouteInspectionOp = "InspectRoutes";
+    // Distinct from the HTTP worker range. Stable across worker restarts so
+    // an existing Desktop process can reconnect to its original endpoint.
+    public static int IngressPort(int httpPort) => httpPort is >= 30000 and <= 46000 ? httpPort - 18000 : 0;
     public const string Family = "Claude_pzs8sxrjxfjjc";
+    public const string StoreFamily = "AnthropicPBC.Claude_fnn82j28hfe8t";
+    public static IReadOnlyList<string> DesktopFamilies { get; } = Array.AsReadOnly<string>([Family, StoreFamily]);
+    public static string WindowsAppsRoot { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps");
+
+    // Bind product and publisher together. A matching executable name or publisher alone is insufficient.
+    public static string? DesktopFamilyForPackage(string? name, out Version version)
+    {
+        version = new Version();
+        if (name?.Split('_') is not [var product, var raw, var arch, "", var publisher] ||
+            !arch.Equals("x64", StringComparison.OrdinalIgnoreCase) ||
+            !Version.TryParse(raw, out var parsed) || parsed.Revision < 0 || parsed.ToString() != raw ||
+            Math.Max(Math.Max(parsed.Major, parsed.Minor), Math.Max(parsed.Build, parsed.Revision)) > ushort.MaxValue)
+            return null;
+        string id = product + "_" + publisher;
+        var family = DesktopFamilies.FirstOrDefault(f => f.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (family is not null) version = parsed;
+        return family;
+    }
+
+    public static string? DesktopPackageRoot(string? path)
+    {
+        if (path is null || !path.StartsWith(WindowsAppsRoot + @"\", StringComparison.OrdinalIgnoreCase) ||
+            path.Contains('/') || path.IndexOf(':', 2) >= 0 || path.Contains(@"\.", StringComparison.Ordinal))
+            return null;
+        int start = WindowsAppsRoot.Length + 1;
+        int end = path.IndexOf('\\', start);
+        string root = end < 0 ? path : path[..end];
+        return DesktopFamilyForPackage(root[start..], out _) is null ? null : root;
+    }
+
+    public static string? DesktopFamilyForPath(string? path)
+    {
+        var root = DesktopPackageRoot(path);
+        return root is not null && string.Equals(path, Path.Combine(root, "app", "Claude.exe"), StringComparison.OrdinalIgnoreCase)
+            ? DesktopFamilyForPackage(Path.GetFileName(root), out _) : null;
+    }
+
+    public static string[] LatestDesktopPaths(IEnumerable<string> paths)
+    {
+        var newest = new Dictionary<string, (Version Version, string Path)>();
+        foreach (var path in paths)
+        {
+            if (DesktopFamilyForPath(path) is not { } family) continue;
+            DesktopFamilyForPackage(Path.GetFileName(DesktopPackageRoot(path)), out var version);
+            if (!newest.TryGetValue(family, out var previous) || previous.Version < version)
+                newest[family] = (version, path);
+        }
+        return DesktopFamilies.Where(newest.ContainsKey).Select(f => newest[f].Path).ToArray();
+    }
     public const string WorkerHash = "3B05BED4DCBFCAF2CEA3DE786486D8BCC0354582B104A31DB67C3A7C27FF9B2C";
     // Pin the machine-registered identity for the lifetime of each client/service process.
     private static readonly Lazy<string> InstallRoot = new(ReadInstallRoot);
     public static string Home => InstallRoot.Value;
     public static string Worker => Path.Combine(Home, "engine", "sing-box.exe");
+    public static string RouteTestWorker => Path.Combine(Home, "engine", "route-test.exe");
 
     private static string ReadInstallRoot()
     {

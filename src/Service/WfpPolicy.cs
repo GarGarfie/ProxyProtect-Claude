@@ -2,15 +2,21 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using RouteProtect.Core;
 using static RouteProtect.Service.WfpNative;
 
 namespace RouteProtect.Service;
 
 // This model contains no BFE calls, so the exact policy can also be inspected
 // and regression-tested on a developer machine with no administrator privileges.
-internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker, byte[][] helpers,
-    byte[][]? claudeCodeDeny = null, byte[][]? claudeCodeAllow = null)
+internal sealed class WfpPolicy(byte[] claude, byte[][] packageSids, byte[] worker, byte[][] helpers,
+    byte[][]? claudeCodeDeny, byte[][]? claudeCodeAllow, WfpPolicy.DesktopIdentity[] additionalDesktops)
 {
+    internal WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker, byte[][] helpers,
+        byte[][]? claudeCodeDeny = null, byte[][]? claudeCodeAllow = null)
+        : this(claude, packageSid.Length == 0 ? [] : [packageSid], worker, helpers, claudeCodeDeny, claudeCodeAllow, []) { }
+
+    internal sealed record DesktopIdentity(byte[] Id, byte[][] Helpers, bool Allow);
     internal static readonly Guid SublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a57");
     internal static readonly Guid BootSublayerKey = new("280c161c-ed36-49ee-8e3a-93f55c685a58");
     // Optional apps must be removable without retiring any historic Claude version denies.
@@ -18,7 +24,9 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
     private static readonly Guid ThirdPartyBootKeySeed = new("280c161c-ed36-49ee-8e3a-93f55c685a5a");
     internal sealed record ThirdPartyIdentity(string Name, byte[] Id);
     internal const string Name = "ProxyProtect-Claude";
-    internal readonly record struct Term(Guid Field, uint Type, uint Number = 0, byte[]? Bytes = null, ulong Long = 0);
+    internal const uint NotEqual = 10; // FWP_MATCH_NOT_EQUAL, fwptypes.h
+    internal readonly record struct Term(Guid Field, uint Type, uint Number = 0, byte[]? Bytes = null, ulong Long = 0,
+        uint Match = 0);
     internal sealed record Rule(Guid Key, Guid Layer, bool IsPersistent, bool Allow, Term[] Terms,
         bool IsBootTime = false, Guid? SublayerOverride = null, string SubjectLabel = "", string ReasonLabel = "")
     {
@@ -30,6 +38,14 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
 
     private static readonly Term Tcp = new(Protocol, Uint8Type, (uint)ProtocolType.Tcp);
     private static readonly Term Udp = new(Protocol, Uint8Type, (uint)ProtocolType.Udp);
+
+    private bool IsDesktopHelper(byte[] id) =>
+        helpers.Any(h => h.AsSpan().SequenceEqual(id)) ||
+        additionalDesktops.Any(d => d.Helpers.Any(h => h.AsSpan().SequenceEqual(id)));
+
+    internal bool IsDesktopIdentity(byte[] id) =>
+        claude.AsSpan().SequenceEqual(id) || additionalDesktops.Any(d => d.Id.AsSpan().SequenceEqual(id)) ||
+        IsDesktopHelper(id);
 
     private List<(Term Term, string Subject)> CollectDenySubjects(bool includePackageSid)
     {
@@ -44,10 +60,14 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         }
 
         if (claude.Length > 0) AddApp(claude, "Claude Desktop");
-        if (includePackageSid && packageSid.Length > 0)
-            list.Add((new Term(PackageId, SidType, Bytes: packageSid), "Claude Desktop"));
+        foreach (var desktop in additionalDesktops) AddApp(desktop.Id, desktop.Allow ? "Claude Desktop" : "Claude Desktop (inactive)");
+        if (includePackageSid)
+            foreach (var sid in packageSids)
+                list.Add((new Term(PackageId, SidType, Bytes: sid), "Claude MSIX"));
         AddApp(worker, "专用代理");
         foreach (var id in helpers) AddApp(id, "辅助程序");
+        foreach (var desktop in additionalDesktops)
+            foreach (var id in desktop.Helpers) AddApp(id, "辅助程序");
         if (claudeCodeDeny is not null)
             foreach (var id in claudeCodeDeny) AddApp(id, "Claude Code");
         return list;
@@ -67,7 +87,7 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
     {
         var rules = new List<Rule>();
         // Match SID *or* path in separate filters. Full-trust MSIX processes
-        // cannot be assumed to have an AppContainer SID; non-MSIX installs have empty packageSid.
+        // cannot be assumed to have an AppContainer SID. Family rules survive version changes.
         var subjects = CollectDenySubjects(includePackageSid: true);
         foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
         foreach (var (subject, label) in subjects)
@@ -98,6 +118,38 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         return rules.ToArray();
     }
 
+    // Optional test engine. Never add a permit: it could override reservation of
+    // the production listener in this sublayer. Each mismatch is a separate deny
+    // because WFP ANDs conditions on distinct fields within a filter.
+    internal static Rule[] RouteTestBaseline(byte[] id, bool boot = false)
+    {
+        if (id.Length == 0) return [];
+        var subject = new Term(AppId, BlobType, Bytes: id);
+        var rules = new List<Rule>();
+        foreach (var layer in new[] { Connect4, Accept4, Connect6, Accept6 })
+        {
+            if (boot || layer == Connect6 || layer == Accept6)
+            {
+                rules.Add(new Rule(RuleKey(boot ? BootSublayerKey : AppId, layer, subject), layer, !boot, false,
+                    [subject], boot, boot ? BootSublayerKey : SublayerKey,
+                    "本机回环自测", "禁止自测内核联网"));
+                continue;
+            }
+            foreach (var boundary in new[]
+            {
+                new Term(LocalAddress, Uint32Type, 0x7F000001, Match: NotEqual),
+                new Term(RemoteAddress, Uint32Type, 0x7F000001, Match: NotEqual),
+                Tcp with { Match = NotEqual }
+            })
+            {
+                // Each field is a distinct key seed. Existing persistent keys are unchanged.
+                rules.Add(new Rule(RuleKey(boundary.Field, layer, subject), layer, true, false, [subject, boundary],
+                    SubjectLabel: "本机回环自测", ReasonLabel: "禁止非回环或非 TCP 自测流量"));
+            }
+        }
+        return [.. rules];
+    }
+
     internal static Rule[] ThirdPartyBaseline(ThirdPartyIdentity[] identities, bool bootGuard)
     {
         var rules = new List<Rule>();
@@ -117,10 +169,17 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
 
     internal Rule[] Exceptions(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude,
         bool allowClaudeCode = true, string upstreamMode = "direct", string upstreamProtocol = "tcp", ulong interfaceLuid = 0,
-        ThirdPartyIdentity[]? thirdParty = null)
+        ThirdPartyIdentity[]? thirdParty = null, int desktopIngressPort = 0, byte[]? ingressId = null)
     {
         if (localPort is < 1024 or > 65535)
             throw new ArgumentException("Invalid dedicated tunnel endpoint.");
+        if (desktopIngressPort != 0 && (desktopIngressPort != GuardProtocol.IngressPort(localPort) ||
+            upstreamMode != "direct" || upstreamIps is not { Length: 1 } || interfaceLuid != 0 ||
+            claude.Length == 0 || ingressId is not { Length: > 0 } || ingressId.AsSpan().SequenceEqual(worker) ||
+            IsDesktopIdentity(ingressId) || claudeCodeDeny?.Any(id => id.AsSpan().SequenceEqual(ingressId)) == true ||
+            claudeCodeAllow?.Any(id => id.AsSpan().SequenceEqual(ingressId)) == true ||
+            thirdParty?.Any(app => app.Id.AsSpan().SequenceEqual(ingressId)) == true))
+            throw new ArgumentException("Invalid dedicated Desktop ingress.");
 
         var rules = new List<Rule>();
         void Add(Guid layer, bool allow, params Term[] terms) =>
@@ -140,6 +199,19 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         Add(Bind4, true, workerId, Tcp, port, local);
         Add(Accept4, true, workerId, Tcp, port, local, remote);
 
+        if (desktopIngressPort != 0)
+        {
+            // The relay's identity is derived by the service from its installed
+            // UI image. During staging no client may connect, including Desktop.
+            var relay = new Term(AppId, BlobType, Bytes: ingressId!);
+            var ingress = new Term(LocalPort, Uint16Type, (uint)desktopIngressPort);
+            foreach (var layer in new[] { Bind4, Bind6, Accept4, Accept6 })
+                Add(layer, false, Tcp, ingress);
+            Add(Bind4, true, relay, Tcp, ingress, local);
+            Add(Accept4, true, relay, Tcp, ingress, local, remote);
+            Add(Connect4, false, Tcp, new Term(RemotePort, Uint16Type, (uint)desktopIngressPort), remote);
+        }
+
         switch (upstreamMode)
         {
             case "direct":
@@ -150,7 +222,8 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
                 var proto = upstreamProtocol == "udp" ? Udp : Tcp;
                 foreach (var raw in upstreamIps.Distinct(StringComparer.Ordinal))
                 {
-                    if (!IPAddress.TryParse(raw, out var ip) || IPAddress.IsLoopback(ip) ||
+                    if (!IPAddress.TryParse(raw, out var ip) || (desktopIngressPort != 0 && !GuardProtocol.PublicIp(ip)) ||
+                        IPAddress.IsLoopback(ip) ||
                         ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.IsIPv4MappedToIPv6 ||
                         ip.IsIPv6Multicast || ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal)
                         throw new ArgumentException("Invalid upstream address.");
@@ -189,28 +262,28 @@ internal sealed class WfpPolicy(byte[] claude, byte[] packageSid, byte[] worker,
         if (allowClaude)
         {
             var allowed = new List<byte[]>();
-            if (claude.Length > 0)
+            void PermitTunnel(byte[] id, int targetPort)
             {
-                Add(Connect4, true, new Term(AppId, BlobType, Bytes: claude), Tcp,
-                    new Term(RemotePort, Uint16Type, (uint)localPort), remote);
-                allowed.Add(claude);
+                if (id.Length == 0 || id.AsSpan().SequenceEqual(worker) ||
+                    allowed.Any(existing => existing.AsSpan().SequenceEqual(id))) return;
+                allowed.Add(id);
+                Add(Connect4, true, new Term(AppId, BlobType, Bytes: id), Tcp,
+                    new Term(RemotePort, Uint16Type, (uint)targetPort), remote);
             }
+            int desktopPort = desktopIngressPort != 0 ? desktopIngressPort : localPort;
+            PermitTunnel(claude, desktopPort);
+            foreach (var desktop in additionalDesktops)
+                if (desktop.Allow && !IsDesktopHelper(desktop.Id)) PermitTunnel(desktop.Id, desktopPort);
             if (allowClaudeCode && claudeCodeAllow is not null)
             {
                 foreach (var codeApp in claudeCodeAllow)
-                {
-                    if (codeApp.Length == 0 || codeApp.AsSpan().SequenceEqual(worker) ||
-                        allowed.Any(existing => existing.AsSpan().SequenceEqual(codeApp)))
-                        continue;
-                    allowed.Add(codeApp);
-                    Add(Connect4, true, new Term(AppId, BlobType, Bytes: codeApp), Tcp,
-                        new Term(RemotePort, Uint16Type, (uint)localPort), remote);
-                }
+                    if (!IsDesktopIdentity(codeApp)) PermitTunnel(codeApp, localPort);
             }
             if (thirdParty is not null)
             {
                 foreach (var identity in thirdParty)
                 {
+                    if (IsDesktopIdentity(identity.Id)) continue;
                     // Only release the exact loopback endpoint after the tunnel probe succeeded.
                     rules.Add(new Rule(Guid.NewGuid(), Connect4, false, true, [
                         new Term(AppId, BlobType, Bytes: identity.Id), Tcp,

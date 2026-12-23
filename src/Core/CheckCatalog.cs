@@ -46,8 +46,12 @@ public static class CheckCatalog
         ["22"] = new("IP 信誉查询", "IP Reputation Check", "Проверка репутации IP", 300, "api.country.is、proxycheck.io"),
         ["24"] = new("时区与语言", "Timezone & Locale", "Часовой пояс и язык", 1800, ""),
         ["25"] = new("UDP / WebRTC STUN 直连探测", "UDP / WebRTC STUN Direct Probe", "Проверка прямого UDP / WebRTC STUN", 60, "stun.miwifi.com、stun.chat.bilibili.com、stun.cloudflare.com、stun.l.google.com"),
-        ["26"] = new("启动参数、子进程、虚拟机、策略与 WSL2 核对", "Launch Flags, Child/MCP, VM, Policy & WSL2 Audit", "Аудит флагов, дочерних/MCP, VM, политик и WSL2", 60, ""),
-        ["27"] = new("公网 IPv6 直连与双栈出口检测", "Public IPv6 and dual-stack route check", "Проверка прямого доступа по IPv6 и маршрутов IPv4/IPv6", 60, "api6.ipify.org、icanhazip.com")
+        ["26"] = new("启动参数、子进程与代理策略", "Launch flags, child processes and policy", "Параметры запуска, дочерние процессы и политика", 60, ""),
+        ["27"] = new("公网 IPv6 直连与双栈出口检测", "Public IPv6 and dual-stack route check", "Проверка прямого доступа по IPv6 и маршрутов IPv4/IPv6", 60, "api6.ipify.org、icanhazip.com"),
+        ["28"] = new("WSL2 保护范围", "WSL2 coverage", "Защита WSL2", 60, ""),
+        ["29"] = new("Cowork 运行状态与网络", "Cowork activity and network", "Состояние Cowork и сеть", 30, ""),
+        ["30"] = new("Claude 安装渠道与服务核验", "Claude packages and service coverage", "Версии Claude и проверка службой", 30, ""),
+        ["31"] = new("网络路径独立性检查", "Network path independence", "Независимость сетевого маршрута", 15, "")
     };
 
     internal static string Name(string id) => Checks.TryGetValue(id, out var check)
@@ -86,7 +90,7 @@ public static class CheckCatalog
     internal static string[] Select(string selector) => selector switch
     {
         "local" => Checks.Keys.Where(id => !Remote(id)).ToArray(),
-        "tunnel" => ["02", "03", "04", "06", "16", "17", "25", "27"],
+        "tunnel" => ["02", "03", "04", "06", "16", "17", "25", "27", "31"],
         "deep" => Checks.Keys.ToArray(),
         _ when Checks.ContainsKey(selector) => [selector],
         _ => []

@@ -128,8 +128,12 @@ public static class ProtectedBrowser
         return SelectStaleProfileProcesses(snapshots, normalizedProfile, expectedPort);
     }
 
-    public static (bool Ok, string Message) Launch(int tunnelPort, string url = "https://claude.ai/", bool restartStaleProfile = true)
+    public static (bool Ok, string Message) Launch(int tunnelPort, string url = "https://claude.ai/", bool restartStaleProfile = true,
+        Func<bool>? stillCurrent = null)
     {
+        static (bool, string) Changed() => (false, L10n.T("专用通道已变化，请重新检查。",
+            "Dedicated channel changed. Check protection again.", "Канал изменился. Проверьте защиту снова."));
+        if (stillCurrent?.Invoke() == false) return Changed();
         if (tunnelPort is < 30000 or > 46000)
             return (false, L10n.T("专用通道未就绪或端口无效（需位于 30000-46000），已拒绝启动受保护浏览器。", "Dedicated tunnel is not ready or port is invalid (30000-46000); browser launch blocked.", "Выделенный туннель не готов или порт неверен (30000–46000); запуск браузера отклонён."));
         if (!TryValidateUrl(url, out string safeUrl))
@@ -159,11 +163,12 @@ public static class ProtectedBrowser
             {
                 var stale = FindStaleProfileProcesses(normalizedProfile, tunnelPort);
                 if (stale.Count > 0)
-                    replacedCount = TerminateStaleProfileProcesses(stale, normalizedProfile);
+                    replacedCount = TerminateStaleProfileProcesses(stale, normalizedProfile, stillCurrent);
             }
 
             var psi = CreateStartInfo(browserPath, normalizedProfile, tunnelPort, safeUrl);
-            if (!StartDetached(psi))
+            if (stillCurrent?.Invoke() == false) return Changed();
+            if (!StartDetached(psi, stillCurrent))
                 return (false, L10n.T("启动受保护浏览器失败。", "Failed to launch protected browser.", "Не удалось запустить защищённый браузер."));
 
             string browserName = Path.GetFileName(browserPath).Equals("msedge.exe", StringComparison.OrdinalIgnoreCase)
@@ -293,7 +298,8 @@ public static class ProtectedBrowser
         return hasProxy && hasDisableQuic;
     }
 
-    private static int TerminateStaleProfileProcesses(IReadOnlyList<OrphanProcess> stale, string normalizedProfile)
+    private static int TerminateStaleProfileProcesses(IReadOnlyList<OrphanProcess> stale, string normalizedProfile,
+        Func<bool>? stillCurrent)
     {
         int terminated = 0;
         int selfPid = Environment.ProcessId;
@@ -317,6 +323,7 @@ public static class ProtectedBrowser
 
                 using var proc = Process.GetProcessById(procInfo.Pid);
                 if (proc.HasExited) continue;
+                if (stillCurrent?.Invoke() == false) break;
                 proc.Kill(entireProcessTree: false);
                 proc.WaitForExit(1500);
                 terminated++;
@@ -347,7 +354,7 @@ public static class ProtectedBrowser
 
     // Temporarily clear HANDLE_FLAG_INHERIT on our own stdio handles during Process.Start
     // so Edge/Chrome never inherits a caller's PowerShell pipeline handle (e.g. `ppc --browser | Out-String`).
-    private static bool StartDetached(ProcessStartInfo psi)
+    private static bool StartDetached(ProcessStartInfo psi, Func<bool>? stillCurrent)
     {
         lock (LaunchGate)
         {
@@ -366,6 +373,7 @@ public static class ProtectedBrowser
                     }
                 }
 
+                if (stillCurrent?.Invoke() == false) return false;
                 using var proc = Process.Start(psi);
                 if (proc is null) return false;
                 try { proc.StandardInput.Close(); } catch { }

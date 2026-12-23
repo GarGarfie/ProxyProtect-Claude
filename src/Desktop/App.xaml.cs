@@ -75,6 +75,7 @@ public partial class App : Application
                 (_, _) => Dispatcher.InvokeAsync(window.Restore), null, Timeout.Infinite, false);
             if (!silent) window.Show();
             _controller.Start();
+            _ = AppUpdater.CleanUpdateCacheAfterStartupAsync();
         }
         catch (Exception)
         {

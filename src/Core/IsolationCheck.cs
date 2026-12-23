@@ -66,7 +66,7 @@ internal static class IsolationCheck
     {
         public bool Direct, Offline, Stale;
         public TestChannel? Channel;
-        public override string CurrentPackage() => "loopback";
+        public override string[] CurrentDesktops() => ["loopback"];
         public override bool ClaudeRunning() => false;
         public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => false;
         public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => [];
@@ -75,7 +75,8 @@ internal static class IsolationCheck
         public override string Verify(Settings settings, ProxySnapshot snapshot) => "";
         public override TrafficSample Sample(string path, int pid, int port, IPAddress? address, int remotePort,
             IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-            string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null)
+            string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
+            IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
             => new(true, Stale, "模拟", "未观测");
         public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token)
         {
@@ -98,8 +99,12 @@ internal static class IsolationCheck
         var lab = new Lab();
         using var session = new Session(guard, lab);
         Task<Dashboard> Step() => session.Step(new(), false, true, true, _ => { }, ct);
-        if ((await Step()).State != GuardState.Switching || (await Step()).State != GuardState.Audit || !guard.Allowed)
-            throw new InvalidOperationException();
+        var entering = await Step();
+        if (entering.State != GuardState.Switching)
+            throw new InvalidOperationException($"Simulation entry: {entering.State}");
+        var enabled = await Step();
+        if (enabled.State != GuardState.Audit || !guard.Allowed)
+            throw new InvalidOperationException($"Simulation start: {enabled.State}, {enabled.Reason}");
         var channel = lab.Channel!;
         using var old = await channel.Join(ct);
         lab.Direct = direct;
@@ -109,26 +114,26 @@ internal static class IsolationCheck
             (direct && !(failed.Reason.Contains("直连", StringComparison.Ordinal) ||
                 failed.Reason.Contains("direct", StringComparison.OrdinalIgnoreCase) ||
                 failed.Reason.Contains("прям", StringComparison.OrdinalIgnoreCase))))
-            throw new InvalidOperationException();
+            throw new InvalidOperationException($"Simulation block: {failed.State}, {failed.Reason}");
         try
         {
-            if (await old.GetStream().ReadAsync(new byte[1], ct) != 0) throw new InvalidOperationException();
+            if (await old.GetStream().ReadAsync(new byte[1], ct) != 0) throw new InvalidOperationException("Old flow remained active.");
         }
         catch (IOException) { }
         using var retry = new TcpClient(AddressFamily.InterNetwork);
         try
         {
             await retry.ConnectAsync(IPAddress.Loopback, channel.Port, ct);
-            throw new InvalidOperationException();
+            throw new InvalidOperationException("New flow accepted during isolation.");
         }
         catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused) { }
         lab.Offline = lab.Direct = false;
         lab.Stale = true;
         if ((await Step()).State != GuardState.Switching || (await Step()).State != GuardState.Blocked || guard.Allowed)
-            throw new InvalidOperationException();
+            throw new InvalidOperationException("Stale flow was not blocked.");
     }
 
-    internal static async Task<Finding> Run(CancellationToken token)
+    internal static async Task<Finding> Run(CancellationToken token, Action<Exception>? onFailure = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
@@ -143,8 +148,9 @@ internal static class IsolationCheck
                     "В локальном тесте остановка прокси или переход на прямое подключение закрывали старые соединения и запрещали новые. До закрытия всех соединений блокировка сохранялась."),
                 L10n.T("本机回环模拟", "Local Loopback Simulation", "Локальная loopback-симуляция"));
         }
-        catch (Exception) when (!token.IsCancellationRequested)
+        catch (Exception exception) when (!token.IsCancellationRequested)
         {
+            onFailure?.Invoke(exception);
             return new("01", "异常",
                 L10n.T(
                     "本机回环模拟未完成或未通过。请检查本机回环通信和端口占用后重测。",

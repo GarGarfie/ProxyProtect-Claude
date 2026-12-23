@@ -15,11 +15,15 @@ internal sealed record TrafficSample(bool Available, bool Unsafe, string Summary
     public bool Observed { get; init; }
     public bool IPv6Observed { get; init; }
     public bool IPv6Unsafe { get; init; }
+    // Desktop-only ESTABLISHED sockets. Observed also covers other protected roles.
+    public int DesktopTunnelTcp { get; init; }
+    public int DesktopOtherLoopbackTcp { get; init; }
+    public int DesktopExternalTcp { get; init; }
 }
 
 internal static class TrafficMonitor
 {
-    internal enum Role { Other, Claude, ClaudeCode, Helper, Worker, OldWorker }
+    internal enum Role { Other, Claude, ClaudeCode, Helper, Worker, OldWorker, Ingress }
     internal readonly record struct Connection(Role Owner, int State, IPAddress Local, int LocalPort,
         IPAddress Remote, int RemotePort);
 
@@ -28,30 +32,44 @@ internal static class TrafficMonitor
     internal static TrafficSample Capture(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false,
+        IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
     {
         bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
-        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode, allowEmptyClaudePath);
+        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode,
+            allowEmptyClaudePath, desktopPaths, desktopIngressPort != 0);
         return connections is null ? Missing()
-            : Evaluate(connections, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+            : Evaluate(connections, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp, desktopIngressPort);
     }
 
     internal static LiveStatusSnapshot Snapshot(string claudePath, int workerPid, int port, IPAddress? upstream, int upstreamPort,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false,
+        IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
     {
         string endpoint = FormatEndpoint(upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel);
         bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
-        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode, allowEmptyClaudePath);
+        var connections = ReadConnections(claudePath, workerPid, active, allowedClaudeCode, blockedClaudeCode,
+            allowEmptyClaudePath, desktopPaths, desktopIngressPort != 0);
         if (connections is null)
             return new(false,
                 L10n.T("无法核验程序路径或读取双栈连接表。", "Unable to verify executable path or read dual-stack TCP tables.", "Не удалось проверить путь к процессу или прочитать таблицы TCP IPv4/IPv6."),
                 L10n.T("IPv6 连接表未核实。", "IPv6 connection table unverified.", "Таблица соединений IPv6 не проверена."),
                 workerPid, port, endpoint, []);
         return EvaluateSnapshot(connections, workerPid, port, upstream, upstreamPort,
-            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
+            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp, desktopIngressPort);
     }
+
+    private static bool ExpectedAppPort(Connection row, int httpPort, int desktopIngressPort) => row.Owner switch
+    {
+        Role.Claude => row.RemotePort == (desktopIngressPort == 0 ? httpPort : desktopIngressPort),
+        Role.ClaudeCode => row.RemotePort == httpPort,
+        _ => false
+    };
+
+    private static bool ValidIngress(int port, int desktopIngressPort, string upstreamMode) =>
+        desktopIngressPort == 0 || (upstreamMode == "direct" && desktopIngressPort == GuardProtocol.IngressPort(port));
 
     private static bool IsActive(int workerPid, int port, IPAddress? upstream, int upstreamPort,
         string upstreamMode, IReadOnlyCollection<IPAddress>? workerLocalIps) => upstreamMode switch
@@ -190,13 +208,21 @@ internal static class TrafficMonitor
     }
 
     private static List<Connection>? ReadConnections(string claudePath, int workerPid, bool active,
-        IEnumerable<string>? allowedClaudeCode, IEnumerable<string>? blockedClaudeCode, bool allowEmptyClaudePath = false)
+        IEnumerable<string>? allowedClaudeCode, IEnumerable<string>? blockedClaudeCode, bool allowEmptyClaudePath,
+        IEnumerable<string>? desktopPaths, bool requireApprovedDesktop)
     {
         try
         {
             if (string.IsNullOrEmpty(claudePath) ? !allowEmptyClaudePath : !Path.IsPathFullyQualified(claudePath))
                 return null;
-            var scope = new Scope(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode);
+            if (requireApprovedDesktop)
+            {
+                var approved = desktopPaths as string[] ?? desktopPaths?.Take(3).ToArray() ?? [];
+                if (!ValidDesktopScope(approved) || !approved.Contains(claudePath, StringComparer.OrdinalIgnoreCase))
+                    return null;
+                desktopPaths = approved;
+            }
+            var scope = new Scope(claudePath, workerPid, allowedClaudeCode, blockedClaudeCode, desktopPaths);
             var pass = SocketPaths.BeginPass();
             var connections = new List<Connection>();
             var owners = new Dictionary<int, Role>();
@@ -257,12 +283,19 @@ internal static class TrafficMonitor
     internal static TrafficSample Evaluate(IEnumerable<Connection> rows, int workerPid,
         int port, IPAddress? upstream, int upstreamPort,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, int desktopIngressPort = 0)
     {
+        if (!ValidIngress(port, desktopIngressPort, upstreamMode))
+            return new(false, true, L10n.T("Desktop 入口与当前通道不匹配，无法核实连接。",
+                "Desktop ingress does not match the current channel. Connections are unverified.",
+                "Вход Desktop не соответствует текущему каналу. Соединения не проверены."), "");
         bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
         int claude = 0, claudeCode = 0, worker = 0, helper = 0, otherWorker = 0, otherApp = 0;
+        int desktopOtherLoopback = 0, desktopExternal = 0;
         int open = 0, pending = 0, v6 = 0, v6Outside = 0;
         string? example = null;
+        (bool External, bool Unexpected, bool Established) examplePriority = default;
+        bool previousPortOnly = !active && port is > 0 and <= 65535;
         foreach (var row in rows)
         {
             // SYN_SENT through LAST_ACK. TIME_WAIT has no usable stream.
@@ -270,14 +303,14 @@ internal static class TrafficMonitor
             bool ipv6 = row.Remote.AddressFamily == AddressFamily.InterNetworkV6;
             if (ipv6) v6++;
             bool loop = row.Local.Equals(IPAddress.Loopback) && row.Remote.Equals(IPAddress.Loopback);
-            if (active && row.Owner == Role.Claude && loop && row.RemotePort == port)
+            bool expectedLoopback = loop && ExpectedAppPort(row, port, desktopIngressPort);
+            if (active && expectedLoopback)
             {
-                if (row.State == 5) claude++;
-                continue;
-            }
-            if (active && row.Owner == Role.ClaudeCode && loop && row.RemotePort == port)
-            {
-                if (row.State == 5) claudeCode++;
+                if (row.State == 5)
+                {
+                    if (row.Owner == Role.Claude) claude++;
+                    else claudeCode++;
+                }
                 continue;
             }
             if (active && row.Owner == Role.Worker)
@@ -293,8 +326,18 @@ internal static class TrafficMonitor
             if (row.Owner == Role.Helper) helper++;
             else if (row.Owner is Role.Claude or Role.ClaudeCode) otherApp++;
             else otherWorker++;
-            if (example == null || open == 0 && row.State == 5)
+            bool external = !IPAddress.IsLoopback(row.Remote);
+            if (row.Owner == Role.Claude && row.State == 5)
             {
+                if (external) desktopExternal++;
+                else desktopOtherLoopback++;
+            }
+            // Rank examples only. Every outstanding socket still counts against recovery.
+            previousPortOnly &= expectedLoopback;
+            var priority = (External: external, Unexpected: !expectedLoopback, Established: row.State == 5);
+            if (example == null || priority.CompareTo(examplePriority) > 0)
+            {
+                examplePriority = priority;
                 string subject = row.Owner switch
                 {
                     Role.Claude => "Claude",
@@ -302,7 +345,7 @@ internal static class TrafficMonitor
                     Role.Helper => L10n.T("辅助程序", "Helper", "Вспом. процесс"),
                     _ => L10n.T("专用代理", "Dedicated Proxy", "Выделенный прокси")
                 };
-                string destination = IPAddress.IsLoopback(row.Remote)
+                string destination = !priority.External
                     ? L10n.T("本机回环", "loopback", "loopback")
                     : ipv6
                         ? L10n.T("外部 IPv6", "external IPv6", "внешний IPv6")
@@ -337,6 +380,10 @@ internal static class TrafficMonitor
                 ? (claude > 0 ? L10n.T($"Claude 至专用端口 {claude} 条。", $"Claude -> dedicated port: {claude}.", $"Claude -> выделенный порт: {claude}.") : "") +
                   (claudeCode > 0 ? L10n.T($"Claude Code 至专用端口 {claudeCode} 条。", $" Claude Code -> dedicated port: {claudeCode}.", $" Claude Code -> выделенный порт: {claudeCode}.") : "")
                 : L10n.T("未观测到 Claude 已建立的 TCP 连接。", "No established Claude TCP connections observed.", "Установленных TCP-соединений Claude не наблюдается.")) + workerSummary;
+        if (outside && previousPortOnly)
+            summary = L10n.T("旧专用端口存在本机连接。",
+                "Local connections remain on the previous dedicated port. ",
+                "На прежнем выделенном порту остались локальные соединения. ") + summary;
         summary = summary.Trim();
         string ipv6Detail = v6Outside > 0
             ? L10n.T($"检测到 {v6Outside} 条通道外或残留 IPv6 连接。", $"Detected {v6Outside} off-tunnel or stale IPv6 connection(s).", $"Обнаружено внетуннельных/остаточных IPv6-соединений: {v6Outside}.")
@@ -348,6 +395,9 @@ internal static class TrafficMonitor
         return new(true, outside, summary, ipv6Detail)
         {
             Observed = claude > 0 || claudeCode > 0 || otherApp > 0 || helper > 0,
+            DesktopTunnelTcp = claude,
+            DesktopOtherLoopbackTcp = desktopOtherLoopback,
+            DesktopExternalTcp = desktopExternal,
             IPv6Observed = v6 > 0,
             IPv6Unsafe = v6Outside > 0
         };
@@ -356,11 +406,11 @@ internal static class TrafficMonitor
     internal static LiveStatusSnapshot EvaluateSnapshot(IEnumerable<Connection> rows, int workerPid,
         int port, IPAddress? upstream, int upstreamPort,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, int desktopIngressPort = 0)
     {
         var list = rows as IReadOnlyCollection<Connection> ?? rows.ToArray();
-        var sample = Evaluate(list, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp);
-        bool active = IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
+        var sample = Evaluate(list, workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp, desktopIngressPort);
+        bool active = sample.Available && IsActive(workerPid, port, upstream, upstreamPort, upstreamMode, workerLocalIps);
         string endpoint = FormatEndpoint(upstream, upstreamPort, upstreamMode, workerLocalIps, adapterLabel);
         var items = new List<ConnectionRow>();
         foreach (var row in list)
@@ -369,7 +419,7 @@ internal static class TrafficMonitor
             bool loop = row.Local.Equals(IPAddress.Loopback) && row.Remote.Equals(IPAddress.Loopback);
             bool isUnsafe;
             string verdict;
-            if (active && row.Owner is Role.Claude or Role.ClaudeCode && loop && row.RemotePort == port)
+            if (active && loop && ExpectedAppPort(row, port, desktopIngressPort))
             {
                 isUnsafe = false;
                 verdict = L10n.T("受控回环", "Protected Loopback", "Защищ. loopback");
@@ -428,30 +478,34 @@ internal static class TrafficMonitor
             .ThenBy(r => r.Subject, StringComparer.Ordinal)
             .ThenBy(r => r.Remote, StringComparer.Ordinal)
             .ToArray();
-        return new LiveStatusSnapshot(true, sample.Summary, sample.IPv6, workerPid, port, endpoint, ordered);
+        return new LiveStatusSnapshot(sample.Available, sample.Summary, sample.IPv6, workerPid, port, endpoint, ordered)
+        {
+            ProtectedConnectionObserved = active && !sample.Unsafe ? sample.Observed : null,
+            DesktopConnectionObserved = active && !sample.Unsafe ? sample.DesktopTunnelTcp > 0 : null
+        };
     }
 
     internal static IReadOnlyList<Finding> Inspect(string claudePath, int workerPid, int port,
         IPAddress? upstream, int upstreamPort, bool? nodeRequiresDns,
         IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
         string upstreamMode = "direct", IReadOnlyCollection<IPAddress>? workerLocalIps = null,
-        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false)
+        string adapterLabel = "", bool allowWorkerUdp = false, bool allowEmptyClaudePath = false,
+        IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
     {
         var now = Capture(claudePath, workerPid, port, upstream, upstreamPort, allowedClaudeCode, blockedClaudeCode,
-            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp, allowEmptyClaudePath);
+            upstreamMode, workerLocalIps, adapterLabel, allowWorkerUdp, allowEmptyClaudePath, desktopPaths, desktopIngressPort);
         return TrafficAudit.Read(claudePath, workerPid, nodeRequiresDns, now, allowedClaudeCode, blockedClaudeCode,
-            upstreamMode, allowWorkerUdp, allowEmptyClaudePath);
+            upstreamMode, allowWorkerUdp, allowEmptyClaudePath, desktopPaths);
     }
 
     internal sealed class Scope(string claudePath, int workerPid,
-        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null)
+        IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
+        IEnumerable<string>? desktopPaths = null)
     {
-        private static readonly string DefaultWindowsApps =
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + @"\";
         private readonly string claude = claudePath ?? "";
+        private readonly string? otherDesktop = OtherDesktop(claudePath, desktopPaths);
         private readonly string app = string.IsNullOrEmpty(claudePath) ? "" : Path.GetDirectoryName(claudePath) ?? "";
         private readonly string worker = GuardProtocol.Worker;
-        private readonly string? packages = Packages(claudePath);
         private readonly HashSet<string>? allowedCode = ToSet(allowedClaudeCode);
         private readonly HashSet<string>? blockedCode = ToSet(blockedClaudeCode);
 
@@ -464,34 +518,13 @@ internal static class TrafficMonitor
             return set.Count > 0 ? set : null;
         }
 
-        private static string? Packages(string? path)
+        // Only the service-confirmed main executable of the other package family can
+        // share the dedicated port. A stale version of the primary must remain blocked.
+        private static string? OtherDesktop(string? primary, IEnumerable<string>? paths)
         {
-            if (string.IsNullOrEmpty(path)) return DefaultWindowsApps;
-            var app = Path.GetDirectoryName(path);
-            var root = Path.GetDirectoryName(app);
-            if (root == null || !Path.GetFileName(root).EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase))
-                return DefaultWindowsApps;
-            return Path.GetDirectoryName(root) + @"\";
-        }
-
-        private static bool IsMsixClaudePackagePath(string path, string? packagesPrefix)
-        {
-            const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
-            if (packagesPrefix is not null && path.StartsWith(packagesPrefix + "Claude_", ignoreCase))
-            {
-                int end = path.IndexOf('\\', packagesPrefix.Length);
-                if (end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase)) return true;
-            }
-            const string marker = @"\WindowsApps\Claude_";
-            int idx = path.IndexOf(marker, ignoreCase);
-            if (idx >= 0)
-            {
-                int pkgStart = idx + @"\WindowsApps\".Length;
-                int end = path.IndexOf('\\', pkgStart);
-                if (end > pkgStart && path[pkgStart..end].EndsWith("__pzs8sxrjxfjjc", ignoreCase))
-                    return true;
-            }
-            return false;
+            if (paths is null || GuardProtocol.DesktopFamilyForPath(primary) is not { } family) return null;
+            return GuardProtocol.LatestDesktopPaths(paths)
+                .FirstOrDefault(p => GuardProtocol.DesktopFamilyForPath(p) != family);
         }
 
         internal Role Classify(string? path, int pid)
@@ -499,13 +532,13 @@ internal static class TrafficMonitor
             if (string.IsNullOrEmpty(path)) return Role.Other;
             const StringComparison ignoreCase = StringComparison.OrdinalIgnoreCase;
             if (path.Equals(worker, ignoreCase)) return workerPid > 0 && pid == workerPid ? Role.Worker : Role.OldWorker;
-            if (claude.Length > 0 && path.Equals(claude, ignoreCase)) return Role.Claude;
+            if (path.Equals(claude, ignoreCase) || path.Equals(otherDesktop, ignoreCase)) return Role.Claude;
             if (blockedCode?.Contains(path) == true) return Role.Helper;
             if (allowedCode?.Contains(path) == true) return Role.ClaudeCode;
             if (app.Length > 0 && path.StartsWith(app + @"\resources\", ignoreCase)) return Role.Helper;
             // Catch other executables in this MSIX package, a previous version still running after
             // an upgrade, or any MSIX Claude process when claudePath is empty (pre-protection mode).
-            if (IsMsixClaudePackagePath(path, packages)) return Role.Helper;
+            if (GuardProtocol.DesktopPackageRoot(path) is not null) return Role.Helper;
             return Role.Other;
         }
     }
@@ -559,7 +592,92 @@ internal static class TrafficMonitor
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedTcpTable([Out] byte[] table, ref int size, bool sorted, int family, int kind, int reserved);
 
-    private static void ReadTable(bool ipv6, Func<int, Role> identify, List<Connection> rows)
+    // Called with a connected socket still held by the relay. Never authorize by a
+    // listening port, a process name, or the sampled PID/image cache alone.
+    internal static bool VerifiedDesktopFlow(int clientPort, int ingressPort, string[] paths)
+    {
+        try
+        {
+            if (!ValidDesktopScope(paths)) return false;
+            int Resolve(ReadOnlySpan<byte> table) => DesktopFlowPid(table, clientPort, ingressPort, Environment.ProcessId);
+            var sampledAt = DateTimeOffset.UtcNow;
+            int pid = VisitTable(false, Resolve);
+            // Only open a handle after a handleless match on a service-approved Desktop image.
+            if (pid <= 4 || !NativeProcessInfo.TryGetImagePathHandleless(pid, out var path) || path is null ||
+                !paths.Contains(path, StringComparer.OrdinalIgnoreCase)) return false;
+            // The historical image lookup rejects a new process reusing the sampled PID.
+            // Re-pair both endpoints after lookup to reject a closed or replaced stream.
+            return path.Equals(Image(pid, sampledAt), StringComparison.OrdinalIgnoreCase) && VisitTable(false, Resolve) == pid;
+        }
+        catch { return false; }
+    }
+
+    // Only a process launched from the installation's restricted test image
+    // may send the live probe. Never add it to the set of approved Desktops.
+    internal static bool VerifiedRouteTestFlow(int clientPort, int ingressPort, int expectedPid)
+    {
+        if (expectedPid <= 4 || expectedPid == Environment.ProcessId) return false;
+        try
+        {
+            int Resolve(ReadOnlySpan<byte> table) => DesktopFlowPid(table, clientPort, ingressPort, Environment.ProcessId);
+            var sampledAt = DateTimeOffset.UtcNow;
+            return VisitTable(false, Resolve) == expectedPid &&
+                string.Equals(Image(expectedPid, sampledAt), GuardProtocol.RouteTestWorker, StringComparison.OrdinalIgnoreCase) &&
+                VisitTable(false, Resolve) == expectedPid;
+        }
+        catch { return false; }
+    }
+
+    // The service can authorize one classic installation or one current
+    // executable per MSIX family. It never grants a classic/MSIX mix.
+    internal static bool ValidDesktopScope(string[] paths) => paths switch
+    {
+        [string path] => ClaudePackage.IsDesktopImage(path) && Path.IsPathFullyQualified(path) &&
+            path.Equals(Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase),
+        [_, _] => GuardProtocol.LatestDesktopPaths(paths).Length == 2,
+        _ => false
+    };
+
+    internal static int DesktopFlowPid(ReadOnlySpan<byte> table, int clientPort, int ingressPort, int relayPid)
+    {
+        if (table.Length < 4 || relayPid <= 4 || clientPort is < 1 or > 65535 ||
+            ingressPort is < 1 or > 65535 || clientPort == ingressPort) return 0;
+        const int stride = 24; // MIB_TCPROW_OWNER_PID, IPv4 only.
+        int count = BinaryPrimitives.ReadInt32LittleEndian(table);
+        if (count < 2 || count > (table.Length - 4) / stride) return 0;
+        int clientPid = 0;
+        bool paired = false;
+        for (int i = 0; i < count; i++)
+        {
+            var row = table.Slice(4 + i * stride, stride);
+            int local = BinaryPrimitives.ReadUInt16BigEndian(row[8..]);
+            int remote = BinaryPrimitives.ReadUInt16BigEndian(row[16..]);
+            bool client = local == clientPort && remote == ingressPort;
+            if (!client && (local != ingressPort || remote != clientPort)) continue;
+            if (BinaryPrimitives.ReadUInt32BigEndian(row[4..]) != 0x7f000001 ||
+                BinaryPrimitives.ReadUInt32BigEndian(row[12..]) != 0x7f000001) continue;
+            if (BinaryPrimitives.ReadInt32LittleEndian(row) != 5) return 0; // ESTABLISHED
+            int owner = BinaryPrimitives.ReadInt32LittleEndian(row[20..]);
+            if (client)
+            {
+                if (clientPid != 0 || owner <= 4 || owner == relayPid) return 0;
+                clientPid = owner;
+            }
+            else
+            {
+                if (paired || owner != relayPid) return 0;
+                paired = true;
+            }
+        }
+        return paired ? clientPid : 0;
+    }
+
+    private delegate int TableVisitor(ReadOnlySpan<byte> table);
+
+    internal static void ReadTable(bool ipv6, Func<int, Role> identify, List<Connection> rows) =>
+        VisitTable(ipv6, table => { Decode(table, ipv6, identify, rows); return 0; });
+
+    private static int VisitTable(bool ipv6, TableVisitor visit)
     {
         // TCP_TABLE_OWNER_PID_CONNECTIONS, bounded retries if the table grows.
         int size = 32768;
@@ -572,8 +690,7 @@ internal static class TrafficMonitor
                 uint error = GetExtendedTcpTable(buffer, ref size, false, ipv6 ? 23 : 2, 4, 0);
                 if (error == 122) continue;
                 if (error != 0) throw new IOException();
-                Decode(buffer.AsSpan(0, size), ipv6, identify, rows);
-                return;
+                return visit(buffer.AsSpan(0, size));
             }
             finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
         }

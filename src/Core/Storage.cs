@@ -183,7 +183,9 @@ internal sealed class Storage
         }
     }
 
-    public void Append(GuardState state, string reason) => Append(state switch
+    public void Append(GuardState state, string reason) => Append(StateLabel(state), reason);
+
+    internal static string StateLabel(GuardState state) => state switch
     {
         GuardState.Protected => L10n.T("已保护", "Protected", "Защищено"),
         GuardState.Switching => L10n.T("验证中", "Verifying", "Проверка"),
@@ -191,9 +193,11 @@ internal sealed class Storage
         GuardState.Manual => L10n.T("手动阻断", "Manual Block", "Ручная блокировка"),
         GuardState.Audit => L10n.T("隔离测试", "Isolation Test", "Тест изоляции"),
         _ => L10n.T("状态未知", "Unknown", "Неизвестно")
-    }, reason);
+    };
 
-    internal void Append(string status, string reason)
+    internal void Append(string status, string reason) => Append(status, reason, DateTime.UtcNow);
+
+    internal void Append(string status, string reason, DateTime recordedUtc)
     {
         using var db = Open();
         using var cmd = db.CreateCommand();
@@ -201,7 +205,7 @@ internal sealed class Storage
             INSERT INTO history(ticks,state,reason) VALUES ($time,$state,$reason);
             DELETE FROM history WHERE ticks < $cutoff OR id <= (SELECT MAX(id)-500 FROM history);
             """;
-        cmd.Parameters.AddWithValue("$time", DateTime.UtcNow.Ticks);
+        cmd.Parameters.AddWithValue("$time", recordedUtc.Ticks);
         cmd.Parameters.AddWithValue("$cutoff", Cutoff);
         cmd.Parameters.AddWithValue("$state", status);
         cmd.Parameters.AddWithValue("$reason", reason);

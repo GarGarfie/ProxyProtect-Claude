@@ -17,7 +17,8 @@ public sealed record IntegrationStatus(
     bool WslProxyWarning,
     string WslDetail,
     bool IdeEnvInstalled = false,
-    string IdeEnvDetail = "");
+    string IdeEnvDetail = "",
+    bool WslUnknown = false);
 
 public sealed record EnvPollutionReport(bool HasWarnings, string[] Findings, string Summary);
 
@@ -28,6 +29,17 @@ public static class CliIntegration
     internal const string SessionStartMatcher = "startup|resume";
     private const int MaxConfigBytes = 2 * 1024 * 1024;
     private static readonly char[] InvalidPathChars = ['*', '?', '<', '>', '|', '"'];
+
+    public static bool SameClaudeCodeChannel(ChannelInfo before, ChannelInfo after) =>
+        before.Ready && after.Ready && before.ProtectClaudeCode && after.ProtectClaudeCode &&
+        !string.IsNullOrEmpty(before.ChannelId) && before.ChannelId == after.ChannelId &&
+        before.Port is >= 30000 and <= 46000 && before.Port == after.Port &&
+        before.State == after.State && before.ExtraPaths == after.ExtraPaths;
+
+    public static bool CanLaunchCode(ChannelInfo before, ChannelInfo after, string path) =>
+        SameClaudeCodeChannel(before, after) && !string.IsNullOrWhiteSpace(path) &&
+        before.CoveredCodePaths?.Contains(path, StringComparer.OrdinalIgnoreCase) == true &&
+        after.CoveredCodePaths?.Contains(path, StringComparer.OrdinalIgnoreCase) == true;
 
     public static readonly (string Key, string Value)[] AntiLeakEnvDefaults =
     [
@@ -74,11 +86,11 @@ public static class CliIntegration
         string ideEnvDetail = ideEnvInstalled
             ? L10n.T("已同步 IDE 代理与隐私设置。", "IDE proxy and privacy settings synced.", "Переменные среды прокси и анти-телеметрии IDE синхронизированы.")
             : L10n.T("尚未向 ~/.claude/settings.json 同步 IDE 代理与隐私设置。", "IDE proxy and privacy settings not yet synced to ~/.claude/settings.json.", "Защитные переменные IDE ещё не записаны в ~/.claude/settings.json.");
-        var (wslInstalled, wslWarning, wslDetail) = InspectWsl2(hostUsesTun);
+        var wsl = InspectWsl2(hostUsesTun);
         return new IntegrationStatus(
             psInstalled, psProfile, hookInstalled, settingsPath,
-            wslInstalled, wslWarning, wslDetail,
-            ideEnvInstalled, ideEnvDetail);
+            wsl.Installed, wsl.ProxyWarning, wsl.Detail,
+            ideEnvInstalled, ideEnvDetail, wsl.Unknown);
     }
 
     public static string ResolveDocumentsPath()
@@ -221,20 +233,37 @@ public static class CliIntegration
         return new EnvPollutionReport(findings.Count > 0, [.. findings], summary);
     }
 
-    public static (bool Installed, bool ProxyWarning, string Detail) InspectWsl2(bool hostUsesTun)
+    public readonly record struct WslStatus(bool Installed, bool ProxyWarning, string Detail, bool Unknown = false);
+
+    // Only the final version column is stable across localized WSL list views.
+    // A registered WSL1 distribution or a system-wide default version is not evidence of WSL2.
+    internal static bool? HasVersionTwo(string? output)
+    {
+        if (output is null) return null;
+        string clean = output.Replace("\0", "").TrimStart('\uFEFF');
+        if (!HasWslDistributions(clean)) return false;
+        bool v1 = false, unparsed = false;
+        int i = 0;
+        foreach (var row in clean.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string[] fields = row.TrimStart('*').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length >= 3 && fields[^1] == "2") return true;
+            if (fields.Length >= 3 && fields[^1] == "1") v1 = true;
+            else if (i != 0) unparsed = true;
+            i++;
+        }
+        return v1 && !unparsed ? false : null;
+    }
+
+    public static WslStatus InspectWsl2(bool hostUsesTun)
     {
         string wslExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "wsl.exe");
-        if (!File.Exists(wslExe))
-            return (false, false, L10n.T("未检测到 WSL2。", "WSL2 not detected.", "WSL2 не обнаружен."));
-
-        string? listOutput = RunCommandBounded(wslExe, "-l -q", 1500);
-        bool hasDistros = HasWslDistributions(listOutput);
-        if (!hasDistros)
-        {
-            string? statusOutput = RunCommandBounded(wslExe, "--status", 1500);
-            if (!IndicatesInstalledWsl(statusOutput))
-                return (false, false, L10n.T("未检测到已安装的 WSL2 发行版。", "No installed WSL2 distributions detected.", "Установленные дистрибутивы WSL2 не обнаружены."));
-        }
+        bool? installed = File.Exists(wslExe) ? HasVersionTwo(RunCommandBounded(wslExe, "--list --verbose", 1800)) : false;
+        if (installed == null)
+            return new(false, false, L10n.T("无法读取 WSL 发行版版本。请用 wsl -l -v 确认后重测。",
+                "Could not read distribution versions. Check wsl -l -v and retry.",
+                "Не удалось определить версии дистрибутивов. Проверьте wsl -l -v и повторите."), Unknown: true);
+        if (!installed.Value) return EvaluateWsl2Status(false, false, false, false);
 
         string wslConfigPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".wslconfig");
@@ -944,16 +973,21 @@ public static class CliIntegration
         return (mirrored, autoProxy);
     }
 
-    internal static (bool Installed, bool ProxyWarning, string Detail) EvaluateWsl2Status(
-        bool hasWsl, bool hostUsesTun, bool mirrored, bool autoProxy)
+    internal static WslStatus EvaluateWsl2Status(bool hasWsl, bool hostUsesTun, bool mirrored, bool autoProxy)
     {
         if (!hasWsl)
-            return (false, false, L10n.T("未检测到已安装的 WSL2 发行版。", "No installed WSL2 distributions detected.", "Установленные дистрибутивы WSL2 не обнаружены."));
-        if (hostUsesTun)
-            return (true, false, L10n.T("检测到 WSL2；宿主机当前启用了 TUN 模式，WSL2 流量通常随系统路由转发，建议仍核验出口。", "WSL2 detected with host TUN active; WSL2 traffic normally follows system routing (verify exit).", "Обнаружен WSL2 при активном TUN; трафик WSL2 обычно идёт по системному маршруту (проверьте выход)."));
-        if (mirrored && autoProxy)
-            return (true, false, L10n.T("检测到 WSL2，且 .wslconfig 已配置 networkingMode=mirrored 与 autoProxy=true。", "WSL2 detected with networkingMode=mirrored and autoProxy=true in .wslconfig.", "Обнаружен WSL2; в .wslconfig настроены networkingMode=mirrored и autoProxy=true."));
-        return (true, true, L10n.T("检测到 WSL2，但 .wslconfig 未启用 mirrored/autoProxy 且宿主机未开启 TUN；WSL2 内的 Claude Code 可能绕过宿主机代理。", "WSL2 detected without mirrored/autoProxy in .wslconfig or host TUN; Claude Code inside WSL2 may bypass host proxy.", "Обнаружен WSL2 без mirrored/autoProxy в .wslconfig и без TUN; Claude Code в WSL2 может обходить прокси хоста."));
+            return new(false, false, L10n.T("未检测到已安装的 WSL2 发行版。", "No WSL2 distributions found.", "Дистрибутивы WSL2 не найдены."));
+        string source = hostUsesTun
+            ? L10n.T("主机配置了 TUN。", "Host TUN configured. ", "На хосте настроен TUN. ")
+            : mirrored && autoProxy
+                ? L10n.T("已配置镜像网络和自动代理。", "Mirrored networking and autoProxy configured. ", "Настроены зеркальная сеть и autoProxy. ")
+                : L10n.T("未确认镜像网络与自动代理同时启用，WSL2 可能单独联网。",
+                    "Mirrored networking with autoProxy not confirmed. WSL2 may connect independently. ",
+                    "Зеркальная сеть с autoProxy не подтверждена. WSL2 может подключаться отдельно. ");
+        return new(true, !hostUsesTun && !(mirrored && autoProxy), source + L10n.T(
+            "Windows 应用规则不覆盖 WSL2 内的 Claude Code，实际出口未核实。",
+            "Windows app rules do not cover Claude Code inside WSL2. Its route is unverified.",
+            "Правила для приложений Windows не охватывают Claude Code в WSL2. Маршрут не проверен."));
     }
 
     private enum MarkerState { Absent, Valid, Corrupt }
@@ -1259,14 +1293,6 @@ public static class CliIntegration
             return true;
         }
         return false;
-    }
-
-    private static bool IndicatesInstalledWsl(string? statusOutput)
-    {
-        if (string.IsNullOrWhiteSpace(statusOutput)) return false;
-        return statusOutput.Contains("Default Distribution:", StringComparison.OrdinalIgnoreCase) ||
-               statusOutput.Contains("默认分发:", StringComparison.OrdinalIgnoreCase) ||
-               statusOutput.Contains("Дистрибутив по умолчанию:", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string StripInlineComment(string value)

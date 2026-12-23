@@ -20,6 +20,7 @@ internal static class CoworkStorageCases
             string store = StoreOrDirect("AnthropicPBC.Claude_fnn82j28hfe8t");
             File.WriteAllBytes(Path.Combine(store, "vm.vhdx"), new byte[39]);
             File.WriteAllBytes(Path.Combine(StoreOrDirect("unrelated"), "vm.vhdx"), new byte[123]);
+            File.WriteAllBytes(Path.Combine(StoreOrDirect("Claude_fnn82j28hfe8t"), "vm.vhdx"), new byte[47]);
             Check(CoworkStorage.ReadPackages(root.FullName, _ => false) == new CoworkStorage(true, 39, false),
                 "Store-only cache ignores unrelated directories");
             File.WriteAllBytes(Path.Combine(StoreOrDirect("Claude_pzs8sxrjxfjjc"), "vm.vhdx"), new byte[21]);

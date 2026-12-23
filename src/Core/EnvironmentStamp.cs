@@ -15,6 +15,8 @@ internal sealed record EnvironmentStamp(string Version, string Server, string Ad
     public DateTime? CapturedAt { get; init; }
     public string? NodeName { get; init; }
     public string? ClaudeVersion { get; init; }
+    public string? DirectVersion { get; init; }
+    public string? StoreVersion { get; init; }
     public string? AdapterSummary { get; init; }
 
     private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -59,15 +61,42 @@ internal sealed record EnvironmentStamp(string Version, string Server, string Ad
             .ToArray();
         string identity = string.Join('|', adapters.Select(n => n.Id + "/" + n.Gateways).Order());
         var labels = adapters.Select(n => n.Gateways.Length == 0 ? n.Name ?? "—" : $"{n.Name ?? "—"} · {n.Gateways}").Order();
-        string? package = ClaudePackage.Current();
-        return new(Digest(package ?? "unknown"), server, Digest(identity),
+        var stamp = new EnvironmentStamp("", server, Digest(identity),
             options.Client + "/" + mode + "/" + (options.Tun ? "TUN" : "System"))
         {
             CapturedAt = DateTime.UtcNow,
             NodeName = DisplayName(nodeName),
-            ClaudeVersion = ReadClaudeVersion(package),
             AdapterSummary = string.Join('\n', labels)
         };
+        return stamp.WithDesktops(ClaudePackage.CurrentDesktops());
+    }
+
+    internal EnvironmentStamp WithDesktops(IEnumerable<string> desktops)
+    {
+        // Keep the old single-path and empty digests. NUL cannot occur in a file path.
+        var paths = desktops.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        string? PackageVersion(string family) =>
+            paths.FirstOrDefault(path => GuardProtocol.DesktopFamilyForPath(path) == family) is { } path
+                ? Session.DesktopPackageVersion(path) : null;
+        string? direct = PackageVersion(GuardProtocol.Family), store = PackageVersion(GuardProtocol.StoreFamily);
+        return this with
+        {
+            Version = Digest(paths.Length == 0 ? "unknown" : string.Join('\0', paths)),
+            DirectVersion = direct,
+            StoreVersion = store,
+            ClaudeVersion = direct ?? store ?? ReadClaudeVersion(paths.FirstOrDefault())
+        };
+    }
+
+    private string? DesktopSummary()
+    {
+        if (DirectVersion is null && StoreVersion is null) return ClaudeVersion;
+        var labels = new List<string>();
+        if (DirectVersion is not null)
+            labels.Add($"{L10n.T("官网版", "Direct", "С сайта")} {DirectVersion}");
+        if (StoreVersion is not null)
+            labels.Add($"Microsoft Store {StoreVersion}");
+        return string.Join('\n', labels);
     }
 
     public EnvironmentChangeReport Compare(EnvironmentStamp other)
@@ -82,7 +111,7 @@ internal sealed record EnvironmentStamp(string Version, string Server, string Ad
             rows.Add(new(label, before ?? missing, after ?? unknown));
         }
         if (Version != other.Version)
-            Add(L10n.T("Claude 版本", "Claude version", "версия Claude"), ClaudeVersion, other.ClaudeVersion,
+            Add(L10n.T("Claude 版本", "Claude version", "версия Claude"), DesktopSummary(), other.DesktopSummary(),
                 L10n.T("安装位置或包标识已变", "Installation path or package changed", "Изменён путь или пакет"));
         if (Server != other.Server)
             Add(L10n.T("节点", "proxy node", "узел прокси"), NodeName, other.NodeName,

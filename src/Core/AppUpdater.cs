@@ -16,25 +16,8 @@ public sealed record UpdateCheckResult(bool HasUpdate, string CurrentVersion, st
 
 public sealed record PreparedUpdate(string Version, string ExtractedDir, string RunnerScript, bool NeedsElevation)
 {
-    internal string? StageDirectory { get; init; }
-
-    // Only the downloader can assign ownership. Never derive a deletion target from
-    // a package entry, executable path or user-supplied install directory.
-    public void Discard()
-    {
-        if (StageDirectory is not { } stage) return;
-        try
-        {
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrEmpty(local)) return;
-            string root = Path.Combine(local, AppUpdater.RepoName, "updates");
-            if (!string.Equals(Path.GetDirectoryName(Path.GetFullPath(stage)), root, StringComparison.OrdinalIgnoreCase) ||
-                !Regex.IsMatch(Path.GetFileName(stage), @"^[a-zA-Z0-9._-]+-[a-f0-9]{8}$") ||
-                !ClaudeCode.IsSafeLocalFile(Path.Combine(stage, "Apply-Update.ps1"))) return;
-            Directory.Delete(stage, recursive: true);
-        }
-        catch (Exception) { /* A locked stage must not prevent returning to the update page. */ }
-    }
+    internal UpdateCache.Stage? Stage { get; init; }
+    public void Discard() => Stage?.Discard();
 }
 
 public sealed record UpdateProgress(string Status, double? Percent = null);
@@ -45,6 +28,11 @@ public static class AppUpdater
 {
     public const string RepoOwner = "GarGarfie";
     public const string RepoName = "ProxyProtect-Claude";
+
+    public static Task CleanUpdateCacheAfterStartupAsync() => UpdateCache.AfterStartAsync();
+
+    internal static bool ValidCacheVersion(string version) =>
+        version.Length <= 96 && TryParseSemVer(version, out _, out var normalized) && version == normalized;
 
     private const string ReleasesApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases?per_page=10";
     private const string DownloadPrefix = $"/{RepoOwner}/{RepoName}/releases/download/";
@@ -208,7 +196,7 @@ public static class AppUpdater
         return (hash.ToUpperInvariant(), fileName);
     }
 
-    internal static void ExtractZipSafely(string zipPath, string destinationDir)
+    internal static void ExtractZipSafely(string zipPath, string destinationDir, UpdateCache.Stage? stage = null)
     {
         Directory.CreateDirectory(destinationDir);
         string fullRoot = Path.GetFullPath(destinationDir)
@@ -216,7 +204,7 @@ public static class AppUpdater
         long totalUncompressed = 0;
 
         using var archive = ZipFile.OpenRead(zipPath);
-        foreach (var entry in archive.Entries)
+        (string Path, bool Directory) Resolve(ZipArchiveEntry entry)
         {
             if (string.IsNullOrEmpty(entry.FullName) || entry.FullName.Any(char.IsControl) ||
                 entry.FullName.StartsWith('/') || entry.FullName.StartsWith('\\') ||
@@ -227,7 +215,13 @@ public static class AppUpdater
             if (!destPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(L10n.T("更新包包含越界路径。", "Update archive contains a path traversal entry.", "Архив обновления содержит выход за пределы каталога."));
 
-            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            return (destPath, entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'));
+        }
+        stage?.RecordPackage(archive.Entries.Select(Resolve));
+        foreach (var entry in archive.Entries)
+        {
+            var (destPath, directory) = Resolve(entry);
+            if (directory)
             {
                 Directory.CreateDirectory(destPath);
                 continue;
@@ -237,7 +231,7 @@ public static class AppUpdater
             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
 
             using var input = entry.Open();
-            using var output = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            using var output = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             var buffer = new byte[81920];
             int read;
             while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
@@ -402,16 +396,24 @@ public static class AppUpdater
         if (!update.HasUpdate || !IsTrustedDownloadUrl(update.ZipUrl) || !IsTrustedDownloadUrl(update.Sha256Url))
             throw new InvalidOperationException(L10n.T("没有可下载的受信任更新包。", "No trusted update package available to download.", "Нет доверенного пакета обновления для загрузки."));
 
-        string updatesRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            RepoName, "updates");
-        Directory.CreateDirectory(updatesRoot);
-        string safeVer = new string(update.LatestVersion
-            .Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_').ToArray());
-        if (safeVer.Length == 0) safeVer = "release";
-        string stageDir = Path.Combine(updatesRoot, $"{safeVer}-{Guid.NewGuid().ToString("N")[..8]}");
-        Directory.CreateDirectory(stageDir);
+        token.ThrowIfCancellationRequested();
+        var stage = UpdateCache.Create(UpdateCache.Root, update.LatestVersion);
+        try
+        {
+            return await PrepareInStageAsync(update, stage, tunnelPort, clientProxyPort, progress, token);
+        }
+        catch
+        {
+            stage.Discard();
+            throw;
+        }
+    }
 
+    private static async Task<PreparedUpdate> PrepareInStageAsync(UpdateCheckResult update, UpdateCache.Stage stage,
+        int? tunnelPort, int? clientProxyPort, Action<UpdateProgress>? progress, CancellationToken token)
+    {
+        string stageDir = stage.DirectoryPath;
+        string safeVer = update.LatestVersion;
         string zipPath = Path.Combine(stageDir, $"{RepoName}-{safeVer}-win-x64.zip");
         var routes = BuildRoutes(tunnelPort, clientProxyPort);
         string expectedHash = "";
@@ -523,8 +525,14 @@ public static class AppUpdater
         // Step 4: Extract and verify structure
         progress?.Invoke(new UpdateProgress(L10n.T("正在解压更新包…", "Extracting update package…", "Распаковка обновления…")));
         string extractDir = Path.Combine(stageDir, "extracted");
-        ExtractZipSafely(zipPath, extractDir);
+        ExtractZipSafely(zipPath, extractDir, stage);
         string pkgRoot = FindPackageRoot(extractDir);
+        // Installation and rollback use the validated payload, never the ZIP.
+        // Do not retain another full copy until the runner exits.
+        try { File.Delete(zipPath); }
+        catch (IOException) { /* A temporarily busy ZIP can be reclaimed with the stage. */ }
+        catch (UnauthorizedAccessException) { /* Do not change its ACL to reclaim space. */ }
+        token.ThrowIfCancellationRequested();
 
         // Step 5: Detect mode and write Apply-Update.ps1 (UTF-8 with BOM for PS 5.1)
         string appDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
@@ -539,12 +547,12 @@ public static class AppUpdater
                 throw new InvalidOperationException(L10n.T("当前运行目录不是标准发行包结构，请前往 GitHub 手动下载更新。", "Current directory is not a standard release layout; download manually from GitHub.", "Текущая папка не соответствует структуре релиза; скачайте обновление вручную с GitHub."));
         }
 
-        string logPath = Path.Combine(updatesRoot, "last-update.log");
+        string logPath = Path.Combine(UpdateCache.Root, "last-update.log");
         string scriptPath = Path.Combine(stageDir, "Apply-Update.ps1");
         string script = BuildUpdateScript(installed, Environment.ProcessId, pkgRoot, targetRoot, zipPath, logPath);
         await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), token);
 
-        return new PreparedUpdate(update.LatestVersion, pkgRoot, scriptPath, installed) { StageDirectory = stageDir };
+        return new PreparedUpdate(update.LatestVersion, pkgRoot, scriptPath, installed) { Stage = stage };
     }
 
     public static void LaunchPrepared(PreparedUpdate prepared)
@@ -554,7 +562,7 @@ public static class AppUpdater
         {
             UseShellExecute = true,
             Verb = prepared.NeedsElevation ? "runas" : "",
-            WorkingDirectory = Path.GetDirectoryName(prepared.RunnerScript)!,
+            WorkingDirectory = Environment.SystemDirectory,
             WindowStyle = prepared.NeedsElevation ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
         };
         info.ArgumentList.Add("-NoProfile");
@@ -564,6 +572,7 @@ public static class AppUpdater
         info.ArgumentList.Add(prepared.RunnerScript);
         using var runner = Process.Start(info) ?? throw new InvalidOperationException(
             L10n.T("未能启动更新程序。", "Could not start the updater.", "Не удалось запустить обновление."));
+        prepared.Stage?.HandOff();
     }
 
     internal static string BuildUpdateScript(bool installed, int oldPid, string sourceDir, string targetRoot,
@@ -589,6 +598,11 @@ public static class AppUpdater
             "Claude is still running. Save your work, exit Claude Desktop and Claude Code, then retry the update.",
             "Claude ещё работает. Сохраните работу, закройте Claude Desktop и Claude Code и повторите обновление."));
         string processChecks = $$"""
+            $stageLease = $null
+            function Open-RouteProtectStage {
+                $marker = [IO.Path]::Combine($PSScriptRoot, '.ppc-stage')
+                return [IO.File]::Open($marker, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+            }
             function Wait-RouteProtectExit {
                 for ($i = 0; $i -lt 40; $i++) {
                     if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
@@ -632,37 +646,23 @@ public static class AppUpdater
 
                 try {
                     Wait-RouteProtectExit
-                    # Revalidate the registered installation and destination before removing any files.
+                    $stageLease = Open-RouteProtectStage
+                    # Keep the registered service and the old files until transactional replacement succeeds.
                     Set-Location -LiteralPath $sourceDir
                     . (Join-Path $sourceDir 'ProxyProtect-Claude.Common.ps1')
                     if (-not [string]::Equals($rpHome, $homeDir, [StringComparison]::OrdinalIgnoreCase)) {
                         throw 'Installation directory changed during update. Restart the installed application and retry.'
                     }
-                    Initialize-RouteProtectDestination $homeDir -AllowUpgrade
-                    $selectedApps = @(Get-RouteProtectAppSelection)
-
-                    $wasTest = $false
-                    $modeFile = Join-Path $homeDir 'release.mode'
-                    if (Test-Path -LiteralPath $modeFile) {
-                        $modeText = Get-Content -LiteralPath $modeFile -Raw -ErrorAction SilentlyContinue
-                        if ($modeText -and $modeText.Trim() -like 'test:*') { $wasTest = $true }
+                    Initialize-RouteProtectDestination $homeDir -AllowUpgrade -ValidateOnly
+                    if (!(Test-Path -LiteralPath $rpMarker -PathType Leaf)) {
+                        throw 'Cannot verify the existing installation. Update cancelled.'
                     }
-
+                    $upgradeState = Get-RouteProtectUpgradeState
+                    Assert-RouteProtectSelectedClosed
                     Assert-ClaudeStopped
-                    if (Test-Path -LiteralPath (Join-Path $homeDir 'install.json')) {
-                        & (Join-Path $sourceDir 'Uninstall.ps1')
-                    }
-                    & (Join-Path $sourceDir 'Install.ps1') -InstallDir $homeDir -ThirdPartyApps $selectedApps
+                    & (Join-Path $sourceDir 'Install.ps1') -InstallDir $homeDir -UpgradeState $upgradeState
 
-                    if ($wasTest) {
-                        Set-Location -LiteralPath $homeDir
-                        & (Join-Path $homeDir 'Set-Verification.ps1') -Mode Test
-                    }
-
-                    if (Test-Path -LiteralPath $zipPath) {
-                        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-                    }
-
+                    Set-Location -LiteralPath $homeDir
                     $appExe = Join-Path $homeDir 'app\ProxyProtect-Claude.exe'
                     if (Test-Path -LiteralPath $appExe) {
                         Start-Process -FilePath 'explorer.exe' -ArgumentList "`"$appExe`""
@@ -686,6 +686,7 @@ public static class AppUpdater
                     }
                     exit 1
                 }
+                finally { if ($stageLease) { $stageLease.Dispose() } }
                 """;
         }
 
@@ -702,23 +703,95 @@ public static class AppUpdater
 
             {{processChecks}}
 
+            # Only touch files in the incoming release. Sibling staging files
+            # keep each replacement on one volume. Leave user files intact.
+            function Assert-PortableDirectory([string]$Path) {
+                while ($Path) {
+                    if ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) {
+                        throw "Unexpected directory link: $Path"
+                    }
+                    $Path = [IO.Path]::GetDirectoryName($Path)
+                }
+            }
+            function Copy-PortableTree([string]$Source,[string]$Destination,[Collections.Stack]$Undo) {
+                Assert-PortableDirectory $Source
+                Assert-PortableDirectory $Destination
+                foreach ($item in @(Get-ChildItem -LiteralPath $Source -Force)) {
+                    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected package link.' }
+                    $path = [IO.Path]::Combine($Destination,$item.Name)
+                    if ($item.PSIsContainer) {
+                        if (![IO.Directory]::Exists($path)) {
+                            [void][IO.Directory]::CreateDirectory($path)
+                            $Undo.Push(@{ Path=$path; Folder=$true })
+                        }
+                        Copy-PortableTree $item.FullName $path $Undo
+                        continue
+                    }
+                    $temporary = [IO.Path]::Combine($Destination,'.ppc-' + [guid]::NewGuid().ToString('N'))
+                    $backup = $null
+                    [IO.File]::Copy($item.FullName,$temporary,$false)
+                    try {
+                        if ([IO.File]::Exists($path)) {
+                            if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+                                throw "Unexpected file link: $path"
+                            }
+                            $backup = $temporary + '.old'
+                            [IO.File]::Replace($temporary,$path,$backup)
+                        } else { [IO.File]::Move($temporary,$path) }
+                        $Undo.Push(@{ Path=$path; Folder=$false; Backup=$backup })
+                    } finally {
+                        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+                    }
+                }
+            }
+            function Undo-PortableUpdate([Collections.Stack]$Undo) {
+                $failed = [Collections.Generic.List[string]]::new()
+                while ($Undo.Count) {
+                    $item = $Undo.Pop()
+                    try {
+                        Assert-PortableDirectory ([IO.Path]::GetDirectoryName($item.Path))
+                        if ($item.Folder) { [IO.Directory]::Delete($item.Path,$false) }
+                        elseif ($item.Backup) {
+                            # PowerShell 5.1 converts null to an empty file name.
+                            $discard = $item.Backup + '.new'
+                            [IO.File]::Replace($item.Backup,$item.Path,$discard)
+                            try { [IO.File]::Delete($discard) }
+                            catch { Write-Warning "Cannot remove replaced file: $discard" }
+                        }
+                        else { [IO.File]::Delete($item.Path) }
+                    } catch {
+                        $failed.Add($item.Path)
+                        if (!$item.Folder -and $item.Backup) { $failed.Add($item.Backup) }
+                    }
+                }
+                if ($failed.Count) { throw "Incomplete recovery. Check: $($failed -join ', ')" }
+            }
+
             try {
                 Wait-RouteProtectExit
+                $stageLease = Open-RouteProtectStage
                 Assert-ClaudeStopped
 
-                foreach ($item in Get-ChildItem -LiteralPath $sourceDir -Force) {
-                    Copy-Item -LiteralPath $item.FullName -Destination $targetRoot -Recurse -Force
+                $undo = [Collections.Stack]::new()
+                try {
+                    Copy-PortableTree $sourceDir $targetRoot $undo
+                    $appDir = Join-Path $targetRoot 'app'
+                    $appExe = Join-Path $appDir 'ProxyProtect-Claude.exe'
+                    $client = Start-Process -FilePath $appExe -WorkingDirectory $appDir -PassThru
+                    try { if ($client.WaitForExit(1500)) { throw 'Updated application exited during startup.' } }
+                    finally { $client.Dispose() }
+                } catch {
+                    $failure = $_
+                    try { Undo-PortableUpdate $undo }
+                    catch { throw "$($failure.Exception.Message) $($_.Exception.Message)" }
+                    throw $failure
+                }
+                foreach ($item in $undo) {
+                    if (!$item.Folder -and $item.Backup) {
+                        Remove-Item -LiteralPath $item.Backup -Force -ErrorAction SilentlyContinue
+                    }
                 }
 
-                if (Test-Path -LiteralPath $zipPath) {
-                    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-                }
-
-                $appDir = Join-Path $targetRoot 'app'
-                $appExe = Join-Path $appDir 'ProxyProtect-Claude.exe'
-                if (Test-Path -LiteralPath $appExe) {
-                    Start-Process -FilePath $appExe -WorkingDirectory $appDir
-                }
             }
             catch {
                 $msg = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] 更新失败: $($_.Exception.Message)"
@@ -735,10 +808,11 @@ public static class AppUpdater
                 } catch {}
                 exit 1
             }
+            finally { if ($stageLease) { $stageLease.Dispose() } }
             """;
     }
 
-    private static string PsQuote(string value)
+    internal static string PsQuote(string value)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Any(char.IsControl))
             throw new ArgumentException("Invalid update path.", nameof(value));
@@ -754,7 +828,7 @@ public static class AppUpdater
         throw new InvalidOperationException(L10n.T("更新包缺少必要文件，已中止更新。", "Update package is missing required files; aborted.", "В пакете обновления отсутствуют обязательные файлы; отменено."));
     }
 
-    private static bool HasAllRequiredFiles(string dir) =>
+    internal static bool HasAllRequiredFiles(string dir) =>
         RequiredPackageFiles.All(rel => File.Exists(Path.Combine(dir, rel)));
 
     private static HttpClient CreateClient(int? proxyPort, TimeSpan timeout, long maxBytes)

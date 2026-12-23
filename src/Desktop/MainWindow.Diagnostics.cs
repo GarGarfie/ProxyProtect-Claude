@@ -21,6 +21,7 @@ public partial class MainWindow
         public Visibility PendingVisibility => RawState == "待检测" ? Visibility.Visible : Visibility.Collapsed;
         public Visibility DetailVisibility => RawState == "待检测" ? Visibility.Collapsed : Visibility.Visible;
         public Visibility PlainDetail => Comparison is null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility DesktopPolicyLink => Id == "31" ? Visibility.Visible : Visibility.Collapsed;
         public Visibility ChangeDetail => Comparison is null ? Visibility.Collapsed : Visibility.Visible;
         public string PreviousAt => Comparison?.PreviousAt is DateTime previous
             ? previous.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
@@ -107,6 +108,9 @@ public partial class MainWindow
     {
         if (sender is Button { Tag: string selector }) StartChecks(selector);
     }
+
+    private void ShowDesktopPolicy(object sender, RoutedEventArgs e) =>
+        JumpToSettingsCard(ServiceSettingsCard, SyncDesktopProxyPolicyCheck);
 
     private void StartChecks(string selector)
     {

@@ -36,6 +36,8 @@
     <!-- Dashboard -->
     <sys:String x:Key="S_OpenProxySettings">Настройки прокси</sys:String>
     <sys:String x:Key="S_OpenSettings">Открыть настройки</sys:String>
+    <sys:String x:Key="S_CheckDesktopPath">Проверить маршрут</sys:String>
+    <sys:String x:Key="S_ViewDesktopPolicy">Политика прокси Claude Desktop</sys:String>
     <sys:String x:Key="S_ServiceTitle">Фоновая служба защиты</sys:String>
     <sys:String x:Key="S_NotInstalled">Не установлена</sys:String>
     <sys:String x:Key="S_InstallServiceOneClick">Установить службу</sys:String>
@@ -58,7 +60,7 @@
     <sys:String x:Key="S_ServiceLink">Служба</sys:String>
     <sys:String x:Key="S_ServiceRunning">Служба активна</sys:String>
     <sys:String x:Key="S_PolicySyncedBadge">Политика синхр.</sys:String>
-    <sys:String x:Key="S_ActualConnection">Фактический маршрут</sys:String>
+    <sys:String x:Key="S_ActualConnection">Соединения приложений</sys:String>
     <sys:String x:Key="S_NotObserved">Нет данных</sys:String>
 
     <!-- Dashboard below fold -->
@@ -69,7 +71,7 @@
     <sys:String x:Key="S_LiveTcpTitle">Активные TCP-соединения</sys:String>
     <sys:String x:Key="S_NoConnections">Активных TCP-соединений защищённых процессов не обнаружено.</sys:String>
     <sys:String x:Key="S_WfpDropTitle">Журнал блокировок ядра (WFP)</sys:String>
-    <sys:String x:Key="S_NoDrops">Попыток прямого обхода, заблокированных ядром, не зафиксировано.</sys:String>
+    <sys:String x:Key="S_NoDrops">За время текущей подписки блокировок WFP не зафиксировано.</sys:String>
     <sys:String x:Key="S_EnvRiskTitle">Среда и сетевые риски</sys:String>
     <sys:String x:Key="S_ChildMcpTitle">Дочерние процессы и MCP</sys:String>
     <sys:String x:Key="S_NoChildLeak">Прямых внешних подключений дочерних процессов Claude не найдено.</sys:String>
@@ -113,6 +115,21 @@
     <sys:String x:Key="S_ModeSystemProxy">Системный прокси</sys:String>
     <sys:String x:Key="S_ModeTun">Виртуальный адаптер TUN</sys:String>
     <sys:String x:Key="S_LinkModeNote">По умолчанию требуется включённый системный прокси. Режим TUN проверяет виртуальный адаптер и маршрут без отката на системный прокси.</sys:String>
+    <sys:String x:Key="S_ManagedRouteTitle">Системная маршрутизация (экспериментальная)</sys:String>
+    <sys:String x:Key="S_ManagedRouteRunning">Проверка совместимости…</sys:String>
+    <sys:String x:Key="S_ManagedRouteNote">Проверка совместимости охватывает узел, правила VPNv2 и защиты, подключения Claude. Локальный тест работает только на этом компьютере. Сетевой тест обращается к Cloudflare через выделенный туннель.</sys:String>
+    <sys:String x:Key="S_DesktopIngressCheck">Отдельный маршрут Claude Desktop (запуск из панели)</sys:String>
+    <sys:String x:Key="S_DesktopIngressNote">Полностью закройте Claude и запустите с главной страницы. Вход принимает только TLS на порту 443. Cloudflare DoH разрешает имена через выбранный узел. Если Claude использует системный прокси Windows или PAC, соединение может быть заблокировано.</sys:String>
+    <sys:String x:Key="S_ManagedRouteTest">Локальный тест</sys:String>
+    <sys:String x:Key="S_ManagedRouteTesting">Проверка передачи, блокировки и восстановления…</sys:String>
+    <sys:String x:Key="S_ManagedRouteLive">Сетевой тест туннеля</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveRequires">Дождитесь готовности службы защиты и выделенного туннеля.</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveConfirm" xml:space="preserve">Отдельная программа отправит в Cloudflare зашифрованные запросы DNS и HTTPS через текущий выделенный туннель. Cloudflare увидит выходной IP-адрес туннеля.&#10;&#10;Прервутся и восстановятся только тестовые соединения. Защита и системные маршруты останутся без изменений. Сообщения в Claude не отправляются. Успешный тест не подтверждает, что трафик Claude идёт через туннель.&#10;&#10;Запустить сетевой тест?</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveTesting">Проверка DNS и HTTPS через туннель, разрыва и восстановления тестовых соединений…</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveChanged">Изменилась защита или туннель. Подтвердите новые условия и повторите тест.</sys:String>
+    <sys:String x:Key="S_ManagedRouteCancel">Отмена</sys:String>
+    <sys:String x:Key="S_ManagedRouteCopy">Копировать отчёт</sys:String>
+    <sys:String x:Key="S_ManagedRouteFailed">Не удалось завершить проверку. Повторите попытку.</sys:String>
     <sys:String x:Key="S_SaveAndCheck">Сохранить и проверить</sys:String>
 
     <!-- Diagnostics Page -->
@@ -165,7 +182,8 @@
     <sys:String x:Key="S_ServiceCardNote">Для установки нужны права администратора. Служба устанавливает постоянные сетевые ограничения для Claude и выделенного прокси для всех пользователей. Она автоматически проверяет цифровую подпись Anthropic у Claude Desktop и берёт проверенные версии под защиту. После установки закройте портативную версию через трей и запустите установленную версию из меню «Пуск».</sys:String>
     <sys:String x:Key="S_CheckCompat">Совместимость</sys:String>
     <sys:String x:Key="S_InstallService">Установить службу</sys:String>
-    <sys:String x:Key="S_UninstallService">Удалить службу</sys:String>
+    <sys:String x:Key="S_DisableService">Отключить службу</sys:String>
+    <sys:String x:Key="S_EnableService">Включить службу</sys:String>
     <sys:String x:Key="S_BootGuardCheck">Защита на этапе загрузки Windows (WFP Boot-Time)</sys:String>
     <sys:String x:Key="S_BootGuardNote">Блокирует выход Claude в сеть ещё на этапе инициализации BFE до готовности службы защиты и туннеля. Применяется сразу.</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">Синхронизировать политику прокси Claude Desktop (безопасный запуск из Пуска / панели задач)</sys:String>

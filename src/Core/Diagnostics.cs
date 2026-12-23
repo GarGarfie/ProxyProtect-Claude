@@ -12,7 +12,6 @@ public sealed partial class DesktopController
     private readonly SemaphoreSlim diagnosticGate = new(1,1);
     private readonly Dictionary<string, Finding> results = [];
     private ExitTracker exits = new();
-    private EnvironmentStamp? prior;
     private int generation;
 
     public IReadOnlyList<Finding> Findings
@@ -42,19 +41,14 @@ public sealed partial class DesktopController
             {
                 if (value.State == GuardState.Protected && (Current.State != value.State || Current.RouteKey != value.RouteKey))
                 {
-                    prior = store.Recall();
-                    var stamp = EnvironmentStamp.Capture(value.NodeKey, value.Mode, Settings, value.Node);
-                    if (prior is { } before && before.Changes(stamp) is { Length: > 0 } changes)
-                        store.Append(
-                            L10n.T("环境变化", "Env Changed", "Смена среды"),
-                            L10n.T($"{changes}已变化，建议重新检测。", $"{changes} changed; re-verification recommended.", $"Изменилось: {changes}; рекомендуется повторная проверка."));
-                    store.Remember(stamp);
+                    string? id = value.ChannelId;
+                    history.Remember(value.NodeKey, value.Mode, value.Node, Settings,
+                        () => id != null && session.ChannelId == id);
                 }
                 string incomingAlert = value.Alert;
                 value = exits.Observe(value, (status, reason) =>
                 {
-                    store.Append(status, reason);
-                    InvalidateExitHistoryCache();
+                    history.Append(status, reason, InvalidateExitHistoryCache);
                 });
                 if (incomingAlert.Length > 0 && !value.Alert.Contains(incomingAlert, StringComparison.Ordinal))
                     value = value with { Alert = value.Alert.Length > 0 ? value.Alert + " " + incomingAlert : incomingAlert };
@@ -111,9 +105,7 @@ public sealed partial class DesktopController
                         SuitabilityFactors = []
                     };
                 }
-                if (Current.DesktopPolicyActive != value.DesktopPolicyActive)
-                    lock (auditCacheSync) desktopPolicyExpires = 0;
-                var hygiene = CachedHygiene();
+                var hygiene = CachedHygiene(value);
                 string hygieneAlert = (hygiene.AnyRunning && !hygiene.AllProtected) || hygiene.OrphanCount > 0
                     ? hygiene.Summary
                     : "";
@@ -123,7 +115,6 @@ public sealed partial class DesktopController
                 var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));
                 int highRiskChildCount = childAlerts.Count(a => a.HighRisk);
                 var cowork = CachedCoworkVm(Settings.Tun);
-                var desktopPolicy = CachedDesktopPolicy();
                 return value with
                 {
                     HygieneAlert = hygieneAlert,
@@ -131,8 +122,7 @@ public sealed partial class DesktopController
                     IpStabilityAlert = ipStabilityAlert,
                     ChildLeakCount = childAlerts.Length,
                     HighRiskChildLeakCount = highRiskChildCount,
-                    Cowork = cowork,
-                    DesktopPolicyActive = value.DesktopPolicyActive || desktopPolicy.Active
+                    Cowork = cowork
                 };
             }
             catch { return value; } // Storage failure must not interrupt the guard.
@@ -141,12 +131,13 @@ public sealed partial class DesktopController
 
     public void ClearHistory()
     {
+        Task clear;
         lock (historySync)
         {
-            store.Clear();
-            prior = null;
+            clear = history.ClearAsync();
             exits = new();
         }
+        clear.GetAwaiter().GetResult();
         lock (auditCacheSync)
         {
             recentExitCountriesCache = [];
@@ -209,7 +200,12 @@ public sealed partial class DesktopController
             EnvironmentStamp? compare = null;
             if (ids.Contains("11"))
             {
-                try { lock (historySync) compare = state.State == GuardState.Protected ? prior : store.Recall(); }
+                try
+                {
+                    await history.Pending.WaitAsync(ct).ConfigureAwait(false);
+                    compare = state.State == GuardState.Protected ? history.Previous : store.Recall();
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch { }
             }
             var found = await LocalChecks.Inspect(ids,options,state,view,compare,ct);

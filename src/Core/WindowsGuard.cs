@@ -10,30 +10,54 @@ internal static class ClaudePackage
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     static extern int GetPackagesByPackageFamily(string family, ref uint count, IntPtr names, ref uint chars, IntPtr buffer);
 
-    public static string? Current()
+    public static string? Current() => CurrentDesktops().FirstOrDefault();
+
+    internal static string[] CurrentDesktops()
     {
-        var msix = CurrentMsix();
-        if (msix is not null) return msix;
-        return CurrentNonMsix();
+        var paths = new List<string>();
+        foreach (string family in GuardProtocol.DesktopFamilies)
+        {
+            var packages = RegisteredPackages(family);
+            if (packages.Length == 0) continue;
+            var path = ResolvePackage(family, packages, File.Exists);
+            // A registered but unreadable package must not be mistaken for "no Desktop installed".
+            if (path is null) throw new InvalidDataException("Unable to locate the registered Claude Desktop package.");
+            paths.Add(path);
+        }
+        if (paths.Count == 0 && CurrentNonMsix() is { } classic) paths.Add(classic);
+        return [.. paths];
     }
 
-    private static string? CurrentMsix()
+    internal static string? ResolvePackage(string family, IEnumerable<string> packages, Func<string, bool> exists)
+    {
+        var candidates = packages.Where(name => GuardProtocol.DesktopFamilyForPackage(name, out _) == family)
+            .Select(name => Path.Combine(GuardProtocol.WindowsAppsRoot, name, "app", "Claude.exe"));
+        return GuardProtocol.LatestDesktopPaths(candidates.Where(exists)).FirstOrDefault();
+    }
+
+    private static string[] RegisteredPackages(string family)
     {
         uint count = 0, chars = 0;
-        if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, 0, ref chars, 0) != 122 ||
-            count != 1 || chars is < 1 or > 4096) return null;
-        var name = Marshal.AllocHGlobal(IntPtr.Size);
-        var buffer = Marshal.AllocHGlobal(checked((int)chars * 2));
+        int result = GetPackagesByPackageFamily(family, ref count, 0, ref chars, 0);
+        if (result == 0 && count == 0) return [];
+        if (result != 122 || count is < 1 or > 32 || chars is < 1 or > 32768)
+            throw new InvalidDataException("Unable to query registered Claude packages.");
+        var names = Marshal.AllocHGlobal(checked((int)count * IntPtr.Size));
         try
         {
-            if (GetPackagesByPackageFamily(GuardProtocol.Family, ref count, name, ref chars, buffer) != 0 || count != 1) return null;
-            var full = Marshal.PtrToStringUni(Marshal.ReadIntPtr(name));
-            if (string.IsNullOrEmpty(full)) return null;
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "WindowsApps", full, "app", "Claude.exe");
-            return File.Exists(path) ? path : null;
+            var buffer = Marshal.AllocHGlobal(checked((int)chars * 2));
+            try
+            {
+                if (GetPackagesByPackageFamily(family, ref count, names, ref chars, buffer) != 0)
+                    throw new InvalidDataException("Claude package registration changed during lookup.");
+                var packages = new string[count];
+                for (int i = 0; i < packages.Length; i++)
+                    packages[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(names, i * IntPtr.Size)) ?? "";
+                return packages;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
         }
-        finally { Marshal.FreeHGlobal(name); Marshal.FreeHGlobal(buffer); }
+        finally { Marshal.FreeHGlobal(names); }
     }
 
     private static string? CurrentNonMsix()
@@ -74,17 +98,11 @@ internal static class ClaudePackage
         name.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
         Version.TryParse(name[4..], out var v) ? v : new Version(0, 0);
 
-    internal static bool IsMsixPath(string path)
-    {
-        var windowsApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsApps") + @"\";
-        if (!path.StartsWith(windowsApps + "Claude_", StringComparison.OrdinalIgnoreCase)) return false;
-        int end = path.IndexOf('\\', windowsApps.Length);
-        return end > 0 && path[..end].EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase);
-    }
+    internal static bool IsMsixPath(string path) => GuardProtocol.DesktopPackageRoot(path) is not null;
 
     internal static bool IsDesktopImage(string image)
     {
-        if (IsMsixPath(image)) return true;
+        if (IsMsixPath(image)) return GuardProtocol.DesktopFamilyForPath(image) is not null;
         if (!image.EndsWith(@"\Claude.exe", StringComparison.OrdinalIgnoreCase)) return false;
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!string.IsNullOrWhiteSpace(local))
@@ -203,18 +221,39 @@ internal static class ClaudePackage
             [MarshalAs(UnmanagedType.LPWStr)] string args, int options, out uint pid);
     }
 
-    public static void Launch(int port, string? exePath = null)
+    internal static string? ActivationId(string path) =>
+        GuardProtocol.DesktopFamilyForPath(path) is { } family ? family + "!Claude" : null;
+
+    internal static string[] DesktopArguments(int port, int desktopIngressPort)
     {
-        string? target = string.IsNullOrWhiteSpace(exePath) ? Current() : exePath;
-        if (target is null || IsMsixPath(target))
+        string[] common = ["--disable-quic", "--dns-prefetch-disable",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"];
+        if (desktopIngressPort == 0) return common;
+        if (desktopIngressPort != GuardProtocol.IngressPort(port))
+            throw new InvalidOperationException("Invalid Desktop route.");
+        return [$"--host-resolver-rules=MAP *:443 127.0.0.1:{desktopIngressPort}, MAP * ~NOTFOUND", .. common];
+    }
+
+    internal static string DesktopActivationArguments(string[] arguments) =>
+        string.Join(" ", arguments.Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+
+    internal static void Launch(int port, string exePath, Func<bool> current, int desktopIngressPort = 0)
+    {
+        var arguments = DesktopArguments(port, desktopIngressPort);
+        if (desktopIngressPort != 0 && DesktopProxyPolicy.HasProxyConfiguration() != false)
+            throw new InvalidOperationException("Desktop proxy policy conflict.");
+        var registered = CurrentDesktops();
+        string? target = string.IsNullOrWhiteSpace(exePath) ? registered.FirstOrDefault() : exePath;
+        if (target is null || !registered.Contains(target, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Claude Desktop installation changed.");
+        if (ActivationId(target) is { } activationId)
         {
             var type = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"), true)!;
             var manager = (IActivationManager)Activator.CreateInstance(type)!;
             try
             {
-                manager.ActivateApplication(GuardProtocol.Family + "!Claude",
-                    $"--proxy-server=http://127.0.0.1:{port} --disable-quic --dns-prefetch-disable --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                    0, out uint pid);
+                if (!current()) throw new OperationCanceledException();
+                manager.ActivateApplication(activationId, DesktopActivationArguments(arguments), 0, out uint pid);
                 if (pid == 0) throw new InvalidOperationException();
             }
             finally { Marshal.FinalReleaseComObject(manager); }
@@ -229,20 +268,27 @@ internal static class ClaudePackage
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(target)!
         };
-        info.ArgumentList.Add($"--proxy-server={proxy}");
-        info.ArgumentList.Add("--disable-quic");
-        info.ArgumentList.Add("--dns-prefetch-disable");
-        info.ArgumentList.Add("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
-        info.Environment["HTTP_PROXY"] = proxy;
-        info.Environment["HTTPS_PROXY"] = proxy;
-        info.Environment["http_proxy"] = proxy;
-        info.Environment["https_proxy"] = proxy;
-        info.Environment["NO_PROXY"] = "";
-        info.Environment["no_proxy"] = "";
-        foreach (var (key, val) in CliIntegration.AntiLeakEnvDefaults)
-            info.Environment[key] = val;
-        info.Environment.Remove("ALL_PROXY");
-        info.Environment.Remove("all_proxy");
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        if (desktopIngressPort == 0)
+        {
+            info.Environment["HTTP_PROXY"] = proxy;
+            info.Environment["HTTPS_PROXY"] = proxy;
+            info.Environment["http_proxy"] = proxy;
+            info.Environment["https_proxy"] = proxy;
+            info.Environment["NO_PROXY"] = "";
+            info.Environment["no_proxy"] = "";
+            foreach (var (key, val) in CliIntegration.AntiLeakEnvDefaults)
+                info.Environment[key] = val;
+            info.Environment.Remove("ALL_PROXY");
+            info.Environment.Remove("all_proxy");
+        }
+        else
+        {
+            // Do not send a helper to an unrelated proxy inherited from the UI.
+            foreach (var variable in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" })
+                info.Environment.Remove(variable);
+        }
+        if (!current()) throw new OperationCanceledException();
         using var proc = Process.Start(info) ?? throw new InvalidOperationException();
     }
 }
@@ -267,14 +313,23 @@ internal sealed class WindowsGuard : IGuardChannel
     [DllImport("advapi32.dll")]
     static extern bool CloseServiceHandle(IntPtr handle);
 
-    internal static bool IsServiceInstalled()
+    internal static bool IsServiceInstalled() => QueryInstallation() == true;
+
+    internal static bool ServiceAbsentOrDisabled() => QueryInstallation() == false || IsServiceDisabled();
+
+    // Failure to read the SCM is not evidence that persistent rules are absent.
+    private static bool? QueryInstallation()
     {
         var manager = OpenSCManagerW(null, null, 1);
-        if (manager == 0) return false;
+        if (manager == 0) return null;
         try
         {
             var service = OpenServiceW(manager, GuardProtocol.Service, 4);
-            if (service == 0) return false;
+            if (service == 0)
+            {
+                const int errorServiceDoesNotExist = 1060;
+                return Marshal.GetLastWin32Error() == errorServiceDoesNotExist ? false : null;
+            }
             try { return true; }
             finally { CloseServiceHandle(service); }
         }
@@ -296,10 +351,24 @@ internal sealed class WindowsGuard : IGuardChannel
         finally { CloseServiceHandle(manager); }
     }
 
+    internal static bool IsServiceDisabled()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                $@"SYSTEM\CurrentControlSet\Services\{GuardProtocol.Service}");
+            return key?.GetValue("Start") is 4 && !IsServiceRunning();
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
     private const int ErrorFileNotFound = 2;
     private const int ErrorPipeBusy = 231;
 
-    private static bool TryQueryRunningServicePid(out uint pid)
+    internal static bool TryQueryRunningServicePid(out uint pid)
     {
         pid = 0;
         var status = new uint[9];

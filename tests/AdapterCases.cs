@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -191,8 +192,117 @@ public static class AdapterCases
 
         TestConfigReader();
         TestConfigCacheAndProcessTimes();
+        TestCoreIdentity();
+        TestControllerErrors().GetAwaiter().GetResult();
         TestExpandedProtocolsAndModes();
+        TestXrayRouteSelection();
+        TestCatchallDirect();
         TestNetworking();
+    }
+
+    static void TestCatchallDirect()
+    {
+        var v = new Settings();
+        var m = new Settings { Client = "Mihomo", Group = "AI" };
+        static string InsertRules(string rules) =>
+            V2.Replace(@"""rules"":[", @"""rules"":[" + rules + ",");
+        ProxySnapshot Sing(string config, string mode = Rule) => ProxyAdapter.FromDocuments(v, config, mode, Live);
+        ProxySnapshot Mi(string rules, string mode = GroupMode) =>
+            ProxyAdapter.FromDocuments(m, Clash + "\nrules:\n" + rules, mode, Nested);
+        Block(() => Sing(InsertRules("""{"outbound":"direct"}""")));
+        Block(() => Sing(InsertRules("""{"network":["tcp","udp"],"outbound":"direct"}""")));
+        Block(() => Sing(InsertRules("""{"port_range":["1:65535"],"action":"route","outbound":"direct"}""")));
+        Block(() => Sing(InsertRules("""{"clash_mode":"Global","invert":true,"outbound":"direct"}""")));
+        Block(() => Sing(InsertRules("""{"clash_mode":"Rule","action":"reject"}""")));
+        Block(() => Sing(InsertRules("""{"clash_mode":"Rule","domain":["example.org"],"outbound":"proxy"}""")
+            .Replace(@"""final"":""proxy""", @"""final"":""direct""")));
+        Check(Sing(InsertRules("""{"network":"udp","outbound":"direct"}""")).SelectionName == "proxy",
+            "sing-box UDP-only route preserves TCP selection");
+        Check(Sing(InsertRules("""{"action":"sniff"},{"ip_is_private":true,"outbound":"direct"},{"rule_set":["local"],"outbound":"direct"},{"port_range":["0:65535"],"outbound":"proxy"}"""))
+            .SelectionName == "proxy", "sing-box scoped bypasses before default proxy");
+        Check(Sing(InsertRules("""{"clash_mode":"Rule","outbound":"proxy"},{"outbound":"direct"}"""))
+            .SelectionName == "proxy", "sing-box first applicable mode route wins");
+        Block(() => Mi("  - MATCH,DIRECT"));
+        Block(() => Mi("  - MATCH, REJECT"));
+        Check(Mi("  - IP-CIDR,127.0.0.0/8,DIRECT\n  - MATCH,AI").SelectionName == "A",
+            "Mihomo private exemption with proxy fallback");
+        Check(Mi("  - MATCH,DIRECT", GroupMode.Replace("rule", "global")).SelectionName == "A",
+            "Mihomo Global mode does not use Rule-mode fallback");
+    }
+
+    static void TestXrayRouteSelection()
+    {
+        const string config = """
+            {
+              "inbounds":[
+                {"tag":"socks","protocol":"socks","port":10808,"listen":"127.0.0.1"},
+                {"tag":"http","protocol":"http","port":10809,"listen":"127.0.0.1"}],
+              "outbounds":[
+                {"tag":"node-A","protocol":"shadowsocks","settings":{"servers":[
+                  {"address":"a.example","port":443,"method":"aes-128-gcm","password":"example-only"}]}},
+                {"tag":"direct","protocol":"freedom"},
+                {"tag":"proxy","protocol":"shadowsocks","settings":{"servers":[
+                  {"address":"b.example","port":443,"method":"aes-128-gcm","password":"example-only"}]}}],
+              "routing":{"domainStrategy":"AsIs","rules":[]}
+            }
+            """;
+        static ProxySnapshot Read(string text) => ProxyAdapter.FromXrayDocument(new Settings(), text);
+        static string Route(string rules) => config.Replace(@"""rules"":[]", @"""rules"":[" + rules + "]");
+        var initial = Read(config);
+        Check(initial.SelectionName == "node-A" && initial.Port == 10809 &&
+            initial.Outbound["server"]!.GetValue<string>() == "a.example", "Xray defaults to first outbound, not a proxy tag");
+        const string scoped = """
+            {"type":"field","inboundTag":["api"],"outboundTag":"api"},
+            {"type":"field","ip":["geoip:private","192.168.2.0/24","::1"],"outboundTag":"direct"},
+            {"domain":["geosite:private","domain:local","full:localhost"],"outboundTag":"direct"},
+            {"network":"udp","outboundTag":"direct"},
+            {"port":53,"outboundTag":"direct"}
+            """;
+        Check(Read(Route(scoped)).SelectionName == "node-A", "Xray exempts private destinations and non-application routes");
+        const string switchToB = """{"network":"tcp,udp","outboundTag":"proxy"}""";
+        const string direct = """{"network":"tcp","outboundTag":"direct"}""";
+        string selected = Route(scoped + "," + switchToB + "," + direct);
+        var next = Read(selected);
+        Check(next.SelectionName == "proxy" && next.Outbound["server"]!.GetValue<string>() == "b.example" &&
+            next.Revision != initial.Revision, "Xray first unconditional matching route changes the selected node");
+        Block(() => Read(Route(direct + "," + switchToB)));
+        Check(Read(selected).Revision == next.Revision, "Xray restored selection after direct mode");
+        Check(Read(Route("""{"inboundTag":["socks","http"],"outboundTag":"proxy"}""")).SelectionName == "proxy",
+            "Xray both local inbounds select one proxy");
+        Check(Read(Route("""{"domain":["domain:example"],"outboundTag":"node-A"}""")).SelectionName == "node-A",
+            "Xray scoped route and fallback use same proxy");
+        var directFirst = ConfigReader.Json(config);
+        var outs = directFirst["outbounds"]!.AsArray();
+        var first = outs[0]!;
+        outs.RemoveAt(0);
+        outs.Add(first);
+        Block(() => Read(directFirst.ToJsonString()));
+        directFirst["routing"]!["rules"] = JsonNode.Parse("[" + switchToB + "]");
+        Check(Read(directFirst.ToJsonString()).SelectionName == "proxy",
+            "Xray explicit proxy catchall wins over direct fallback");
+        foreach (string rule in new[]
+        {
+            """{"network":"tcp,udp","outboundTag":"direct"}""",
+            """{"inboundTag":["socks"],"outboundTag":"direct"}""",
+            """{"inboundTag":"http","outboundTag":"proxy"}""",
+            """{"port":"443","outboundTag":"direct"}""",
+            """{"domain":["domain:claude.ai"],"outboundTag":"direct"}""",
+            """{"domain":["full:localhost"],"domains":["regexp:.*"],"outboundTag":"direct"}""",
+            """{"ip":["geoip:private","0.0.0.0/0"],"outboundTag":"direct"}""",
+            """{"ip":["::/0"],"outboundTag":"direct"}""",
+            """{"ip":["192.168.0.0/15"],"outboundTag":"direct"}""",
+            """{"sourceIP":["127.0.0.1"],"outboundTag":"direct"}""",
+            """{"domain":["domain:example"],"outboundTag":"proxy"}""",
+            """{"network":"tcp","balancerTag":"pool"}""",
+            """{"network":"tcp","outboundTag":"missing"}""",
+            """{"network":"udp","Network":"tcp","outboundTag":"direct"}""",
+            """{"network":[],"outboundTag":"direct"}""",
+            "null"
+        }) Block(() => Read(Route(rule)));
+        Block(() => Read(config.Replace("node-A", "proxy")));
+        Block(() => Read(config.Replace(@"""rules"":[]", @"""script"":""routing.lua""")));
+        Block(() => Read(config.Replace(@"""rules"":[]", @"""rules"":{}")));
+        Block(() => Read(config.Replace(@"""rules"":[]", @"""Rules"":[" + direct + "]")));
     }
 
     static void TestExpandedProtocolsAndModes()
@@ -432,7 +542,9 @@ public static class AdapterCases
 
     static void TestConfigCacheAndProcessTimes()
     {
-        var started = ProxyAdapter.ProcessStartTimeUtc(Environment.ProcessId);
+        var (image, started) = LocalPorts.ProcessIdentity(Environment.ProcessId);
+        Check(string.Equals(image, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase) &&
+            started == ProxyAdapter.ProcessStartTimeUtc(Environment.ProcessId), "single-handle process identity");
         using var self = Process.GetCurrentProcess();
         Check(started is { Kind: DateTimeKind.Utc } && Math.Abs((started.Value - self.StartTime.ToUniversalTime()).TotalSeconds) < 1,
             "ProcessStartTimeUtc via PROCESS_QUERY_LIMITED_INFORMATION");
@@ -453,12 +565,128 @@ public static class AdapterCases
             var third = ProxyAdapter.LoadConfigAsync(path, false, default).GetAwaiter().GetResult();
             Check(!ReferenceEquals(second.Root, third.Root) && third.Digest != second.Digest,
                 "modified config should invalidate cache");
+            File.WriteAllText(path, V2.Replace("example-only", "changed-secret"));
+            File.SetLastWriteTimeUtc(path, third.Timestamp);
+            var fourth = ProxyAdapter.LoadConfigAsync(path, false, default).GetAwaiter().GetResult();
+            Check(fourth.Length == third.Length && fourth.Timestamp == third.Timestamp &&
+                third.Digest != fourth.Digest && !ReferenceEquals(third.Root, fourth.Root),
+                "same-size JSON replacement with same timestamp must invalidate parsed config");
         }
         finally
         {
             foreach (var f in dir.EnumerateFiles()) f.Delete();
             dir.Delete();
         }
+    }
+
+    static void TestCoreIdentity()
+    {
+        static byte[] Table(bool v6, params (ushort Port, int Pid)[] listeners)
+        {
+            int stride = v6 ? 56 : 24;
+            byte[] data = new byte[4 + stride * listeners.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(data, listeners.Length);
+            for (int i = 0; i < listeners.Length; ++i)
+            {
+                var row = data.AsSpan(4 + stride * i, stride);
+                BinaryPrimitives.WriteInt32LittleEndian(row[(v6 ? 48 : 0)..], 2);
+                BinaryPrimitives.WriteUInt16BigEndian(row[(v6 ? 20 : 8)..], listeners[i].Port);
+                BinaryPrimitives.WriteInt32LittleEndian(row[^4..], listeners[i].Pid);
+            }
+            return data;
+        }
+        static LocalPorts.ListenerSample Pair(byte[] v4, byte[] v6)
+        {
+            var scan = new LocalPorts.ListenerScan(10813, 10808, false);
+            return scan.Read(v4, false) && scan.Read(v6, true) ? scan.Result : default;
+        }
+        const int pid = 115;
+        var v4 = Table(false, (10808, pid), (10813, pid), (9000, 99));
+        var same = Pair(v4, Table(true, (10808, pid)));
+        Check(same is { Status: LocalPorts.ListenerStatus.Found, OwnerPid: pid }, "paired listener snapshot");
+        var stamp = DateTime.UtcNow;
+        var expected = new NetworkChecks.NodeOwner(pid, stamp);
+        Check(NetworkChecks.ValidateCoreOwner(same, stamp, "sing-box", "v2rayN", expected, false) == expected,
+            "stable proxy identity");
+        string Refused(LocalPorts.ListenerSample sample, DateTime? started, string? name = "sing-box", bool xray = false)
+        {
+            try { NetworkChecks.ValidateCoreOwner(sample, started, name, "v2rayN", expected, xray); }
+            catch (AdapterError e) { return e.Message; }
+            throw new Exception("Accepted unverified node owner");
+        }
+        var failures = new[]
+        {
+            Refused(Pair(v4, [1,0,0,0]), stamp),
+            Refused(Pair(Table(false, (10813, pid)), Table(true)), stamp),
+            Refused(Pair(v4, Table(true, (10813, 116))), stamp),
+            Refused(Pair(Table(false, (10813, pid), (10808, 116)), Table(true)), stamp),
+            Refused(same, null),
+            Refused(Pair(Table(false, (10813, 116), (10808, 116)), Table(true)), stamp),
+            Refused(same, stamp, "private-example")
+        };
+        Check(failures.Distinct().Count() == failures.Length && !failures.Any(m => m.Contains("private-example")),
+            "owner failures must be distinguishable and redacted");
+        Check(Refused(same, stamp.AddTicks(1)) == failures[5] && Refused(same, stamp, null) == failures[4] &&
+            Refused(same, stamp, xray: true) == failures[6], "PID reuse or Xray/controller mixup");
+        Check(LocalPorts.InspectListeners(10808, 10808).OwnerPid == 0, "identical proxy and controller ports");
+    }
+
+    sealed class ControllerStub(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(send(request));
+        }
+    }
+
+    static async Task TestControllerErrors()
+    {
+        var original = L10n.Current;
+        static HttpClient Client(Func<HttpRequestMessage, HttpResponseMessage> send) =>
+            new(new ControllerStub(send)) { BaseAddress = new Uri("http://private-host.invalid/") };
+        static async Task<string> Refused(Func<HttpRequestMessage, HttpResponseMessage> send, bool selectors)
+        {
+            using var http = Client(send);
+            try { await ProxyAdapter.ReadControllerAsync(http, selectors, default); }
+            catch (AdapterError e)
+            {
+                Check(!e.Message.Contains("private-"), "private controller details escaped");
+                return e.Message;
+            }
+            throw new Exception("Controller failure accepted");
+        }
+        try
+        {
+            foreach (var language in new[] { AppLanguage.Zh, AppLanguage.En, AppLanguage.Ru })
+            {
+                L10n.SetLanguage(language);
+                foreach (int code in new[] { 401, 403, 404, 503 })
+                {
+                    var message = await Refused(_ => new HttpResponseMessage((HttpStatusCode)code)
+                        { ReasonPhrase = "private-reason", Content = new StringContent("private-content") }, true);
+                    Check(message.Contains("HTTP " + code) && message.Contains("/proxies"), "HTTP status and stage");
+                }
+                var timeout = await Refused(_ => throw new OperationCanceledException("private-timeout"), false);
+                var failed = await Refused(_ => throw new HttpRequestException("private-network"), false);
+                Check(timeout.Contains("/configs") && failed.Contains("/configs") && timeout != failed,
+                    "controller timeout confused with transport failure");
+                var moved = await Refused(_ => throw new HttpRequestException("private-wrapper",
+                    new AdapterError("identity changed")), false);
+                Check(moved == "identity changed", "socket ownership failure masked");
+            }
+            using var http = Client(q => new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent(q.RequestUri!.AbsolutePath) });
+            Check(await ProxyAdapter.ReadControllerAsync(http, false, default) == "/configs" &&
+                await ProxyAdapter.ReadControllerAsync(http, true, default) == "/proxies", "unexpected controller path");
+            try
+            {
+                await ProxyAdapter.ReadControllerAsync(http, true, new CancellationToken(true));
+                throw new Exception("Controller read ignored cancellation.");
+            }
+            catch (OperationCanceledException) { }
+        }
+        finally { L10n.SetLanguage(original); }
     }
 
     static void TestNetworking()
@@ -527,6 +755,8 @@ public static class AdapterCases
             int httpPort = ((IPEndPoint)v4.LocalEndpoint).Port;
             int socksPort = ((IPEndPoint)v4Socks.LocalEndpoint).Port;
             Check(LocalPorts.Owner(httpPort) == Environment.ProcessId, "IPv4 listener owner");
+            Check(LocalPorts.InspectListeners(httpPort, socksPort).OwnerPid == Environment.ProcessId,
+                "paired listeners on the real loopback table");
             Check(!string.IsNullOrEmpty(LocalPorts.OwnerProcessName(httpPort)) &&
                 !string.IsNullOrEmpty(LocalPorts.ProcessImagePath(Environment.ProcessId)),
                 "OwnerProcessName and ProcessImagePath");

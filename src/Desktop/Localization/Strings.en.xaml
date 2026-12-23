@@ -36,6 +36,8 @@
     <!-- Dashboard -->
     <sys:String x:Key="S_OpenProxySettings">Proxy Settings</sys:String>
     <sys:String x:Key="S_OpenSettings">Open Settings</sys:String>
+    <sys:String x:Key="S_CheckDesktopPath">Check network path</sys:String>
+    <sys:String x:Key="S_ViewDesktopPolicy">View Claude Desktop proxy policy</sys:String>
     <sys:String x:Key="S_ServiceTitle">Background Protection Service</sys:String>
     <sys:String x:Key="S_NotInstalled">Not Installed</sys:String>
     <sys:String x:Key="S_InstallServiceOneClick">Install Service</sys:String>
@@ -58,7 +60,7 @@
     <sys:String x:Key="S_ServiceLink">Service</sys:String>
     <sys:String x:Key="S_ServiceRunning">Service Running</sys:String>
     <sys:String x:Key="S_PolicySyncedBadge">Policy Synced</sys:String>
-    <sys:String x:Key="S_ActualConnection">Observed Route</sys:String>
+    <sys:String x:Key="S_ActualConnection">App connections</sys:String>
     <sys:String x:Key="S_NotObserved">Not observed</sys:String>
 
     <!-- Dashboard below fold -->
@@ -69,7 +71,7 @@
     <sys:String x:Key="S_LiveTcpTitle">Live Active TCP Connections</sys:String>
     <sys:String x:Key="S_NoConnections">No active TCP connections observed for protected processes.</sys:String>
     <sys:String x:Key="S_WfpDropTitle">Live Kernel Block Log (WFP)</sys:String>
-    <sys:String x:Key="S_NoDrops">No direct outbound attempts blocked by the kernel.</sys:String>
+    <sys:String x:Key="S_NoDrops">No WFP drops recorded in this subscription.</sys:String>
     <sys:String x:Key="S_EnvRiskTitle">Environment &amp; Network Risks</sys:String>
     <sys:String x:Key="S_ChildMcpTitle">Child Process &amp; MCP Outbound</sys:String>
     <sys:String x:Key="S_NoChildLeak">No direct external connections from Claude child processes.</sys:String>
@@ -113,6 +115,21 @@
     <sys:String x:Key="S_ModeSystemProxy">System Proxy</sys:String>
     <sys:String x:Key="S_ModeTun">TUN Virtual Adapter</sys:String>
     <sys:String x:Key="S_LinkModeNote">System Proxy mode requires Windows system proxy enabled. TUN mode verifies virtual adapter and route without falling back to system proxy.</sys:String>
+    <sys:String x:Key="S_ManagedRouteTitle">System routing (experimental)</sys:String>
+    <sys:String x:Key="S_ManagedRouteRunning">Checking compatibility…</sys:String>
+    <sys:String x:Key="S_ManagedRouteNote">Compatibility checks cover the node, VPNv2 and protection rules, and Claude connections. The local test uses loopback only. The online test contacts Cloudflare through the dedicated tunnel.</sys:String>
+    <sys:String x:Key="S_DesktopIngressCheck">Dedicated Claude Desktop route (controlled launch)</sys:String>
+    <sys:String x:Key="S_DesktopIngressNote">Quit Claude completely and launch it from the dashboard. The listener forwards only TLS on port 443. Cloudflare DoH resolves destinations through your node. Connections may be blocked if Claude uses the Windows system proxy or PAC.</sys:String>
+    <sys:String x:Key="S_ManagedRouteTest">Run local test</sys:String>
+    <sys:String x:Key="S_ManagedRouteTesting">Testing local transfer, blocking and recovery…</sys:String>
+    <sys:String x:Key="S_ManagedRouteLive">Test tunnel online</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveRequires">The protection service and dedicated tunnel must be ready for the online test.</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveConfirm" xml:space="preserve">A separate test process will send encrypted DNS queries and HTTPS requests to Cloudflare through the current dedicated tunnel. Cloudflare can see the tunnel’s exit IP.&#10;&#10;Only test connections will be interrupted and restored. Protection and system routes will stay in place. No messages will be sent to Claude. A successful test does not confirm that Claude traffic uses the tunnel.&#10;&#10;Start the online test?</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveTesting">Checking DNS and HTTPS through the tunnel and testing connection loss and recovery…</sys:String>
+    <sys:String x:Key="S_ManagedRouteLiveChanged">Protection or the tunnel changed. Confirm the new settings before testing again.</sys:String>
+    <sys:String x:Key="S_ManagedRouteCancel">Cancel</sys:String>
+    <sys:String x:Key="S_ManagedRouteCopy">Copy report</sys:String>
+    <sys:String x:Key="S_ManagedRouteFailed">The check did not finish. Try again.</sys:String>
     <sys:String x:Key="S_SaveAndCheck">Save &amp; Verify</sys:String>
 
     <!-- Diagnostics Page -->
@@ -165,7 +182,8 @@
     <sys:String x:Key="S_ServiceCardNote">Installation requires administrator rights. The service applies persistent network restrictions to Claude and the dedicated proxy for all users. It automatically verifies the Anthropic digital signature on Claude Desktop and protects verified builds. After installation, exit the portable app from the system tray and open the installed app from the Start menu.</sys:String>
     <sys:String x:Key="S_CheckCompat">Check Compatibility</sys:String>
     <sys:String x:Key="S_InstallService">Install Service</sys:String>
-    <sys:String x:Key="S_UninstallService">Uninstall Service</sys:String>
+    <sys:String x:Key="S_DisableService">Disable Service</sys:String>
+    <sys:String x:Key="S_EnableService">Enable Service</sys:String>
     <sys:String x:Key="S_BootGuardCheck">Block Claude during Windows startup (WFP Boot-Time)</sys:String>
     <sys:String x:Key="S_BootGuardNote">Blocks Claude outbound traffic during early Windows BFE boot until the protection service and tunnel are ready. Applies immediately.</sys:String>
     <sys:String x:Key="S_SyncPolicyCheck">Sync official Claude Desktop proxy policy (safe launch from Start Menu / Taskbar)</sys:String>

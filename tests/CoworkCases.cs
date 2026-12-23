@@ -99,11 +99,14 @@ internal static class CoworkCases
                 var storeStatus = idle with { Channels = (missing.State, store.State) };
                 var dualStatus = idle with { Channels = (stopped.State, store.State) };
                 Check(storeStatus.Details().Count() == 8 && dualStatus.Details().Count() == 9 &&
-                    storeStatus.Summary != idle.Summary && storeStatus.Summary == dualStatus.Summary &&
+                    storeStatus.Summary == idle.Summary && dualStatus.Summary == idle.Summary &&
                     (idle with { Channels = (direct.State, missing.State) }).Summary == idle.Summary &&
                     storeStatus.Report.Contains(lang == AppLanguage.Zh ? "商店版服务" : "Microsoft Store") &&
                     dualStatus.Details().First().Value != dualStatus.Details().Skip(1).First().Value,
                     "localized Store and dual channel services");
+                var storeActive = storeStatus with { VmRunning = true };
+                Check(storeActive.RiskWarning && storeActive.Summary == (idle with { VmRunning = true }).Summary &&
+                    storeActive.Summary != storeStatus.Summary, "Store VM risk is independent of Desktop protection");
                 Check(idle.Label == label && idle.Details().Count() == 8 && idle.Report.Contains("GiB") &&
                     (idle with { LastStarted = start }).Report.Contains("2026-08-10 09:00:00"), "localized details");
             }

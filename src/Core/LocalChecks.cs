@@ -165,7 +165,9 @@ internal static class LocalChecks
             try { NetworkChecks.Verify(settings,snapshot); }
             catch (AdapterError e) { problems.Add(e.Message); }
         }
-        if (!state.RulesOk)
+        if (state.Issue == GuardIssue.ServiceDisabled)
+            facts.Add(DesktopController.ServiceDisabledReason);
+        else if (!state.RulesOk)
         {
             using var current = WindowsIdentity.GetCurrent();
             var elevated = new WindowsPrincipal(current).IsInRole(WindowsBuiltInRole.Administrator);
@@ -182,11 +184,18 @@ internal static class LocalChecks
             facts.Add(L10n.T("保护服务已核验 Claude Desktop。", "The service verified Claude Desktop.", "Служба проверила Claude Desktop."));
         int validCode = codeBinaries.Count(b => b.SignatureValid);
         int invalidCode = codeBinaries.Count - validCode;
-        if (validCode > 0 || invalidCode > 0)
+        // Local discovery can find files before the service picks them up. It only
+        // establishes the signature result, not whether a WFP rule covers that path.
+        if (invalidCode > 0)
             facts.Add(L10n.T(
-                $"Claude Code：已验签 {validCode} 个" + (invalidCode > 0 ? $"，{invalidCode} 个签名无效已阻断" : "") + "。",
-                $"Claude Code: {validCode} signed" + (invalidCode > 0 ? $", {invalidCode} invalid signature(s) blocked" : "") + ".",
-                $"Claude Code: проверено {validCode}" + (invalidCode > 0 ? $", заблокировано с неверной подписью: {invalidCode}" : "") + "."));
+                $"检测到 {codeBinaries.Count} 个 Claude Code 文件，其中 {invalidCode} 个未通过签名校验。",
+                $"Of {codeBinaries.Count} Claude Code files found, {invalidCode} failed signature verification.",
+                $"Найдено файлов Claude Code — {codeBinaries.Count}. Не прошли проверку подписи — {invalidCode}."));
+        else if (validCode > 0)
+            facts.Add(L10n.T(
+                $"检测到的 {validCode} 个 Claude Code 文件均通过签名校验。",
+                $"All detected Claude Code files ({validCode}) passed signature verification.",
+                $"Все найденные файлы Claude Code ({validCode}) прошли проверку подписи."));
         string sep = L10n.Current == AppLanguage.Zh ? "" : " ";
         return new("08", problems.Count != 0 ? "异常" : !state.ProcessOk ? "提醒" : "通过",
             string.Join(sep, problems.Concat(facts)),
@@ -198,8 +207,10 @@ internal static class LocalChecks
         string source = L10n.T("本机连接记录", "Local connection history", "Локальный журнал подключений");
         if (previous == null || current == null)
             return new("11", "未知", previous == null
-                ? L10n.T("尚无受保护连接的环境记录。", "No environment has been recorded for a protected connection yet.", "Данные о среде защищённого подключения пока отсутствуют.")
-                : unavailable, source);
+                ? L10n.T("还没有上一次验证记录。下次建立受保护通道后再对比。",
+                    "No previous baseline is available. Compare again after the next verified tunnel is established.",
+                    "Нет предыдущего снимка среды. Повторите сравнение при следующем подключении проверенного туннеля.")
+                : L10n.T("无法读取当前环境。", "Current environment unavailable. ", "Текущая среда недоступна. ") + unavailable, source);
 
         var report = previous.Compare(current);
         if (report.Rows.Length == 0)
@@ -207,19 +218,82 @@ internal static class LocalChecks
 
         string changes = EnvironmentStamp.ChangeLabels(report);
         return new("11", "提醒", L10n.T(
-            $"{changes}有变化，建议重测保护状态与通道。",
-            $"{changes} changed. Recheck protection and the tunnel.",
-            $"Изменилось: {changes}. Проверьте защиту и туннель ещё раз."), source)
+            $"{changes}与上次记录不同。请查看变化明细，确认后重测保护状态和通道。重测会保留本次对比。",
+            $"{changes} changed. Review the differences and retest protection and the tunnel. Retesting preserves this comparison.",
+            $"Изменения по сравнению с прошлой проверкой ({changes}). Сверьте детали и повторно проверьте защиту и туннель. Сравнение сохранится."), source)
         {
             EnvironmentReport = report
         };
+    }
+
+    internal static Finding ProtectionStatus(Dashboard state)
+    {
+        bool ready = ConnectionEvidence.Ready(state);
+        string level = state.Issue == GuardIssue.OffTunnel ? "异常"
+            : !ready ? (state.RulesOk ? "提醒" : "未知")
+            : state.ProtectedConnectionObserved is null ? "未知"
+            : ConnectionEvidence.Observed(state) ? "通过" : "信息";
+        string detail = ready
+            ? L10n.T("保护已就绪。", "Protection ready. ", "Защита готова. ") + ConnectionEvidence.Description(state)
+            : L10n.T(
+                $"应用{(state.ProcessOk ? "已核验" : "未确认")}，规则{(state.RulesOk ? "已确认" : "未确认")}，通道{(state.TunnelOk ? "可用" : "未就绪")}。",
+                $"App {(state.ProcessOk ? "verified" : "unverified")}, rules {(state.RulesOk ? "confirmed" : "unconfirmed")}, tunnel {(state.TunnelOk ? "ready" : "not ready")}. ",
+                $"Приложение {(state.ProcessOk ? "проверено" : "не проверено")}, правила {(state.RulesOk ? "активны" : "не подтверждены")}, туннель {(state.TunnelOk ? "готов" : "не готов")}. ") + (state.Issue is GuardIssue.OffTunnel or GuardIssue.PendingConnections
+                    ? state.Connection
+                    : L10n.T("请查看仪表盘上的保护状态。", "Review the dashboard for details.", "Проверьте статус на главной странице."));
+        return new("04", level, detail, L10n.T("本机保护服务", "Local Guard Service", "Локальная служба защиты"));
+    }
+
+    internal static Finding ExplainTraffic(Finding finding, Dashboard state)
+    {
+        // The WFP subscription and its cumulative drops cannot prove any particular
+        // process used TCP, UDP or IPv6 during this check.
+        string level = finding.Level == "通过" && !ConnectionEvidence.Ready(state) ? "未知" : finding.Level;
+        string hint = (finding.Id, level) switch
+        {
+            ("02" or "06", "未知") when !ConnectionEvidence.Ready(state) =>
+                L10n.T("请先确认保护已就绪，再检查应用连接。",
+                    "Wait until protection is ready, then check app connections.",
+                    "Дождитесь готовности защиты и проверьте соединения приложения."),
+            ("02", "未知") when !state.ClaudeRunning && !state.ClaudeCodeRunning =>
+                L10n.T("Claude 和 Claude Code 均未运行。启动应用后，在联网时重测。",
+                    "Claude and Claude Code are not running. Retest while the app is online.",
+                    "Claude и Claude Code не запущены. Повторите проверку во время сетевой активности приложения."),
+            ("02", "未知") => L10n.T("请在应用联网时重测。代理自检流量不能确认应用连接。",
+                "Retest during app activity. A proxy probe alone cannot confirm an app connection.",
+                "Повторите проверку при сетевой активности приложения. Одной проверки прокси недостаточно."),
+            ("02" or "06", "异常") => L10n.T("请在进程连接列表中核对目标地址和端口。",
+                "Review the destination and port in the connection list.",
+                "Проверьте адрес и порт назначения в списке соединений."),
+            ("05", "未知") => L10n.T("仅检查已有日志。若需核实，请检查 DNS 客户端日志权限并在应用联网后重测。",
+                "Only existing logs are read. Check DNS Client log permissions and retest after app activity.",
+                "Используются только доступные журналы. Проверьте доступ к журналу DNS-клиента и повторите проверку после сетевой активности."),
+            ("06", "未知") => L10n.T("仅有 IPv4 流量时无法验证 IPv6 路径。可在有 IPv6 连接时重测。",
+                "IPv4 traffic alone cannot verify the IPv6 route. Retest with IPv6 traffic.",
+                "По трафику IPv4 нельзя проверить маршрут IPv6. Повторите проверку при наличии соединений IPv6."),
+            ("07", "未知") => L10n.T("现有日志不足以判断 UDP 或 QUIC 是否外发。可检查日志权限并在有 UDP 流量时重测。",
+                "The logs cannot confirm outbound UDP or QUIC. Check log access and retest during UDP activity.",
+                "По журналам нельзя определить, отправлялись ли пакеты UDP или QUIC. Проверьте доступ к журналам и повторите проверку при наличии UDP-трафика."),
+            _ => ""
+        };
+        string prefix = finding.Id != "06" ? "" : state.RulesOk
+            ? L10n.T("服务已确认双栈规则。", "Dual-stack WFP rules confirmed.", "Правила WFP для IPv4/IPv6 подтверждены.")
+            : L10n.T("系统规则尚未确认。", "System WFP rules not yet confirmed.", "Системные правила WFP ещё не подтверждены.");
+        string drops = (finding.Id is "02" or "07") && state.EventsSubscribed
+            ? L10n.T($"WFP 累计拦截 {state.BlockedDropsTotal} 次。", $"Total WFP drops: {state.BlockedDropsTotal}.",
+                $"Всего блокировок WFP: {state.BlockedDropsTotal}.")
+            : "";
+        string separator = L10n.Current == AppLanguage.Zh ? "" : " ";
+        string detail = string.Join(separator, new[] { prefix, finding.Detail, hint, drops }.Where(t => t.Length > 0));
+        return finding with { Detail = detail, Level = level };
     }
 
     internal static async Task<List<Finding>> Inspect(string[] ids, Settings settings, Dashboard state, ChannelView view,
         EnvironmentStamp? previous, CancellationToken token)
     {
         var results = new List<Finding>();
-        string path = ClaudePackage.Current() ?? "";
+        var desktops = ClaudePackage.CurrentDesktops();
+        string path = desktops.FirstOrDefault() ?? "";
         IReadOnlyList<ClaudeCodeBinary> codeBinaries = ids.Any(id => id is "02" or "03" or "05" or "06" or "07" or "08" or "26")
             ? ClaudeCode.Discover(null, ClaudeCode.ParseExtraPaths(settings.ClaudeCodePaths))
             : [];
@@ -238,6 +312,10 @@ internal static class LocalChecks
             catch (Exception) when (!token.IsCancellationRequested) { }
         }
         IReadOnlyList<Finding>? traffic = null;
+        TrafficSample Capture() => TrafficMonitor.Capture(path, view.Pid, view.Port, view.Address,
+            view.RemotePort, allowedCode, blockedCode, view.UpstreamMode, view.WorkerLocalIps, view.AdapterName,
+            allowEmptyClaudePath: state.RulesOk, desktopPaths: view.DesktopPaths ?? (view.DesktopIngressPort == 0 ? desktops : null),
+            desktopIngressPort: view.DesktopIngressPort);
         foreach (var id in ids.Where(id => !CheckCatalog.Remote(id)))
         {
             token.ThrowIfCancellationRequested();
@@ -260,40 +338,22 @@ internal static class LocalChecks
                         traffic ??= TrafficMonitor.Inspect(path, view.Pid, view.Port, view.Address, view.RemotePort,
                             nodeRequiresDns, allowedCode, blockedCode,
                             auditMode, view.WorkerLocalIps, view.AdapterName, allowWorkerUdp,
-                            allowEmptyClaudePath: state.RulesOk);
-                        finding = traffic.Single(item => item.Id == id);
-                        if (id is "02" or "07" && state.EventsSubscribed)
-                            finding = finding with
-                            {
-                                Detail = finding.Detail + L10n.T(
-                                    $" 内核 WFP 实时事件流已订阅，累计拦截 {state.BlockedDropsTotal} 次。",
-                                    $" Kernel WFP live event stream active; {state.BlockedDropsTotal} drop(s) recorded.",
-                                    $" Поток событий ядра WFP активен; зафиксировано блокировок: {state.BlockedDropsTotal}.")
-                            };
-                        if (id == "06") finding = finding with {
-                            Detail = (state.RulesOk
-                                ? L10n.T("服务已确认双栈规则。", "Dual-stack WFP rules confirmed. ", "Правила WFP для IPv4/IPv6 подтверждены. ")
-                                : L10n.T("系统规则尚未确认。", "System WFP rules not yet confirmed. ", "Системные правила WFP ещё не подтверждены. ")) + finding.Detail,
-                            Level = !state.RulesOk && finding.Level == "通过" ? "未知" : finding.Level
-                        };
+                            allowEmptyClaudePath: state.RulesOk, desktopPaths: view.DesktopPaths,
+                            desktopIngressPort: view.DesktopIngressPort);
+                        finding = ExplainTraffic(traffic.Single(item => item.Id == id), state);
                         break;
                     case "03":
-                        var sample = TrafficMonitor.Capture(path, view.Pid, view.Port, view.Address, view.RemotePort,
-                            allowedCode, blockedCode, view.UpstreamMode, view.WorkerLocalIps, view.AdapterName,
-                            allowEmptyClaudePath: state.RulesOk);
+                        var sample = Capture();
                         finding = new(id, !sample.Available ? "未知" : sample.Unsafe ? "异常" : "通过",
-                            !sample.Available ? L10n.T("无法读取当前进程连接。", "Unable to read current process connections.", "Не удалось прочитать соединения процессов.")
+                            !sample.Available ? L10n.T("无法核实残留连接，请检查保护服务和读取进程的权限后重测。",
+                                "Cannot check for stale connections. Check the guard service and process permissions, then retry.",
+                                "Не удалось проверить остаточные соединения. Проверьте службу защиты и права доступа к процессам, затем повторите проверку.")
                             : sample.Unsafe ? sample.Summary + L10n.T("请退出 Claude 后复查。", " Quit Claude and recheck.", " Закройте Claude и проверьте снова.")
                             : L10n.T("当前快照未发现残留或未授权的 TCP 连接。", "No stale or unauthorized TCP connections found in current snapshot.", "Остаточных или несанкционированных TCP-соединений не обнаружено."),
                             L10n.T("进程 TCP 表", "Process TCP Table", "Таблица TCP процессов"));
                         break;
                     case "04":
-                        finding = new(id, state.State == GuardState.Protected ? "通过" : state.RulesOk ? "提醒" : "未知",
-                            L10n.T(
-                                $"版本{(state.ProcessOk ? "已核验" : "未确认")}，规则{(state.RulesOk ? "已确认" : "未确认")}，通道{(state.TunnelOk ? "可用" : "未就绪")}。{state.Connection}",
-                                $"Build {(state.ProcessOk ? "verified" : "unverified")}, rules {(state.RulesOk ? "confirmed" : "unconfirmed")}, tunnel {(state.TunnelOk ? "ready" : "not ready")}. {state.Connection}",
-                                $"Версия {(state.ProcessOk ? "подтверждена" : "не подтверждена")}, правила {(state.RulesOk ? "активны" : "не подтверждены")}, туннель {(state.TunnelOk ? "готов" : "не готов")}. {state.Connection}"),
-                            L10n.T("本机保护服务", "Local Guard Service", "Локальная служба защиты"));
+                        finding = ProtectionStatus(state);
                         break;
                     case "08": finding = Compatibility(settings,snapshot,unavailable,path,state,codeBinaries); break;
                     case "09": finding = ProxyCheck(settings,snapshot); break;
@@ -307,15 +367,16 @@ internal static class LocalChecks
                         finding = TimezoneCheck(state.Country, TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow));
                         break;
                     case "26":
-                        var hygiene = ProcessHygiene.AuditDesktop(path, view.Port);
+                        var hygiene = ProcessHygiene.AuditDesktop(path, view.Port, view.DesktopIngressPort);
                         var childAlerts = ProcessHygiene.AuditChildNetwork(path, codeBinaries.Select(b => b.Path));
-                        var cowork = ProcessHygiene.InspectCoworkVm(settings.Tun);
                         var policy = DesktopProxyPolicy.Inspect();
-                        var wsl = CliIntegration.InspectWsl2(settings.Tun);
+                        if (view.Port == state.TunnelPort && view.Pid == state.TunnelPid &&
+                            view.DesktopIngressPort == 0 && view.Tunnel?.Healthy == true)
+                            hygiene = ProcessHygiene.WithPolicy(hygiene, settings, state, state.ChannelId);
                         int highRiskChildren = childAlerts.Count(a => a.HighRisk);
-                        bool hasError = (hygiene.AnyRunning && !hygiene.AllProtected) || cowork.State == CoworkState.External;
-                        bool hasWarn = highRiskChildren > 0 || hygiene.OrphanCount > 0 || cowork.RiskWarning || policy.ExternalConflict || wsl.ProxyWarning;
-                        bool hasInfo = (childAlerts.Length > 0 && highRiskChildren == 0) || cowork.State == CoworkState.Unknown;
+                        bool hasError = hygiene.AnyRunning && !hygiene.AllProtected && !hygiene.PolicyPending;
+                        bool hasWarn = hygiene.PolicyPending || highRiskChildren > 0 || hygiene.OrphanCount > 0 || policy.ExternalConflict;
+                        bool hasInfo = !hygiene.AnyRunning || (childAlerts.Length > 0 && highRiskChildren == 0);
                         string hLevel = hasError ? "异常" : hasWarn ? "提醒" : hasInfo ? "信息" : "通过";
                         string childSummary = childAlerts.Length == 0
                             ? L10n.T("未发现 Claude 子进程或 MCP 工具直连外部 TCP。", "No Claude child or MCP direct external TCP connections detected.", "Прямых внешних TCP-соединений дочерних процессов Claude и MCP не обнаружено.")
@@ -325,12 +386,26 @@ internal static class LocalChecks
                                     $"Detected {highRiskChildren} high-risk Claude child external TCP connection(s) ({childAlerts.Length} total; e.g. {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}: {childAlerts[0].RiskReason}).",
                                     $"Обнаружено опасных внешних TCP-соединений дочерних процессов: {highRiskChildren} (всего {childAlerts.Length}; напр., {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}: {childAlerts[0].RiskReason}).")
                                 : L10n.T(
-                                    $"检测到 {childAlerts.Length} 条第三方 MCP/子进程外网 TCP 连接（示例：{childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}；第三方服务外连一般不影响 Anthropic 封号）。",
-                                    $"Detected {childAlerts.Length} third-party MCP/child external TCP connection(s) (e.g. {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}; third-party outbound usually does not affect Anthropic bans).",
-                                    $"Обнаружено внешних TCP-соединений сторонних MCP: {childAlerts.Length} (напр., {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}; обычно не влияет на риск блокировки Anthropic).");
+                                    $"检测到 {childAlerts.Length} 条第三方 MCP/子进程外网 TCP 连接（示例：{childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}）。",
+                                    $"Detected {childAlerts.Length} third-party MCP/child external TCP connection(s) (e.g. {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}).",
+                                    $"Обнаружено внешних TCP-соединений сторонних MCP: {childAlerts.Length} (напр., {childAlerts[0].ProcessName} -> {childAlerts[0].RemoteAddress}:{childAlerts[0].RemotePort}).");
                         finding = new(id, hLevel,
-                            $"{hygiene.Summary} {childSummary} Cowork · {cowork.Label} · {cowork.Summary} {policy.Detail} {wsl.Detail}",
-                            L10n.T("进程参数、子进程连接、Cowork VM、注册表策略与 WSL2", "Launch Flags, Child TCP, Cowork VM, Policy & WSL2", "Флаги, дочерние TCP, Cowork VM, политики и WSL2"));
+                            $"{hygiene.Summary} {childSummary} {policy.Detail}",
+                            L10n.T("进程与代理策略", "Processes and proxy policy", "Процессы и политика прокси"));
+                        break;
+                    case "28":
+                        finding = CoverageChecks.Wsl(CliIntegration.InspectWsl2(settings.Tun));
+                        break;
+                    case "29":
+                        finding = CoverageChecks.Cowork(ProcessHygiene.InspectCoworkVm(settings.Tun), state.PendingUpdate);
+                        break;
+                    case "30":
+                        finding = CoverageChecks.Desktop(state, desktops, view.DesktopPaths);
+                        break;
+                    case "31":
+                        finding = NetworkPathCheck.Evaluate(state, ProcessHygiene.InspectDesktopProxy(desktops,
+                            state.TunnelPort, state.DesktopIngressPort),
+                            Capture(), view.LastPathBlock, desktops, DateTimeOffset.UtcNow);
                         break;
                     default: throw new ArgumentException();
                 }

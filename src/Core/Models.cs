@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 namespace RouteProtect.Core;
 
 public enum GuardState { Unknown, Blocked, Switching, Protected, Manual, Audit }
-public enum GuardIssue { None, PendingConnections, OffTunnel, HttpsProbe, ExitPolicy, AppVerification, AppUpdate }
+public enum GuardIssue { None, PendingConnections, OffTunnel, HttpsProbe, ExitPolicy, AppVerification, AppUpdate, ServiceDisabled }
 public enum NodeSuitabilityLevel { Unknown = 0, Optimal = 1, Good = 2, Caution = 3, Unsuitable = 4 }
 
 public sealed record ExitIntelSnapshot(
@@ -66,19 +66,33 @@ public sealed record NodeSuitabilityReport(
     public IReadOnlyList<NodeRiskFactor> Factors { get; init; } = [];
 }
 
+// Advisory only. Never use this observation for launch, admission or renewal.
+internal sealed record DesktopPolicyObservation(string Channel, int Port, string[] Paths, int Established, long Tick);
+
 public sealed record Dashboard(GuardState State, string Reason, string Mode, string Node, string Ip,
     string Country, DateTime? CheckedAt, bool RulesOk, bool TunnelOk, bool ProcessOk, bool ClaudeRunning)
 {
     public GuardIssue Issue { get; init; }
     public string InstalledDesktopVersion { get; init; } = "";
     public string ServiceDesktopVersion { get; init; } = "";
+    public PendingDesktopUpdate? PendingUpdate { get; init; }
     // On a failed refresh the previous exit is display-only, never a current IP for policy or diagnostics.
     public (string Ip, string Country)? LastKnownExit { get; init; }
     public string Connection { get; init; } = "未观测";
+    public bool? ProtectedConnectionObserved { get; init; }
+    // A CLI connection cannot establish that Desktop used the current tunnel.
+    public bool? DesktopConnectionObserved { get; init; }
+    internal string? ChannelId { get; init; }
+    internal DesktopPolicyObservation? PolicyObservation { get; init; }
+    internal IngressActivity? DesktopIngressActivity { get; init; }
+    internal int TunnelPid { get; init; }
     public string Alert { get; init; } = "";
     public string Location { get; init; } = "";
     public int TunnelPort { get; init; }
+    public int DesktopIngressPort { get; init; }
     public bool ClaudeInstalled { get; init; } = true;
+    public bool StoreDesktopVerified { get; init; }
+    public bool DirectDesktopVerified { get; init; }
     public bool ClaudeCodeRunning { get; init; }
     public int ClaudeCodeAllowed { get; init; }
     public int ClaudeCodeInvalid { get; init; }
@@ -90,6 +104,7 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public long BlockedDropsTotal { get; init; }
     public bool BootGuardActive { get; init; }
     public bool EventsSubscribed { get; init; }
+    public uint EventSubscriptionError { get; init; }
     public string AsnTier { get; init; } = "";
     public int Asn { get; init; }
     public string AsnOrg { get; init; } = "";
@@ -114,9 +129,17 @@ public sealed record Dashboard(GuardState State, string Reason, string Mode, str
     public bool CanCheckLogin => State == GuardState.Protected && RulesOk && ProcessOk &&
         TunnelOk && TunnelPort is >= 30000 and <= 46000;
 
+    public bool SameSystemRouteAs(Dashboard other) =>
+        NetworkGeneration == other.NetworkGeneration && ChannelId == other.ChannelId &&
+        TunnelPid == other.TunnelPid && TunnelPort == other.TunnelPort && DesktopIngressPort == other.DesktopIngressPort && RouteKey == other.RouteKey &&
+        NodeKey == other.NodeKey && Node == other.Node && Mode == other.Mode && State == other.State &&
+        InstalledDesktopVersion == other.InstalledDesktopVersion && ServiceDesktopVersion == other.ServiceDesktopVersion &&
+        ClaudeRunning == other.ClaudeRunning && TunnelOk == other.TunnelOk && RulesOk == other.RulesOk &&
+        DirectDesktopVerified == other.DirectDesktopVerified && StoreDesktopVerified == other.StoreDesktopVerified;
+
     public bool SameLoginRouteAs(Dashboard other) =>
         CanCheckLogin && other.CanCheckLogin &&
-        NetworkGeneration == other.NetworkGeneration && TunnelPort == other.TunnelPort &&
+        NetworkGeneration == other.NetworkGeneration && TunnelPort == other.TunnelPort && DesktopIngressPort == other.DesktopIngressPort &&
         RouteKey == other.RouteKey && NodeKey == other.NodeKey &&
         Node == other.Node && Mode == other.Mode && Ip == other.Ip && Country == other.Country;
 }
@@ -126,7 +149,11 @@ public sealed record ConnectionRow(string Subject, string Family, string Local, 
 public sealed record LiveStatusSnapshot(bool Available, string Summary, string IPv6Summary, int WorkerPid, int LocalPort, string UpstreamEndpoint, IReadOnlyList<ConnectionRow> Rows,
     long TotalDrops = 0, IReadOnlyList<WfpDropEvent>? RecentDrops = null, bool EventsSubscribed = false, bool BootGuardActive = false, int OrphanCount = 0, string HygieneSummary = "",
     ChildConnectionAlert[]? ChildAlerts = null, CoworkVmStatus? Cowork = null,
-    bool DesktopPolicyActive = false, string DesktopPolicyDetail = "", string EnvPollutionSummary = "", string IpStabilitySummary = "");
+    bool DesktopPolicyActive = false, string DesktopPolicyDetail = "", string EnvPollutionSummary = "", string IpStabilitySummary = "")
+{
+    public bool? ProtectedConnectionObserved { get; init; }
+    public bool? DesktopConnectionObserved { get; init; }
+}
 public sealed record Settings
 {
     public string Client { get; init; } = "v2rayN";
@@ -154,6 +181,7 @@ public sealed record Settings
     public string AllowedCountries { get; init; } = "";
     public string LockedExitIp { get; init; } = "";
     public bool SyncDesktopProxyPolicy { get; init; } = false;
+    public bool DesktopIngress { get; init; }
     public string Language { get; init; } = "";
 }
 
@@ -171,6 +199,7 @@ public sealed class ProxySnapshot
     public string UpstreamProtocol { get; init; } = "tcp";
     public ulong InterfaceLuid { get; init; }
     public int UpstreamOwnerPid { get; init; }
+    internal DateTime UpstreamStartedUtc { get; init; }
     public string AdapterName { get; init; } = "";
     public string[] WorkerLocalIps { get; init; } = [];
 }

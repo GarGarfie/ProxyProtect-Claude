@@ -11,9 +11,12 @@ internal sealed unsafe class WfpGuard : IDisposable
 {
     private readonly object sync = new();
     private byte[] appId;
-    private byte[] packageSid;
+    private readonly byte[][] packageSids;
     private readonly byte[] workerId;
     private byte[][] helperIds;
+    private string desktopPath;
+    private Dictionary<string, string[]> desktopHelpers;
+    private Dictionary<string, DesktopIdentity> additionalDesktops = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, byte[]> seenCodeIds = new(StringComparer.OrdinalIgnoreCase);
     private byte[][] allowCodeIds;
     private ThirdPartyIdentity[] thirdPartyIds = [];
@@ -22,15 +25,22 @@ internal sealed unsafe class WfpGuard : IDisposable
     private WfpPolicy policy;
     private Rule[] baseline;
     private Rule[] bootBaseline;
+    private byte[] routeTestId = [];
+    private Rule[] routeTestRules = [];
+    private bool routeTestVerified;
     private Engine persistent;
     private Engine? lease;
     private Rule[] exceptions = [];
     private ulong[] exceptionDenyIds = [];
     private (int LocalPort, string[] UpstreamIps, int UpstreamPort, bool AllowClaude, bool AllowClaudeCode,
-        string UpstreamMode, string UpstreamProtocol, ulong InterfaceLuid)? activeLease;
+        string UpstreamMode, string UpstreamProtocol, ulong InterfaceLuid, int DesktopIngressPort)? activeLease;
     private bool installed, bootGuardEnabled, disposed;
 
     internal bool BootGuardActive => bootGuardEnabled;
+    internal bool RouteTestReady
+    {
+        get { lock (sync) return !disposed && installed && routeTestVerified; }
+    }
     internal bool HasActiveLease
     {
         get { lock (sync) return !disposed && installed && lease != null && exceptions.Length > 0; }
@@ -43,8 +53,11 @@ internal sealed unsafe class WfpGuard : IDisposable
             if (disposed || !installed) return [];
             var ids = new List<byte[]>(2 + helperIds.Length + seenCodeIds.Count) { workerId };
             if (appId.Length > 0) ids.Add(appId);
+            // WfpEvents caps subscriptions. Prioritize current mains before older images and helpers.
+            ids.AddRange(additionalDesktops.Values.OrderByDescending(d => d.Allow).Select(d => d.Id));
             ids.AddRange(thirdPartyIds.Select(item => item.Id));
             ids.AddRange(helperIds);
+            ids.AddRange(additionalDesktops.Values.SelectMany(d => d.Helpers));
             ids.AddRange(seenCodeIds.Values);
             return ids;
         }
@@ -57,23 +70,37 @@ internal sealed unsafe class WfpGuard : IDisposable
         CheckLayout();
         this.events = events;
         workerId = ApplicationId(workerExe);
-        (appId, helperIds) = ResolveDesktopIds(claudeExe);
-        packageSid = string.IsNullOrEmpty(packageFamily) ? [] : PackageSid(packageFamily);
+        desktopPath = claudeExe;
+        desktopHelpers = ScanDesktopHelpers(claudeExe, []);
+        (appId, helperIds) = ResolveDesktopIds(claudeExe, desktopHelpers);
+        // Both MSIX families must already be denied when Desktop is first installed.
+        ValidateDesktopFamily(packageFamily);
+        packageSids = GuardProtocol.DesktopFamilies.Select(PackageSid).ToArray();
         allowCodeIds = ResolveCodeIds(claudeCodeAllowPaths);
         _ = ResolveCodeIds(claudeCodeDenyPaths);
-        policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
+        policy = CreatePolicy();
         baseline = policy.Baseline();
         bootBaseline = policy.BootBaseline();
         persistent = new Engine(false);
     }
 
-    private (byte[] AppId, byte[][] HelperIds) ResolveDesktopIds(string claudeExe)
+    private static void ValidateDesktopFamily(string family)
+    {
+        if (!string.IsNullOrEmpty(family) && !GuardProtocol.DesktopFamilies.Contains(family, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unsupported Claude Desktop package family.");
+    }
+
+    private WfpPolicy CreatePolicy() =>
+        new(appId, packageSids, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds, [.. additionalDesktops.Values]);
+
+    private (byte[] AppId, byte[][] HelperIds) ResolveDesktopIds(string claudeExe,
+        Dictionary<string, string[]> snapshot)
     {
         if (string.IsNullOrEmpty(claudeExe))
             return ([], []);
         var newAppId = ApplicationId(claudeExe);
         var helperList = new List<byte[]>();
-        foreach (var helperPath in DiscoverPackageHelpers(claudeExe))
+        foreach (var helperPath in snapshot[claudeExe])
         {
             var id = ApplicationId(helperPath);
             if (id.AsSpan().SequenceEqual(newAppId) || helperList.Any(existing => existing.AsSpan().SequenceEqual(id)))
@@ -86,6 +113,25 @@ internal sealed unsafe class WfpGuard : IDisposable
         return (newAppId, newHelpers);
     }
 
+    // The package monitor can enumerate files outside the lease lock. Store a canonical
+    // order so directory enumeration order alone cannot trigger lease replacement.
+    internal static Dictionary<string, string[]> ScanDesktopHelpers(string primary, IEnumerable<string> others)
+    {
+        var result = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in others.Prepend(primary))
+        {
+            if (string.IsNullOrEmpty(path) || result.ContainsKey(path)) continue;
+            var helpers = DiscoverPackageHelpers(path);
+            Array.Sort(helpers, StringComparer.OrdinalIgnoreCase);
+            result.Add(path, helpers);
+        }
+        return result;
+    }
+
+    internal static bool SameDesktopHelpers(Dictionary<string, string[]> previous, Dictionary<string, string[]> current) =>
+        previous.Count == current.Count && previous.All(pair =>
+            current.TryGetValue(pair.Key, out var paths) && pair.Value.SequenceEqual(paths, StringComparer.OrdinalIgnoreCase));
+
     internal static string[] DiscoverPackageHelpers(string claudeExe)
     {
         if (string.IsNullOrWhiteSpace(claudeExe)) return [];
@@ -94,7 +140,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         string appDirName = Path.GetFileName(appDir);
         bool isMsixRoot = appDirName.Equals("app", StringComparison.OrdinalIgnoreCase) &&
             parent is not null &&
-            (parent.Name.EndsWith("__pzs8sxrjxfjjc", StringComparison.OrdinalIgnoreCase) ||
+            (GuardProtocol.DesktopFamilyForPackage(parent.Name, out _) != null ||
              File.Exists(Path.Combine(parent.FullName, "AppxManifest.xml")));
         bool isSquirrelRoot = appDirName.StartsWith("app-", StringComparison.OrdinalIgnoreCase) &&
             parent is not null &&
@@ -142,10 +188,60 @@ internal sealed unsafe class WfpGuard : IDisposable
             Block();
             installed = false;
             ApplyBaselineWithReconnect();
+            if (bootGuardEnabled) ApplyBootBaselineWithReconnect();
             if (thirdPartyIds.Length > 0) ReconcileThirdParty(thirdPartyIds, bootGuardEnabled);
+            InstallRouteTestRestrictions();
+            if (bootGuardEnabled) InstallRouteTestRestrictions(boot: true);
             installed = true;
             if (!Check()) throw new InvalidOperationException("Cannot verify WFP blocking policy.");
         }
+    }
+
+    // Keep these optional denies in their own transaction. An older installation
+    // without the test binary, or a BFE that rejects a comparison, must not roll
+    // back the normal protection baseline or invalidate an existing worker lease.
+    private void InstallRouteTestRestrictions(bool boot = false)
+    {
+        try
+        {
+            if (!boot)
+            {
+                routeTestVerified = false;
+                routeTestId = [];
+                routeTestRules = [];
+                if (!ClaudeCode.IsSafeLocalFile(GuardProtocol.RouteTestWorker)) return;
+                var id = ApplicationId(GuardProtocol.RouteTestWorker);
+                if (id.AsSpan().SequenceEqual(workerId) || policy.IsDesktopIdentity(id) ||
+                    seenCodeIds.Values.Any(other => other.AsSpan().SequenceEqual(id)) ||
+                    thirdPartyIds.Any(other => other.Id.AsSpan().SequenceEqual(id))) return;
+                routeTestId = id;
+                routeTestRules = RouteTestBaseline(id);
+            }
+            if (routeTestId.Length == 0) return;
+            var rules = boot ? RouteTestBaseline(routeTestId, boot: true) : routeTestRules;
+            if (rules.All(rule => Exists(persistent, rule, out _))) return;
+            persistent.Transaction(() =>
+            {
+                foreach (var rule in rules)
+                    if (!Exists(persistent, rule, out _)) Add(persistent, rule);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or System.Security.SecurityException)
+        {
+            if (!boot) routeTestRules = [];
+        }
+    }
+
+    private bool CheckRouteTestRestrictions()
+    {
+        if (routeTestRules.Length == 0) return false;
+        try
+        {
+            return File.Exists(GuardProtocol.RouteTestWorker) &&
+                routeTestRules.All(rule => Exists(persistent, rule, out _));
+        }
+        catch (InvalidOperationException) { return false; }
     }
 
     private void ApplyBaselineWithReconnect()
@@ -184,43 +280,124 @@ internal sealed unsafe class WfpGuard : IDisposable
         lock (sync)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            // Fail closed: revoke any active dynamic lease immediately before changing desktop identity.
-            Block();
-            var (newAppId, newHelperIds) = ResolveDesktopIds(claudeExe);
-            byte[] newPackageSid = !string.IsNullOrEmpty(packageFamily)
-                ? PackageSid(packageFamily)
-                : string.IsNullOrEmpty(claudeExe)
-                    ? PackageSid(GuardProtocol.Family)
-                    : [];
-            var nextPolicy = new WfpPolicy(newAppId, newPackageSid, workerId, newHelperIds,
-                [.. seenCodeIds.Values], allowCodeIds);
-            var nextBaseline = nextPolicy.Baseline();
-            var nextBootBaseline = nextPolicy.BootBaseline();
-            appId = newAppId;
-            helperIds = newHelperIds;
-            packageSid = newPackageSid;
-            policy = nextPolicy;
-            baseline = nextBaseline;
-            bootBaseline = nextBootBaseline;
-            if (!installed) return;
             try
             {
-                ApplyBaselineWithReconnect();
-                if (bootGuardEnabled) ApplyBootBaselineWithReconnect();
-                if (!Check()) throw new InvalidOperationException("WFP desktop adoption policy verification failed.");
+                Block();
+                ValidateDesktopFamily(packageFamily);
+                var helpers = ScanDesktopHelpers(claudeExe, []);
+                (appId, helperIds) = ResolveDesktopIds(claudeExe, helpers);
+                desktopPath = claudeExe;
+                desktopHelpers = helpers;
+                // The service will re-evaluate signed copies relative to the new primary.
+                additionalDesktops.Clear();
+                ApplyDesktopPolicy();
             }
             catch
             {
-                Block();
+                InvalidateDesktopPolicy();
                 throw;
             }
         }
     }
 
+    internal static Dictionary<string, bool> SelectAdditionalDesktops(IEnumerable<string> denyPaths,
+        IEnumerable<string> allowPaths)
+    {
+        var selected = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in denyPaths)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+            selected[path] = false;
+        }
+        // Approvals only apply to current installed MSIX main executables, never their helpers.
+        var approved = allowPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in GuardProtocol.LatestDesktopPaths(selected.Keys))
+            if (approved.Contains(path)) selected[path] = true;
+        return selected;
+    }
+
+    internal bool SyncAdditionalDesktops(IEnumerable<string> denyPaths, IEnumerable<string> allowPaths,
+        Dictionary<string, string[]>? helperSnapshot = null)
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            try
+            {
+                var selected = SelectAdditionalDesktops(denyPaths, allowPaths);
+                if ((helperSnapshot is null || SameDesktopHelpers(desktopHelpers, helperSnapshot)) &&
+                    selected.Count == additionalDesktops.Count && selected.All(pair =>
+                    additionalDesktops.TryGetValue(pair.Key, out var current) && current.Allow == pair.Value))
+                    return false;
+
+                Block();
+                helperSnapshot ??= ScanDesktopHelpers(desktopPath, selected.Keys);
+                var primary = ResolveDesktopIds(desktopPath, helperSnapshot);
+                var next = new Dictionary<string, DesktopIdentity>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (path, allow) in selected)
+                {
+                    var (id, helpers) = ResolveDesktopIds(path, helperSnapshot);
+                    next.Add(path, new DesktopIdentity(id, helpers, allow));
+                }
+                (appId, helperIds) = primary;
+                desktopHelpers = helperSnapshot;
+                additionalDesktops = next;
+                ApplyDesktopPolicy();
+                return true;
+            }
+            catch
+            {
+                InvalidateDesktopPolicy();
+                throw;
+            }
+        }
+    }
+
+    private void ApplyDesktopPolicy()
+    {
+        policy = CreatePolicy();
+        baseline = policy.Baseline();
+        bootBaseline = policy.BootBaseline();
+        if (!installed) return;
+        ApplyBaselineWithReconnect();
+        if (bootGuardEnabled) ApplyBootBaselineWithReconnect();
+        if (!Check()) throw new InvalidOperationException("WFP desktop policy verification failed.");
+    }
+
+    private void RevokeAdditionalApprovals()
+    {
+        foreach (var (path, desktop) in additionalDesktops.ToArray())
+            if (desktop.Allow) additionalDesktops[path] = desktop with { Allow = false };
+        policy = CreatePolicy();
+    }
+
+    private void InvalidateDesktopPolicy()
+    {
+        installed = false;
+        RevokeAdditionalApprovals();
+        Block();
+    }
+
     private void RegisterRuleId(Rule rule, ulong filterId)
     {
         if (!rule.Allow && filterId != 0)
-            events?.RegisterFilter(filterId, rule.SubjectLabel, rule.ReasonLabel);
+            events?.RegisterFilter(filterId, rule.SubjectLabel, rule.ReasonLabel,
+                DropScope(rule, desktopPath, appId, additionalDesktops));
+    }
+
+    // A package-wide deny can be caused by a helper. Only an exact current
+    // main image at an outbound layer supplies Desktop blocking evidence.
+    internal static string? DropScope(Rule rule, string main, byte[] primary,
+        IReadOnlyDictionary<string, DesktopIdentity> others)
+    {
+        if (rule.Allow || rule.IsBootTime || rule.Layer != Connect4 && rule.Layer != Connect6 ||
+            rule.Terms is not [{ Field: var field, Match: 0, Type: BlobType, Bytes: { Length: > 0 } id }] ||
+            field != AppId) return null;
+        if (!string.IsNullOrEmpty(main) && primary.AsSpan().SequenceEqual(id))
+            return RouteInspection.Scope([main]);
+        foreach (var (path, desktop) in others)
+            if (desktop.Allow && desktop.Id.AsSpan().SequenceEqual(id)) return RouteInspection.Scope([path]);
+        return null;
     }
 
     private bool TryRegisterExistingRules(Guid sublayerKey, Rule[] rules)
@@ -287,6 +464,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                 if (!HasSublayer(persistent, BootSublayerKey) || !bootBaseline.All(r => Exists(persistent, r, out _)))
                     throw new InvalidOperationException("Cannot verify WFP boot-time blocking policy.");
                 if (thirdPartyIds.Length > 0) ReconcileThirdParty(thirdPartyIds, true);
+                InstallRouteTestRestrictions(boot: true);
                 bootGuardEnabled = true;
             }
             else
@@ -319,8 +497,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             {
                 if (!ClaudeCode.IsSafeLocalFile(path)) throw new InvalidDataException("Unsafe optional application path.");
                 var id = ApplicationId(path);
-                if (id.AsSpan().SequenceEqual(workerId) || id.AsSpan().SequenceEqual(appId) ||
-                    helperIds.Any(x => x.AsSpan().SequenceEqual(id)) ||
+                if (id.AsSpan().SequenceEqual(workerId) || id.AsSpan().SequenceEqual(routeTestId) || policy.IsDesktopIdentity(id) ||
                     seenCodeIds.Values.Any(x => x.AsSpan().SequenceEqual(id)))
                     throw new InvalidDataException("Conflicting application identity.");
                 if (!next.Any(x => x.Id.AsSpan().SequenceEqual(id)))
@@ -371,7 +548,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             allowCodeIds = ResolveCodeIds(allowPaths);
             _ = ResolveCodeIds(denyPaths);
-            policy = new WfpPolicy(appId, packageSid, workerId, helperIds, [.. seenCodeIds.Values], allowCodeIds);
+            policy = CreatePolicy();
             baseline = policy.Baseline();
             bootBaseline = policy.BootBaseline();
             if (!installed) return;
@@ -382,7 +559,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                 if (lease != null && activeLease is { AllowClaude: true } current)
                     ApplyExceptions(current.LocalPort, current.UpstreamIps, current.UpstreamPort,
                         current.AllowClaude, current.AllowClaudeCode,
-                        current.UpstreamMode, current.UpstreamProtocol, current.InterfaceLuid);
+                        current.UpstreamMode, current.UpstreamProtocol, current.InterfaceLuid, current.DesktopIngressPort);
                 if (!Check()) throw new InvalidOperationException("WFP Claude Code policy verification failed.");
             }
             catch
@@ -394,7 +571,8 @@ internal sealed unsafe class WfpGuard : IDisposable
     }
 
     internal void SetAccess(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude,
-        bool allowClaudeCode = true, string upstreamMode = "direct", string upstreamProtocol = "tcp", ulong interfaceLuid = 0)
+        bool allowClaudeCode = true, string upstreamMode = "direct", string upstreamProtocol = "tcp", ulong interfaceLuid = 0,
+        int desktopIngressPort = 0)
     {
         lock (sync)
         {
@@ -403,7 +581,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             {
                 if (!Check()) throw new InvalidOperationException("WFP blocking policy not ready.");
                 ApplyExceptions(localPort, upstreamIps, upstreamPort, allowClaude, allowClaudeCode,
-                    upstreamMode, upstreamProtocol, interfaceLuid);
+                    upstreamMode, upstreamProtocol, interfaceLuid, desktopIngressPort);
                 if (!Check()) throw new InvalidOperationException("WFP exception verification failed.");
             }
             catch
@@ -415,10 +593,11 @@ internal sealed unsafe class WfpGuard : IDisposable
     }
 
     private void ApplyExceptions(int localPort, string[] upstreamIps, int upstreamPort, bool allowClaude, bool allowClaudeCode,
-        string upstreamMode, string upstreamProtocol, ulong interfaceLuid)
+        string upstreamMode, string upstreamProtocol, ulong interfaceLuid, int desktopIngressPort)
     {
+        var ingressId = desktopIngressPort == 0 ? null : ApplicationId(GuardService.InstalledClientPath);
         var next = policy.Exceptions(localPort, upstreamIps, upstreamPort, allowClaude, allowClaudeCode,
-            upstreamMode, upstreamProtocol, interfaceLuid, thirdPartyIds);
+            upstreamMode, upstreamProtocol, interfaceLuid, thirdPartyIds, desktopIngressPort, ingressId);
         var engine = lease ??= new Engine(true);
         var addedDenyIds = new List<ulong>();
         // No transient bind window between staging the upstream and
@@ -440,7 +619,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         exceptionDenyIds = [.. addedDenyIds];
         exceptions = next;
         activeLease = (localPort, [.. upstreamIps], upstreamPort, allowClaude, allowClaudeCode,
-            upstreamMode, upstreamProtocol, interfaceLuid);
+            upstreamMode, upstreamProtocol, interfaceLuid, desktopIngressPort);
     }
 
     internal void Block()
@@ -467,6 +646,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             Block();
+            RevokeAdditionalApprovals();
             Uninstall();
             bool stillPresent;
             try
@@ -489,18 +669,77 @@ internal sealed unsafe class WfpGuard : IDisposable
         }
     }
 
+    // Policy changes replace rule arrays. Record equality deliberately compares
+    // their references, including a new lease for the same address and port.
+    internal readonly record struct ActiveRules(Rule[] Baseline, Rule[]? Boot, Rule[] ThirdParty, Rule[] Exceptions)
+    {
+        internal bool Matches(Func<Guid, bool> hasLayer, Func<Rule, bool> persistentMatch, Func<Rule, bool> leaseMatch) =>
+            hasLayer(SublayerKey) && Baseline.All(persistentMatch) &&
+            (Boot is null || hasLayer(BootSublayerKey) && Boot.All(persistentMatch)) &&
+            (ThirdParty.Length == 0 || hasLayer(ThirdPartySublayerKey) && ThirdParty.All(persistentMatch)) &&
+            Exceptions.All(leaseMatch);
+
+        internal bool Matches(Engine engine, Engine? dynamicEngine) =>
+            Matches(key => HasSublayer(engine, key), r => Exists(engine, r, out _),
+                r => dynamicEngine != null && Exists(dynamicEngine, r, out _));
+
+        // Package SID rules cannot stand in for a full-trust executable's path.
+        internal bool CoversDesktops(byte[][] mains)
+        {
+            if (mains.Length == 0) return false;
+            foreach (var id in mains)
+            {
+                if (id.Length == 0) return false;
+                foreach (var layer in new[] { Connect4, Connect6, Accept4, Accept6 })
+                    if (!Baseline.Any(r => r.Layer == layer && r.Sublayer == SublayerKey &&
+                        r.IsPersistent && !r.IsBootTime && !r.Allow &&
+                        r.Terms is [{ Type: BlobType, Match: 0 } term] && term.Field == AppId &&
+                        id.AsSpan().SequenceEqual(term.Bytes))) return false;
+            }
+            return true;
+        }
+    }
+
+    private ActiveRules CurrentRules() => new(baseline, bootGuardEnabled ? bootBaseline : null, thirdPartyRules, exceptions);
+
+    // The diagnostic pipe only observes the current protection policy. Read BFE
+    // through a separate handle so a slow query cannot hold up lease renewal or
+    // race disposal of either service handle. Never revoke on an inspection error.
+    internal bool ReadRouteBaseline()
+    {
+        ActiveRules expected;
+        byte[][] mains;
+        bool Ready() => installed && !disposed && (lease != null) == (exceptions.Length > 0) &&
+            (lease != null) == activeLease.HasValue;
+        lock (sync)
+        {
+            if (!Ready()) return false;
+            expected = CurrentRules();
+            mains = [appId, .. additionalDesktops.Values.Select(d => d.Id)];
+        }
+        if (!expected.CoversDesktops(mains)) return false;
+        try
+        {
+            using var reader = new Engine(dynamicSession: false);
+            if (!expected.Matches(reader, reader)) return false;
+        }
+        catch (InvalidOperationException) { return false; }
+        lock (sync) return Ready() && expected == CurrentRules();
+    }
+
     internal bool Check()
     {
         lock (sync)
         {
+            routeTestVerified = false;
             if (disposed || !installed) return false;
             try
             {
-                if (HasSublayer(persistent, SublayerKey) && baseline.All(r => Exists(persistent, r, out _)) &&
-                    (thirdPartyRules.Length == 0 || (HasSublayer(persistent, ThirdPartySublayerKey) &&
-                        thirdPartyRules.All(r => Exists(persistent, r, out _)))) &&
-                    (exceptions.Length == 0 || lease != null && exceptions.All(r => Exists(lease, r, out _))))
+                if (CurrentRules().Matches(persistent, lease))
+                {
+                    routeTestVerified = CheckRouteTestRestrictions();
                     return true;
+                }
             }
             catch (InvalidOperationException) { /* BFE unavailable or policy mismatch */ }
             // A failed self-test must never leave a usable exception open.
@@ -633,7 +872,7 @@ internal sealed unsafe class WfpGuard : IDisposable
                 };
                 conditions[i] = new Condition
                 {
-                    Field = term.Field, Match = 0, // FWP_MATCH_EQUAL
+                    Field = term.Field, Match = term.Match,
                     Value = new Value { Type = term.Type, Data = data }
                 };
             }
@@ -651,7 +890,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         }
     }
 
-    private static bool Exists(Engine engine, Rule expected, out ulong filterId)
+    internal static bool Exists(Engine engine, Rule expected, out ulong filterId)
     {
         filterId = 0;
         var status = FwpmFilterGetByKey0(engine, expected.Key, out var p);
@@ -674,7 +913,7 @@ internal sealed unsafe class WfpGuard : IDisposable
         finally { FwpmFreeMemory0(ref p); }
     }
 
-    private static bool ConditionsMatch(Filter* filter, Rule expected)
+    internal static bool ConditionsMatch(Filter* filter, Rule expected)
     {
         // BFE can reorder conditions. Each planned field is unique.
         foreach (var term in expected.Terms)
@@ -683,7 +922,7 @@ internal sealed unsafe class WfpGuard : IDisposable
             for (int i = 0; i < filter->Count; ++i)
             {
                 var condition = filter->Conditions[i];
-                if (condition.Field != term.Field || condition.Match != 0 || condition.Value.Type != term.Type)
+                if (condition.Field != term.Field || condition.Match != term.Match || condition.Value.Type != term.Type)
                     continue;
                 var data = condition.Value.Data;
                 match = term.Type switch

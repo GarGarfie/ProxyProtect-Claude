@@ -40,13 +40,8 @@ public sealed record CoworkVmStatus(
         _ => T("无法确认", "Unknown", "Нет данных")
     };
 
-    public string Summary => Channels?.Store is CoworkServiceState.Running or CoworkServiceState.Stopped
-        ? Observation + T(" 商店版仅检测状态，未纳入保护规则。",
-            " Store edition detected. Protection rules do not cover it.",
-            " Для версии из Microsoft Store доступна только проверка состояния. Правила защиты её не охватывают.")
-        : Observation;
-
-    private string Observation => State switch
+    // Cowork service presence does not establish whether the guard covers the Desktop executable.
+    public string Summary => State switch
     {
         CoworkState.NotInstalled => T("未发现本机 Cowork 服务或镜像。", "No local Cowork service or image found.", "Локальная служба и образ Cowork не найдены."),
         CoworkState.Stopped => T("后台服务已停止，未检测到活动虚拟机。", "Service stopped. No active VM detected.", "Служба остановлена. Активная ВМ не обнаружена."),

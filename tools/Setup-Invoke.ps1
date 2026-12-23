@@ -18,33 +18,36 @@ function Write-SetupLog([string]$Message) {
     }
 }
 
-function Stop-AppGracefully([string]$ProcessName) {
-    $procs = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
+function Stop-AppGracefully([string]$ExpectedPath) {
+    if (!(Test-Path -LiteralPath $ExpectedPath -PathType Leaf)) { return }
+    Assert-RouteProtectPath $ExpectedPath
+    Assert-RouteProtectOwnership $ExpectedPath
+    $ProcessName = [IO.Path]::GetFileNameWithoutExtension($ExpectedPath)
+    $procs = @(foreach ($process in Get-Process -Name $ProcessName -ErrorAction SilentlyContinue) {
+        try {
+            # Hold the handle before checking the path. Never close a new
+            # process that reused the PID or another copy with the same name.
+            [void]$process.Handle
+            if (!$process.HasExited -and $process.MainModule.FileName -eq $ExpectedPath) { $process }
+        } catch { continue }
+    })
     if ($procs.Count -eq 0) { return }
     Write-SetupLog "Closing running $ProcessName ($($procs.Count) instance(s))..."
     foreach ($p in $procs) {
         try { [void]$p.CloseMainWindow() } catch {}
     }
-    $deadline = [DateTime]::UtcNow.AddSeconds(4)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        if (@(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue).Count -eq 0) { return }
-        Start-Sleep -Milliseconds 200
-    }
-    foreach ($p in @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)) {
-        try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {}
-    }
-    $deadline2 = [DateTime]::UtcNow.AddSeconds(3)
-    while ([DateTime]::UtcNow -lt $deadline2) {
-        if (@(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue).Count -eq 0) { return }
-        Start-Sleep -Milliseconds 200
+    foreach ($p in $procs) {
+        if (!$p.WaitForExit(4000) -and !$p.HasExited -and $p.MainModule.FileName -eq $ExpectedPath) {
+            Stop-Process -InputObject $p -Force -ErrorAction SilentlyContinue
+            if (!$p.WaitForExit(3000)) { throw "Quit $ProcessName before continuing." }
+        }
     }
 }
 
-function Wait-EngineStopped([string]$EnginePath) {
+function Wait-EngineStopped([string]$Root) {
     $deadline = [DateTime]::UtcNow.AddSeconds(6)
     while ([DateTime]::UtcNow -lt $deadline) {
-        $active = @(Get-CimInstance Win32_Process -Filter "Name = 'sing-box.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ExecutablePath -eq $EnginePath })
+        $active = @(Get-RouteProtectActiveWorkers $Root)
         if ($active.Count -eq 0) { return }
         Start-Sleep -Milliseconds 250
     }
@@ -68,91 +71,30 @@ try {
         throw 'Cannot verify the existing service installation.'
     }
     if ($hasInstallation -and $currentHome -ne $targetHome) { [void](Get-RouteProtectInstallation) }
-    Initialize-RouteProtectDestination $targetHome -AllowUpgrade
-    $selectedApps = @(Get-RouteProtectAppSelection)
+    Initialize-RouteProtectDestination $targetHome -AllowUpgrade -ValidateOnly
     Write-SetupLog "Installation directory: $targetHome"
 
-    Stop-AppGracefully 'ProxyProtect-Claude'
-    Stop-AppGracefully 'CC-RouteProtect'
-    Wait-EngineStopped (Join-Path $currentHome 'engine\sing-box.exe')
-    Wait-EngineStopped (Join-Path $legacyHome 'engine\sing-box.exe')
+    Assert-RouteProtectSelectedClosed
+    if ($hasInstallation) { Stop-AppGracefully $rpApp }
+    Stop-AppGracefully (Join-Path $legacyHome 'app\CC-RouteProtect.exe')
+    Wait-EngineStopped $currentHome
+    Wait-EngineStopped $legacyHome
 
-    # Preserve explicit prior verification mode across upgrades:
-    # - verified:<sha256> or test:<sha256> when the same Claude.exe SHA-256 is still installed
-    # - explicit pending (never silently loosen an explicit manual Pending lock)
-    # - fresh install or prior signed stays in signed mode from Install.ps1
-    $prevModeKind = ''
-    $prevPinnedHash = $null
-    $modeFile = Join-Path $currentHome 'release.mode'
-    $claudePathFile = Join-Path $currentHome 'claude.path'
-    if (Test-Path -LiteralPath $modeFile -PathType Leaf) {
-        try {
-            $modeText = ([IO.File]::ReadAllText($modeFile)).Trim()
-            $prevClaude = if (Test-Path -LiteralPath $claudePathFile -PathType Leaf) {
-                ([IO.File]::ReadAllText($claudePathFile)).Trim()
-            } else { '' }
-            if ($modeText -match '^(verified|test):([0-9A-Fa-f]{64})$') {
-                $kind = $Matches[1].ToLowerInvariant()
-                $candidateHash = $Matches[2].ToUpperInvariant()
-                if (-not [string]::IsNullOrWhiteSpace($prevClaude) -and (Test-Path -LiteralPath $prevClaude -PathType Leaf)) {
-                    $liveHash = (Get-FileHash -LiteralPath $prevClaude -Algorithm SHA256).Hash.ToUpperInvariant()
-                    if ($liveHash -eq $candidateHash) {
-                        $prevModeKind = $kind
-                        $prevPinnedHash = $candidateHash
-                        Write-SetupLog "Existing $kind Claude.exe SHA-256 matched; will preserve $kind mode after upgrade."
-                    }
-                }
-            }
-            elseif ($modeText -ieq 'pending') {
-                $prevModeKind = 'pending'
-                Write-SetupLog 'Existing explicit Pending mode detected; will preserve Pending mode after upgrade.'
-            }
-            elseif ($modeText -ieq 'signed') {
-                $prevModeKind = 'signed'
-            }
-        } catch {
-            Write-SetupLog "Could not read prior verification state: $($_.Exception.Message)"
-        }
-    }
-
+    $upgradeState = if ($hasInstallation) { Get-RouteProtectUpgradeState } else { $null }
     Set-Location -LiteralPath $PSScriptRoot
-
-    if ($hasInstallation) {
-        Write-SetupLog 'Removing existing ProxyProtect-Claude installation...'
-        & (Join-Path $PSScriptRoot 'Uninstall.ps1')
-    }
 
     $legacyUninstall = Join-Path $legacyHome 'Uninstall.ps1'
     if (Test-Path -LiteralPath $legacyUninstall -PathType Leaf) {
+        Assert-RouteProtectPath $legacyUninstall
+        Assert-RouteProtectOwnership $legacyHome
+        Assert-RouteProtectOwnership $legacyUninstall
         Write-SetupLog 'Removing legacy CC-RouteProtect installation...'
         & $legacyUninstall
     }
 
     Write-SetupLog 'Installing ProxyProtect-Claude...'
-    & (Join-Path $PSScriptRoot 'Install.ps1') -InstallDir $targetHome -ThirdPartyApps $selectedApps
-
-    if ($prevModeKind -eq 'verified' -or $prevModeKind -eq 'test') {
-        $newClaudePathFile = Join-Path $targetHome 'claude.path'
-        if (Test-Path -LiteralPath $newClaudePathFile -PathType Leaf) {
-            $newClaude = ([IO.File]::ReadAllText($newClaudePathFile)).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($newClaude) -and (Test-Path -LiteralPath $newClaude -PathType Leaf)) {
-                $newHash = (Get-FileHash -LiteralPath $newClaude -Algorithm SHA256).Hash.ToUpperInvariant()
-                if ($newHash -eq $prevPinnedHash) {
-                    if ($prevModeKind -eq 'verified') {
-                        Write-SetupLog 'Restoring Verified mode for unchanged Claude.exe SHA-256...'
-                        & (Join-Path $targetHome 'Set-Verification.ps1') -Mode Verified -PacketCapturePassed
-                    } else {
-                        Write-SetupLog 'Restoring Test mode for unchanged Claude.exe SHA-256...'
-                        & (Join-Path $targetHome 'Set-Verification.ps1') -Mode Test
-                    }
-                }
-            }
-        }
-    }
-    elseif ($prevModeKind -eq 'pending') {
-        Write-SetupLog 'Restoring explicit Pending mode...'
-        & (Join-Path $targetHome 'Set-Verification.ps1') -Mode Pending
-    }
+    if ($hasInstallation) { Write-SetupLog 'Keeping the registered service for rollback.' }
+    & (Join-Path $PSScriptRoot 'Install.ps1') -InstallDir $targetHome -UpgradeState $upgradeState
 
     Write-SetupLog 'Setup completed successfully.'
 }

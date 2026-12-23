@@ -92,6 +92,7 @@ public partial class MainWindow : Window
     private bool _confirming;
     private bool _busy;
     private bool _blocking;
+    private bool _launchingApp;
     private bool _discoveringCode;
     private bool _pendingCodeRefresh;
     private bool _pendingCodeNotify;
@@ -109,6 +110,7 @@ public partial class MainWindow : Window
     private bool _updating;
     private bool _installingUpdate;
     private bool _serviceInstalled;
+    private bool _changingService;
     private bool _refreshingServiceState;
     private bool _autoCheckedOk;
     private bool _tunnelRetryScheduled;
@@ -232,12 +234,18 @@ public partial class MainWindow : Window
             : L10n.T("本机快检", "Local Quick Check", "Быстрая проверка");
         if (recovery) SelfTest.ToolTip = L10n.T("重新核验 Claude 安装与保护状态", "Verify the Claude installation and protection status", "Проверить установку Claude и состояние защиты");
         else SelfTest.SetResourceReference(ToolTipProperty, "S_QuickCheckTip");
-        if (_trayExit is not null) _trayExit.Text = L10n.T("退出程序", "Exit", "Выход");
+        if (_trayExit is not null)
+        {
+            _trayExit.Enabled = !_changingService;
+            _trayExit.Text = _changingService
+                ? L10n.T("服务操作中，稍后可退出", "Service change in progress. Exit when done.", "Выход доступен после изменения службы")
+                : L10n.T("退出程序", "Exit", "Выход");
+        }
     }
 
     private async void RequestExit()
     {
-        if (_exiting || _confirming) return;
+        if (_exiting || _confirming || _changingService) return;
         FlushFocusedSettingsField();
         _confirming = true;
         bool restoreWindow = false;
@@ -245,7 +253,12 @@ public partial class MainWindow : Window
         try
         {
             bool keepBlocked = BaseSettings.BlockOnExit;
-            string prompt = keepBlocked
+            bool disabled = _state.Issue == GuardIssue.ServiceDisabled;
+            string prompt = disabled
+                ? L10n.T("保护服务已停用，退出后仍不提供保护。是否退出？",
+                    "Protection is disabled and will remain off. Exit now?",
+                    "Защита отключена и останется выключенной. Выйти?")
+                : keepBlocked
                 ? L10n.T(
                     "退出后将停止节点跟随并关闭专用通道。已安装的持久阻断规则会保留（可在「设置 → 启动、退出与通知」中关闭“退出后保持持久阻断规则”，改为退出时自动解除阻断）。是否退出？",
                     "Exiting stops node following and closes the dedicated tunnel. Installed persistent WFP block rules will remain active (you can change this under Settings → Startup, Exit & Notifications). Exit now?",
@@ -263,7 +276,7 @@ public partial class MainWindow : Window
             if (_tray is not null) ProtectionNotifications.HideTray(_tray);
             restoreWindow = IsVisible;
             if (restoreWindow) Hide();
-            if (!keepBlocked && _controller is not null)
+            if (!disabled && !keepBlocked && _controller is not null)
             {
                 ExitReleaseResult res;
                 try { res = await Task.Run(() => _controller.ReleaseOnExitAsync()); }
@@ -355,6 +368,7 @@ public partial class MainWindow : Window
         if (_exiting) return;
         _exiting = true;
         ClearLoginCheck();
+        ClearManagedRouteCheck();
         _notice.Stop();
         _autoUpdateTimer.Stop();
         _claudeHighlightTimer.Stop();
@@ -445,6 +459,7 @@ public partial class MainWindow : Window
             ExtraCodePaths.Text = settings.ClaudeCodePaths;
             BootGuardCheck.IsChecked = settings.BootGuard;
             SyncDesktopProxyPolicyCheck.IsChecked = settings.SyncDesktopProxyPolicy;
+            DesktopIngressCheck.IsChecked = settings.DesktopIngress;
             AutoBlockUnsafeExit.IsChecked = settings.AutoBlockUnsafeExit;
             AllowedCountriesBox.Text = settings.AllowedCountries;
             LockedExitIpBox.Text = settings.LockedExitIp;
@@ -476,6 +491,7 @@ public partial class MainWindow : Window
     private void RefreshAllLocalizedUi()
     {
         ClearLoginCheck();
+        ClearManagedRouteCheck();
         UpdateTrayLabels();
         for (int i = 0; i < _tabs.Length; i++)
         {
@@ -759,6 +775,10 @@ public partial class MainWindow : Window
         var current = Verified(next);
         _state = next;
         if (!previous.SameLoginRouteAs(next)) ClearLoginCheck();
+        if (_managedRouteSettings is { } inspected &&
+            (inspected != Saved || !previous.SameSystemRouteAs(next) ||
+             previous.ProcessOk != next.ProcessOk || previous.Issue != next.Issue))
+            ClearManagedRouteCheck();
         if (NeedsDesktopRecovery(previous) != NeedsDesktopRecovery(next)) UpdateTrayLabels();
         RefreshThirdPartyState();
         // Use the same verified state for the illustration, controls and tray.
@@ -773,23 +793,30 @@ public partial class MainWindow : Window
             GuardState.Blocked when next.Issue == GuardIssue.HttpsProbe => L10n.T("立即重试", "Retry now", "Повторить"),
             _ when NeedsDesktopRecovery(next) => L10n.T("重新核验", "Verify again", "Проверить снова"),
             GuardState.Blocked when next.ProcessOk => L10n.T("检查代理设置", "Check Proxy Settings", "Настройки прокси"),
+            _ when next.Issue == GuardIssue.ServiceDisabled => FindResource("S_EnableService"),
             GuardState.Unknown when !next.RulesOk => L10n.T("设置保护服务", "Set Up Service", "Настроить службу"),
             _ => L10n.T("查看检测详情", "View Diagnostics", "Диагностика")
         };
-        var heading = Headline.Text;
         ClientName.Text = ClientLabel(Saved.Client);
         Mode.Text = ModeLabel(Saved, next.Mode);
         Node.Text = Display(next.Node, L10n.T("未检测到", "Not detected", "Не обнаружен"));
-        ClaudeStatus.Text = next.ClaudeRunning ? L10n.T("正在运行", "Running", "Запущен")
-            : !next.ClaudeInstalled && (next.RulesOk || _controller is not null)
+        var notice = ProtectionNotice(next);
+        ClaudeStatus.Text = notice?.Label ?? (next.ClaudeRunning ? L10n.T("正在运行", "Running", "Запущен")
+            : !next.ClaudeInstalled && next.RulesOk
                 ? L10n.T("未安装 · 安装后自动接管", "Not installed · Auto-adopt", "Не установлен · Автозахват")
-            : (next.CheckedAt is null ? L10n.T("待检测", "Pending", "Ожидание") : L10n.T("未运行", "Not running", "Не запущен"));
-        ClaudeStatus.ToolTip = !next.ClaudeInstalled && (next.RulesOk || _controller is not null)
-            ? L10n.T(
-                "未检测到 Claude Desktop，安装后保护服务会自动接管；当前已正常保护 Claude Code。",
-                "Claude Desktop not installed yet; the guard service will adopt it automatically once installed. Claude Code protection is active.",
-                "Claude Desktop ещё не установлен; служба защиты автоматически возьмёт его под защиту после установки. Защита Claude Code активна.")
+            : next.CheckedAt is null ? L10n.T("待检测", "Pending", "Ожидание") : L10n.T("未运行", "Not running", "Не запущен"));
+        string? storeVerification = next.StoreDesktopVerified && next.ProcessOk && next.RulesOk
+            ? next.DirectDesktopVerified
+                ? L10n.T("已核验官网版和微软商店版 Claude Desktop。", "Both direct and Microsoft Store installations of Claude Desktop are verified.",
+                    "Проверены обе версии Claude Desktop — с сайта и из Microsoft Store.")
+                : L10n.T("已核验微软商店版 Claude Desktop。", "Claude Desktop from the Microsoft Store is verified.",
+                    "Версия Claude Desktop из Microsoft Store проверена.")
             : null;
+        if (storeVerification is not null)
+            ClaudeStatus.Text += next.DirectDesktopVerified
+                ? L10n.T(" · 官网版 + 商店版", " · Direct + Store", " · Сайт + Store")
+                : L10n.T(" · 微软商店版", " · Microsoft Store", " · Microsoft Store");
+        ClaudeStatus.ToolTip = notice?.Detail ?? (!next.ClaudeInstalled && next.RulesOk ? DesktopNotFound : storeVerification);
         UpdateSidebarClaudeCode(next);
         bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
         LocalProxy.Text = portReady ? $"127.0.0.1:{next.TunnelPort}"
@@ -812,7 +839,6 @@ public partial class MainWindow : Window
         string rawConn = string.Equals(next.Connection, "未观测", StringComparison.Ordinal) ? "" : next.Connection;
         Connection.Text = Display(rawConn, L10n.T("未观测", "Not observed", "Нет данных"));
         UpdateHeroGuide(current, next);
-        ServiceSetupCard.Visibility = (next.RulesOk || _serviceInstalled || NeedsDesktopRecovery(next)) ? Visibility.Collapsed : Visibility.Visible;
         ServiceRunningBadge.Visibility = next.RulesOk ? Visibility.Visible : Visibility.Collapsed;
         RenderDesktopRecovery(next);
         bool showHygiene = !NeedsDesktopRecovery(next) && (!string.IsNullOrWhiteSpace(next.HygieneAlert) || next.OrphanCount > 0);
@@ -889,17 +915,18 @@ public partial class MainWindow : Window
                     : L10n.T("应用待核验", "App verification pending", "Ожидается проверка приложения"),
                 next.ProcessOk,
                 next.ClaudeInstalled
-                    ? L10n.T("保护服务已核验当前 Claude Desktop。", "The guard service verified this installation of Claude Desktop.", "Служба защиты проверила установленную версию Claude Desktop.")
-                    : L10n.T("未安装 Claude Desktop；已激活预保护与自动接管，当前正常保护 Claude Code。", "Claude Desktop not installed; pre-protection & auto-adopt active alongside Claude Code protection.", "Claude Desktop не установлен; предзащита и автозахват активны вместе с защитой Claude Code."),
+                    ? storeVerification ?? L10n.T("保护服务已核验当前 Claude Desktop。", "The guard service verified this installation of Claude Desktop.", "Служба защиты проверила установленную версию Claude Desktop.")
+                    : DesktopNotFound,
                 L10n.T("保护服务尚未确认当前应用的身份。", "The guard service has not verified the application yet.", "Служба защиты ещё не подтвердила подлинность приложения."))
         };
         if (CheckSummary.ItemsSource is not Item[] last || !last.SequenceEqual(summary))
             CheckSummary.ItemsSource = CheckDetails.ItemsSource = summary;
-        DiagnosticStatus.Text = heading + "  ·  " + Reason.Text;
         if (HomeNav.IsChecked == true && (_controller is null || (IsVisible && WindowState != WindowState.Minimized)))
             RefreshConnections();
         else
             UpdateConnectionOverview(next, null);
+        var heading = Headline.Text;
+        DiagnosticStatus.Text = heading + "  ·  " + Reason.Text;
         if (_controller is not null && !_exiting && Saved.ProtectClaudeCode)
         {
             var nextCodeCounts = (next.ClaudeCodeAllowed, next.ClaudeCodeInvalid);
@@ -944,7 +971,7 @@ public partial class MainWindow : Window
                 {
                     string body = current switch
                     {
-                        GuardState.Protected => L10n.T("代理连接正常，专用通道已通过检测。", "Proxy connection is healthy and the dedicated tunnel is verified.", "Прокси-подключение стабильно, выделенный туннель проверен."),
+                        GuardState.Protected => Reason.Text,
                         GuardState.Audit => L10n.T("仅供隔离测试。尚未核实当前版本的进程和网络覆盖，切勿用于真实会话。", "Isolated test only. Do not use with real accounts before completing verification.", "Только для изолированного теста. Не используйте с реальными аккаунтами до верификации."),
                         GuardState.Manual => L10n.T("请手动选择「恢复联网」并通过检测后再连接。", "Click Resume Access and verify before reconnecting.", "Нажмите «Разрешить доступ» и проверьте соединение перед работой."),
                         GuardState.Blocked => Display(next.Reason, L10n.T("请打开程序检查代理和保护服务。", "Open the app to check your proxy and protection service.", "Откройте приложение для проверки прокси и службы защиты.")),
@@ -976,10 +1003,7 @@ public partial class MainWindow : Window
         Launch.IsEnabled = !_installingUpdate && !_busy && !_blocking && !_confirming && (state is GuardState.Protected or GuardState.Audit) && _state.ClaudeInstalled && !_state.ClaudeRunning;
         Launch.Content = testing ? L10n.T("隔离测试启动", "Test Launch", "Тест-запуск") : L10n.T("启动 Claude", "Launch Claude", "Запустить");
         Launch.Background = Launch.BorderBrush = testing ? AuditBrush : (Brush)FindResource("Accent");
-        Launch.ToolTip = !_state.ClaudeInstalled ? L10n.T(
-                "未检测到 Claude Desktop，安装后保护服务会自动接管；当前已正常保护 Claude Code。",
-                "Claude Desktop not installed yet; the guard service will adopt it automatically once installed. Claude Code protection is active.",
-                "Claude Desktop ещё не установлен; служба защиты автоматически возьмёт его под защиту после установки. Защита Claude Code активна.")
+        Launch.ToolTip = !_state.ClaudeInstalled && _state.RulesOk ? DesktopNotFound
             : _state.ClaudeRunning ? L10n.T("Claude 正在运行。", "Claude is already running.", "Claude уже запущен.")
             : testing ? L10n.T("保护未验证，仅供隔离环境测试。", "Unverified protection; isolated test environment only.", "Защита не подтверждена; только для изолированного теста.")
             : state == GuardState.Protected ? L10n.T("使用专用代理启动 Claude", "Launch Claude through the dedicated proxy", "Запустить Claude через выделенный прокси")
@@ -1094,27 +1118,40 @@ public partial class MainWindow : Window
         DetectLocalProxyButton.IsEnabled = _controller is not null && !_busy;
         RefreshAdaptersButton.IsEnabled = _controller is not null && !_busy && !_refreshingAdapters;
         SaveClient.IsEnabled = SelfTest.IsEnabled = !_busy;
-        bool alreadyInstalled = _serviceInstalled || _state.RulesOk || NeedsDesktopRecovery(_state);
-        bool canInstall = _controller is not null && !_busy && !_blocking && !_updating && !_confirming && _hasLocalInstaller && !alreadyInstalled;
+        RefreshManagedRouteActions();
+        bool disabled = _state.Issue == GuardIssue.ServiceDisabled;
+        bool alreadyInstalled = _serviceInstalled || _state.RulesOk || disabled || NeedsDesktopRecovery(_state);
+        ServiceSetupCard.Visibility = alreadyInstalled ? Visibility.Collapsed : Visibility.Visible;
+        Install.Visibility = alreadyInstalled ? Visibility.Collapsed : Visibility.Visible;
+        bool canInstall = _controller is { ServiceActionPending: false } && !_busy && !_blocking && !_updating && !_confirming && _hasLocalInstaller && !alreadyInstalled;
         Install.IsEnabled = HomeInstallService.IsEnabled = canInstall;
+        ServiceCardNote.Text = disabled
+            ? L10n.T("保护服务已停用。重新启用后，请等待首页确认保护状态再启动 Claude。",
+                "Protection is off. After enabling it, wait for the dashboard to confirm protection before starting Claude.",
+                "Защита отключена. После включения дождитесь подтверждения защиты на главной панели и только затем запускайте Claude.")
+            : alreadyInstalled
+                ? L10n.T("停用服务会解除本程序的网络阻断。客户端、设置和记录会保留，随时可以重新启用。",
+                    "Disabling the service removes this app’s network blocks. You can enable it again without reinstalling or losing settings or history.",
+                    "Отключение службы снимает сетевые блокировки. Приложение, настройки и журнал сохранятся. Службу можно включить снова.")
+                : (string)FindResource("S_ServiceCardNote");
         Install.ToolTip = HomeInstallService.ToolTip = _controller is null
             ? L10n.T("运行已解压的程序后可一键安装后台保护服务。", "Extract and run the app to install the background protection service.", "Распакуйте и запустите приложение для установки фоновой службы.")
-            : alreadyInstalled
-                ? L10n.T("后台保护服务已安装；如需重装或修复请先卸载或运行完整安装包。", "Guard service is already installed. Uninstall first or run the full installer to repair.", "Служба защиты уже установлена. Сначала удалите её или запустите установщик для восстановления.")
-                : !_hasLocalInstaller
+            : !_hasLocalInstaller
                     ? L10n.T("当前目录缺少 Install.ps1，请从完整安装程序或完整便携包安装服务。", "Install.ps1 is not present in this directory. Install the service using the full installer or portable package.", "В текущем каталоге отсутствует Install.ps1. Установите службу через полный установщик или портативный пакет.")
                     : L10n.T("请求管理员权限安装后台保护服务与 WFP 持久阻断规则", "Request administrator permission to install the protection service and persistent WFP rules", "Запросить права администратора для установки службы и правил WFP");
-        bool canUninstall = _controller is not null && !_busy && !_blocking && !_updating && !_confirming && (_state.RulesOk || _serviceInstalled);
-        UninstallService.IsEnabled = canUninstall;
-        UninstallService.ToolTip = canUninstall
-            ? L10n.T(
-                "卸载后台保护服务、WFP 阻断规则与程序安装目录（保留 %LOCALAPPDATA%\\ProxyProtect-Claude 中的个人配置与记录）",
-                "Uninstall the background guard service, WFP blocking rules, and install directory (keeps personal settings and history in %LOCALAPPDATA%\\ProxyProtect-Claude)",
-                "Удалить фоновую службу защиты, правила WFP и каталог программы (настройки и журнал в %LOCALAPPDATA%\\ProxyProtect-Claude сохраняются)")
-            : L10n.T(
-                "当前未检测到已安装的后台保护服务。",
-                "No installed background protection service detected.",
-                "Установленная фоновая служба защиты не обнаружена.");
+        ToggleService.Visibility = alreadyInstalled ? Visibility.Visible : Visibility.Collapsed;
+        bool changing = _changingService || _controller?.ServiceActionPending == true;
+        ToggleService.Content = changing ? L10n.T("正在处理…", "Working…", "Обработка…")
+            : FindResource(disabled ? "S_EnableService" : "S_DisableService");
+        ToggleService.IsEnabled = alreadyInstalled && _controller is not null && !_busy && !_blocking &&
+            !_updating && !_confirming && !_exiting && !_exitPending && !_cleaningOrphans && !changing;
+        ToggleService.ToolTip = disabled
+            ? L10n.T("恢复服务自动启动，并重新检查保护状态。",
+                "Restore automatic startup and check protection again.",
+                "Восстановить автозапуск службы и проверить защиту.")
+            : L10n.T("停用服务并解除本程序的网络阻断，保留客户端、设置和记录。",
+                "Disable the service and remove its network blocks. Keep the app, settings and history.",
+                "Отключить службу и снять её блокировки, сохранив приложение, настройки и журнал.");
         CheckUpdate.IsEnabled = ApplyUpdate.IsEnabled = SidebarUpdateButton.IsEnabled =
             !_updating && !_busy && !_blocking && !_exiting && !_exitPending && !_confirming && !_cleaningOrphans;
         if (!_installingUpdate && _pendingUpdate is { HasUpdate: true } pending)
@@ -1123,8 +1160,9 @@ public partial class MainWindow : Window
         bool canManageClaude = canClean && !_exiting && !_confirming && !_updating;
         UpdateEndClaude.IsEnabled = DetailsEndClaude.IsEnabled = canManageClaude && !_exitPending;
         EndClaude.IsEnabled = canManageClaude && NeedsDesktopRecovery(_state) && (_state.ClaudeRunning || _state.ClaudeCodeRunning);
-        RestartGuard.IsEnabled = canManageClaude && NeedsDesktopRecovery(_state) && !_state.ClaudeRunning && !_state.ClaudeCodeRunning;
-        RouteAction.IsEnabled = _state.Issue == GuardIssue.HttpsProbe || NeedsDesktopRecovery(_state)
+        RestartGuard.IsEnabled = !changing && canManageClaude && NeedsDesktopRecovery(_state) && !_state.ClaudeRunning && !_state.ClaudeCodeRunning;
+        RouteAction.IsEnabled = disabled ? ToggleService.IsEnabled
+            : _state.Issue == GuardIssue.HttpsProbe || NeedsDesktopRecovery(_state)
             ? _controller is not null && !_busy && !_blocking && !_exiting && !_confirming
             : !(_busy && !Block.IsEnabled);
     }
@@ -1354,7 +1392,8 @@ public partial class MainWindow : Window
 
     private void RouteClicked(object sender, RoutedEventArgs e)
     {
-        if (NeedsDesktopRecovery(_state)) RecheckDesktop();
+        if (_state.Issue == GuardIssue.ServiceDisabled) ToggleServiceClicked(sender, e);
+        else if (NeedsDesktopRecovery(_state)) RecheckDesktop();
         else if (!_state.RulesOk) JumpToSettingsCard(ServiceSettingsCard);
         else if (Verified(_state) == GuardState.Blocked && _state.Issue is GuardIssue.PendingConnections or GuardIssue.OffTunnel)
             JumpToHomeCard(CompStatusCard, highlight: true);
@@ -1376,7 +1415,7 @@ public partial class MainWindow : Window
 
     private void JumpToServiceSettingsClicked(object sender, RoutedEventArgs e) => JumpToSettingsCard(ServiceSettingsCard);
 
-    private void JumpToSettingsCard(Border card)
+    private void JumpToSettingsCard(Border card, FrameworkElement? target = null)
     {
         if (_exiting) return;
         SettingsNav.IsChecked = true;
@@ -1384,9 +1423,10 @@ public partial class MainWindow : Window
         {
             if (_exiting || SettingsPage.Visibility != Visibility.Visible) return;
             card.UpdateLayout();
-            double top = card.TranslatePoint(new Point(0, 0), Viewport).Y;
+            double top = (target ?? card).TranslatePoint(new Point(0, 0), Viewport).Y;
             Viewport.ScrollToVerticalOffset(Math.Max(0, Viewport.VerticalOffset + top - 12));
             PulseHighlight(card);
+            target?.Focus();
         });
     }
     private void OpenChecks(object sender, RoutedEventArgs e)
@@ -1433,7 +1473,7 @@ public partial class MainWindow : Window
             Notify(L10n.T("保护状态已变化，请重新检测后启动。", "Protection state changed. Verify again before launching.", "Статус защиты изменился. Повторите проверку перед запуском."));
             return;
         }
-        Run(_controller.LaunchAsync);
+        Run(_controller.LaunchAsync, appLaunch: true);
     }
 
     private void RequestLaunchCode()
@@ -1448,7 +1488,7 @@ public partial class MainWindow : Window
             Notify(L10n.T("保护状态已变化，请重新检测后启动。", "Protection state changed. Verify again before launching.", "Статус защиты изменился. Повторите проверку перед запуском."));
             return;
         }
-        Run(_controller.LaunchClaudeCodeAsync);
+        Run(_controller.LaunchClaudeCodeAsync, appLaunch: true);
     }
 
     private void RequestLaunchBrowser()
@@ -1551,9 +1591,10 @@ public partial class MainWindow : Window
             L10n.T("向 ~/.claude/settings.json 同步固定端口代理与 7 项网络与隐私环境变量。", "Sync fixed-port proxy and 7 network and privacy variables to ~/.claude/settings.json.", "Синхронизация порта прокси и 7 защитных переменных в ~/.claude/settings.json."));
         IdeEnvButton.Content = status.IdeEnvInstalled ? uninstallBtn : installBtn;
 
-        var (wslLabel, wslTone) = !status.WslInstalled ? (L10n.T("未检测到", "Not Found", "Не найдено"), BadgeTone.Muted)
+        var (wslLabel, wslTone) = status.WslUnknown ? (L10n.T("未知", "Unknown", "Нет данных"), BadgeTone.Muted)
+            : !status.WslInstalled ? (L10n.T("未检测到", "Not Found", "Не найдено"), BadgeTone.Muted)
             : status.WslProxyWarning ? (L10n.T("需注意", "Attention", "Внимание"), BadgeTone.Warn)
-            : (L10n.T("正常", "Normal", "Норма"), BadgeTone.Ok);
+            : (L10n.T("出口未核实", "Route unverified", "Маршрут не проверен"), BadgeTone.Info);
         SetBadge(WslIntegrationBadge, WslIntegrationBadgeText, wslLabel, wslTone);
         WslIntegrationDetail.Text = Display(status.WslDetail, L10n.T("未检测到 WSL2。", "WSL2 not detected.", "WSL2 не обнаружена."));
         WslIntegrationDetail.Foreground = status.WslProxyWarning ? WarnInk : (Brush)FindResource("Secondary");
@@ -1906,12 +1947,36 @@ public partial class MainWindow : Window
         catch (Exception) { Notify(L10n.T("无法写入剪贴板，请重试。", "Unable to write to clipboard. Please retry.", "Не удалось записать в буфер обмена.")); }
     }
 
+    private static string DesktopNotFound => L10n.T(
+        "未检测到 Claude Desktop。安装后，保护服务会自动核验。",
+        "Claude Desktop was not found. The service will verify it automatically after installation.",
+        "Claude Desktop не обнаружен. Служба автоматически проверит его после установки.");
+
+    // An unavailable service supplies zero counters, even when Claude is installed.
+    private static (string Label, string Detail)? ProtectionNotice(Dashboard state)
+    {
+        if (state.Issue == GuardIssue.ServiceDisabled)
+            return (L10n.T("保护已停用", "Protection off", "Отключено"),
+                L10n.T("保护服务已停用，程序可能直接联网。", "Protection is off. The app may connect directly.",
+                    "Служба отключена. Приложение может выйти в сеть напрямую."));
+        if (!state.RulesOk && state.CheckedAt is null)
+            return (L10n.T("待检测", "Pending", "Ожидание"),
+                L10n.T("等待保护服务确认阻断规则。", "Waiting for the service to confirm blocking rules.",
+                    "Ожидание подтверждения правил блокировки службой."));
+        if (!state.RulesOk)
+            return (L10n.T("保护待确认", "Unverified", "Не проверено"),
+                L10n.T("尚未确认阻断规则，请检查保护服务。", "Blocking rules are unconfirmed. Check the guard service.",
+                    "Правила блокировки не подтверждены. Проверьте службу защиты."));
+        return null;
+    }
+
     private void UpdateSidebarClaudeCode(Dashboard next)
     {
-        if (!Saved.ProtectClaudeCode)
+        var notice = ProtectionNotice(next);
+        if (notice is not null || !Saved.ProtectClaudeCode)
         {
-            ClaudeCodeStatus.Text = L10n.T("已关闭", "Disabled", "Отключено");
-            ClaudeCodeStatus.ToolTip = L10n.T("已在设置中关闭 Claude Code / CLI 保护", "Claude Code / CLI protection is disabled in Settings", "Защита Claude Code / CLI отключена в настройках");
+            ClaudeCodeStatus.Text = notice?.Label ?? L10n.T("已关闭", "Disabled", "Отключено");
+            ClaudeCodeStatus.ToolTip = notice?.Detail ?? L10n.T("已在设置中关闭 Claude Code / CLI 保护", "Claude Code / CLI protection is disabled in Settings", "Защита Claude Code / CLI отключена в настройках");
             ClaudeCodeStatus.Visibility = Visibility.Visible;
             ClaudeCodeSep.Visibility = Visibility.Collapsed;
             ClaudeCodeInvalidButton.Visibility = Visibility.Collapsed;
@@ -2344,46 +2409,43 @@ public partial class MainWindow : Window
         string cause =
             changedDuringVerify
                 ? L10n.T(
-                    "该文件在签名校验期间发生变化（可能正在更新或被其他进程写入），请待写入完成后点击右上角「刷新状态」复检；目前已被单独阻断",
-                    "This file changed during signature verification (likely updating or being written to); click \"Refresh Status\" once complete. Currently blocked",
-                    "Файл изменился во время проверки подписи (возможно, идёт обновление); нажмите «Обновить статус» после завершения. Сейчас заблокирован")
+                    "文件在校验期间发生变化，请等待写入完成后点击「刷新状态」复检",
+                    "The file changed during verification. Select Refresh Status when the update finishes",
+                    "Файл изменился во время проверки. После обновления нажмите «Обновить статус»")
             : revoked
                 ? L10n.T(
-                    "该文件的签名证书已被吊销或被系统策略明确拒绝，存在安全风险，已被单独阻断",
-                    "Its signing certificate is revoked or explicitly distrusted by system policy and has been blocked",
-                    "Сертификат подписи отозван или явно отклонён системной политикой; файл заблокирован")
+                    "该文件的签名证书已被吊销或被系统策略明确拒绝",
+                    "The signing certificate was revoked or explicitly rejected by system policy",
+                    "Сертификат подписи отозван или отклонён системной политикой")
             : expiredOrUntrusted
                 ? L10n.T(
-                    "该文件的签名证书已过期或未被当前 Windows 证书信任链认可，建议升级到官方最新版，目前已被单独阻断",
-                    "Its signing certificate has expired or is untrusted by Windows; upgrade to the official latest build. Currently blocked",
-                    "Сертификат подписи истёк или не вызывает доверия Windows; обновите до последней официальной версии. Сейчас заблокирован")
+                    "该文件的签名证书已过期或不受 Windows 信任，建议升级到官方最新版",
+                    "The certificate has expired or is not trusted by Windows. Install the latest official version",
+                    "Срок действия сертификата истёк или Windows ему не доверяет. Установите последнюю официальную версию")
             : hashMismatch
                 ? L10n.T(
-                    "该文件未通过签名完整性校验（常见于旧版下载/写入受损、旧包签名瑕疵或曾被修改），已被单独阻断",
-                    "Integrity verification failed (common with corrupted downloads, old package quirks, or modified binaries); this copy is blocked",
-                    "Нарушена целостность подписи (повреждённая загрузка, дефект старого пакета или изменение файла); копия заблокирована")
+                    "文件未通过完整性校验，可能已损坏或被修改",
+                    "The integrity check failed. The file may be damaged or modified",
+                    "Проверка целостности не пройдена. Возможно, файл повреждён или изменён")
             : unsigned
                 ? L10n.T(
-                    "该文件未包含有效数字签名，已被单独阻断",
-                    "This file has no valid digital signature and has been blocked",
-                    "Файл не содержит действительной цифровой подписи и заблокирован")
+                    "该文件缺少有效的数字签名",
+                    "This file has no valid digital signature",
+                    "У файла нет действительной цифровой подписи")
             : wrongSigner
                 ? L10n.T(
-                    "该文件并非由 Anthropic, PBC 官方签发，已被单独阻断",
-                    "This file is not signed by Anthropic, PBC and has been blocked",
-                    "Файл подписан не Anthropic, PBC и заблокирован")
+                    "文件签名与 Anthropic, PBC 不匹配",
+                    "The file signature does not match Anthropic, PBC",
+                    "Подпись файла не соответствует Anthropic, PBC")
             : L10n.T(
-                "该文件未通过 Windows 官方签名校验，已被单独阻断",
-                "This file failed official Windows signature verification and has been blocked",
-                "Файл не прошёл официальную проверку подписи Windows и заблокирован");
+                "该文件未通过 Windows 签名校验",
+                "Windows could not verify the file signature",
+                "Windows не удалось проверить подпись файла");
 
         string suffix = validCount > 0
-            ? L10n.T("；其余已验签副本不受影响。", "; other verified copies remain unaffected.", "; остальные проверенные копии не затронуты.")
-            : L10n.T("，请先修复或重装官方版本。", ". Repair or reinstall the official build first.", ". Сначала восстановите или переустановите официальную сборку.");
-        string explanation = L10n.T(
-            "为什么会阻断：为防止伪造或受损的同名 claude.exe 绕过联网限制，仅放行通过 Anthropic, PBC 官方数字签名且文件完整的副本。",
-            "Why blocked: to prevent spoofed or corrupted claude.exe binaries from bypassing network restrictions, only intact binaries signed by Anthropic, PBC are allowed. ",
-            "Почему заблокирован: для защиты от поддельных или повреждённых claude.exe разрешаются только целостные файлы с подписью Anthropic, PBC. ") + cause + suffix;
+            ? L10n.T("。请使用已通过签名校验的副本。", ". Use a verified copy.", ". Используйте проверенную копию.")
+            : L10n.T("。请先修复或重装官方版本。", ". Repair or reinstall the official build first.", ". Сначала восстановите или переустановите официальную сборку.");
+        string explanation = cause + suffix;
 
         string uninstallOld = L10n.T("卸载旧版", "Uninstall Old", "Удалить старую");
         string reinstallOver = L10n.T("重装覆盖", "Reinstall", "Переустановить");
@@ -2476,9 +2538,9 @@ public partial class MainWindow : Window
                     return new ClaudeCodeRowItem(b.Path, title, L10n.T("已验签", "Verified", "Проверено"), "", Visibility.Collapsed,
                         "#F5F9FA", "#E3ECEE", "#DCF6EE", "#066A55",
                         Visibility.Collapsed, "", "", "", "", Visibility.Collapsed, "", "", Visibility.Collapsed);
-                string detail = Display(b.Detail, L10n.T("未通过 Anthropic 官方签名校验，已阻断联网。", "Failed official Anthropic signature check; network blocked.", "Подпись Anthropic не подтверждена; доступ в сеть заблокирован."));
+                string detail = Display(b.Detail, L10n.T("未通过 Anthropic 官方签名校验。", "Anthropic signature verification failed.", "Подпись Anthropic не подтверждена."));
                 var (explanation, advice, cmd1Label, cmd1, cmd2Label, cmd2) = BuildClaudeCodeAdvice(b, validCount);
-                return new ClaudeCodeRowItem(b.Path, title, L10n.T("签名异常 · 已阻断", "Invalid · Blocked", "Ошибка · Блок"), detail, Visibility.Visible,
+                return new ClaudeCodeRowItem(b.Path, title, L10n.T("签名异常", "Invalid signature", "Ошибка подписи"), detail, Visibility.Visible,
                     "#FEF2F0", "#F4C7BF", "#FEE2DD", "#A82E22",
                     Visibility.Visible, explanation, advice,
                     cmd1Label, cmd1, string.IsNullOrEmpty(cmd1) ? Visibility.Collapsed : Visibility.Visible,
@@ -2489,7 +2551,8 @@ public partial class MainWindow : Window
             ClaudeCodeList.ItemsSource = items;
         if (ConnClaudeCodeList.ItemsSource is not ClaudeCodeRowItem[] prevConn || !prevConn.SequenceEqual(items))
             ConnClaudeCodeList.ItemsSource = items;
-        ClaudeCodeList.Visibility = ConnClaudeCodeList.Visibility = Visibility.Visible;
+        ClaudeCodeList.Visibility = Visibility.Visible;
+        ConnClaudeCodeList.Visibility = _state.RulesOk ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RefreshClaudeCodeClicked(object sender, RoutedEventArgs e)
@@ -2569,28 +2632,28 @@ public partial class MainWindow : Window
         int invalid = discovered.Count - valid;
         return invalid > 0
             ? L10n.T(
-                $"共发现 {discovered.Count} 个 claude.exe：已验签放行 {valid} 个，签名异常已阻断 {invalid} 个（异常项已置顶）。",
-                $"Found {discovered.Count} claude.exe binary(ies): {valid} verified & allowed, {invalid} invalid & blocked (pinned at top).",
-                $"Найдено claude.exe: {discovered.Count} — проверено и разрешено {valid}, с ошибкой подписи заблокировано {invalid} (показаны сверху).")
+                $"共发现 {discovered.Count} 个 claude.exe，签名通过 {valid} 个，异常 {invalid} 个（异常项已置顶）。",
+                $"Found {discovered.Count} copies of claude.exe. Verified signatures on {valid}. Invalid signatures appear first ({invalid}).",
+                $"Найдено файлов claude.exe — {discovered.Count}. Подпись проверена у {valid}. Файлы с ошибками ({invalid}) показаны сверху.")
             : L10n.T(
-                $"共发现 {discovered.Count} 个 claude.exe：已验签放行 {valid} 个，均通过 Anthropic 官方签名校验。",
-                $"Found {discovered.Count} claude.exe binary(ies): all {valid} passed Anthropic signature verification.",
-                $"Найдено claude.exe: {discovered.Count} — все {valid} прошли официальную проверку подписи Anthropic.");
+                $"发现的 {valid} 个 claude.exe 均通过 Anthropic 官方签名校验。",
+                $"All detected copies of claude.exe ({valid}) passed Anthropic signature verification.",
+                $"Все найденные файлы claude.exe ({valid}) прошли проверку подписи Anthropic.");
     }
     private void BlockClicked(object sender, RoutedEventArgs e) => ToggleBlock();
 
     private void ToggleBlock()
     {
         if (!Block.IsEnabled || _controller is null) return;
-        if (Verified(_state) == GuardState.Manual) Run(_controller.ResumeAsync);
+        if (Verified(_state) == GuardState.Manual) Run(_controller.ResumeAsync, interrupt: _launchingApp);
         else Run(_controller.BlockAsync, interrupt: true);
     }
 
-    private async void Run(Func<Task<string>> operation, bool interrupt = false)
+    private async void Run(Func<Task<string>> operation, bool interrupt = false, bool appLaunch = false)
     {
         if (_controller is null || _exiting || (interrupt ? _blocking : _busy)) return;
         if (interrupt) _blocking = true;
-        else _busy = true;
+        else { _busy = true; _launchingApp = appLaunch; }
         UpdateActions();
         try
         {
@@ -2608,7 +2671,7 @@ public partial class MainWindow : Window
         finally
         {
             if (interrupt) _blocking = false;
-            else _busy = false;
+            else { _busy = false; _launchingApp = false; }
             if (!_exiting)
             {
                 UpdateActions();
@@ -2630,7 +2693,6 @@ public partial class MainWindow : Window
             if (_serviceInstalled != installed)
             {
                 _serviceInstalled = installed;
-                ServiceSetupCard.Visibility = (_state.RulesOk || _serviceInstalled || NeedsDesktopRecovery(_state)) ? Visibility.Collapsed : Visibility.Visible;
                 UpdateActions();
             }
         }
@@ -2648,52 +2710,32 @@ public partial class MainWindow : Window
                 "Installation requires administrator rights. The service applies persistent network restrictions to Claude and the dedicated proxy for all users. Your exit settings determine whether the rules stay active when you quit.\n\nThe service automatically checks the Anthropic digital signature on Claude Desktop and protects verified builds. After installation, exit the portable app from the system tray and open the installed app from the Start menu.\n\nInstall the guard service?",
                 "Для установки нужны права администратора. Служба установит постоянные сетевые ограничения для Claude и выделенного прокси для всех пользователей. Действие правил после выхода зависит от настроек.\n\nСлужба автоматически проверит цифровую подпись Anthropic у Claude Desktop и возьмёт проверенную версию под защиту. После установки закройте портативную версию через трей и запустите установленную версию из меню «Пуск».\n\nУстановить службу защиты?"),
             L10n.T("安装保护服务", "Install Guard Service", "Установка службы защиты"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-            Run(async () =>
-            {
-                string result = await controller.InstallAsync();
-                RefreshServiceInstalledState();
-                return result;
-            });
+            RunServiceOperation(controller.InstallAsync);
     }
 
-    private void UninstallClicked(object sender, RoutedEventArgs e)
+    private void ToggleServiceClicked(object sender, RoutedEventArgs e)
     {
-        if (_controller is null || _exiting || _busy || _blocking || _updating || _confirming) return;
-        var controller = _controller;
-        _confirming = true;
-        UpdateActions();
-        try
+        if (_controller is not { } controller || !ToggleService.IsEnabled || _confirming || _exiting) return;
+        bool enable = _state.Issue == GuardIssue.ServiceDisabled;
+        string? title = ToggleService.Content.ToString();
+        RunServiceOperation(() => ConfirmServiceChangeAsync(controller, enable, title));
+    }
+
+    private void RunServiceOperation(Func<Task<string>> operation)
+    {
+        Run(async () =>
         {
-            bool hasSetup = controller.HasSetupUninstaller();
-            string prompt = hasSetup
-                ? L10n.T(
-                    "将启动 ProxyProtect-Claude 卸载程序以移除后台保护服务、Windows WFP 阻断规则与安装目录（您的个人配置和保护记录仍会保留在 %LOCALAPPDATA%\\ProxyProtect-Claude）。\n\n卸载前请先完全退出 Claude Desktop；确认后当前窗口将自动关闭。确认卸载保护服务？",
-                    "This will launch the ProxyProtect-Claude uninstaller to remove the background guard service, Windows WFP block rules, and install folder (your personal settings and logs remain in %LOCALAPPDATA%\\ProxyProtect-Claude).\n\nQuit Claude Desktop completely first. This window will close automatically once the uninstaller starts. Continue?",
-                    "Будет запущена программа удаления ProxyProtect-Claude для удаления фоновой службы, правил WFP и каталога установки (личные настройки и журнал останутся в %LOCALAPPDATA%\\ProxyProtect-Claude).\n\nСначала полностью закройте Claude Desktop; после подтверждения окно закроется автоматически. Продолжить?")
-                : L10n.T(
-                    "将请求管理员权限停止并移除 ProxyProtectClaude 后台服务、Windows WFP 持久阻断规则与安装目录（保留 %LOCALAPPDATA%\\ProxyProtect-Claude 中的个人配置与保护记录）。\n\n卸载前请先完全退出 Claude Desktop；确认后当前窗口将自动关闭。确认卸载保护服务？",
-                    "Administrator privileges will be requested to stop and remove the ProxyProtectClaude service, persistent Windows WFP block rules, and install folder (keeping your personal settings and history in %LOCALAPPDATA%\\ProxyProtect-Claude).\n\nQuit Claude Desktop completely first. This window will close automatically once uninstallation begins. Continue?",
-                    "Потребуются права администратора для остановки и удаления службы ProxyProtectClaude, постоянных правил WFP и каталога установки (настройки и журнал в %LOCALAPPDATA%\\ProxyProtect-Claude сохранятся).\n\nСначала полностью закройте Claude Desktop; после подтверждения окно закроется автоматически. Продолжить?");
-            string title = L10n.T("卸载保护服务", "Uninstall Guard Service", "Удаление службы защиты");
-            if (MessageBox.Show(this, prompt, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-                return;
-            var (started, message) = controller.StartUninstallService();
-            if (started)
+            _changingService = true;
+            UpdateTrayLabels();
+            UpdateActions();
+            try { return await operation(); }
+            finally
             {
-                ShutdownClient();
-                return;
+                _changingService = false;
+                UpdateTrayLabels();
+                RefreshServiceInstalledState();
             }
-            RefreshServiceInstalledState();
-            Notify(message);
-        }
-        finally
-        {
-            if (!_exiting)
-            {
-                _confirming = false;
-                UpdateActions();
-            }
-        }
+        });
     }
 
     private void Browse(object sender, RoutedEventArgs e)
@@ -2930,6 +2972,148 @@ public partial class MainWindow : Window
         }
     }
 
+    private System.Threading.CancellationTokenSource? _managedRouteCheck;
+    private Settings? _managedRouteSettings;
+    private bool CanInspectManagedRoute => _controller != null && _managedRouteCheck == null &&
+        !_busy && !_blocking && !_confirming && !_exiting && !_exitPending && !_updating;
+
+    private static bool LiveRouteReady(Dashboard state) =>
+        ConnectionEvidence.Ready(state) && state.TunnelPort is >= 30000 and <= 46000;
+
+    private string? _managedRouteReport;
+
+    private void RefreshManagedRouteActions()
+    {
+        var settings = BaseSettings;
+        bool compatible = settings.Client == "v2rayN" && !settings.SyncDesktopProxyPolicy;
+        DesktopIngressCheck.IsEnabled = CanInspectManagedRoute && (settings.DesktopIngress || compatible);
+        SyncDesktopProxyPolicyCheck.IsEnabled = !settings.DesktopIngress;
+        int route = _controller?.Current.DesktopIngressPort ?? 0;
+        DesktopIngressStatus.Text = settings.DesktopIngress
+            ? route > 0
+                ? L10n.T($"专用入口就绪 · 127.0.0.1:{route} · 请从仪表盘启动",
+                    $"Route ready · 127.0.0.1:{route} · Launch from dashboard",
+                    $"Маршрут готов · 127.0.0.1:{route} · Запускайте с главной страницы")
+                : L10n.T("专用入口尚未就绪，请查看仪表盘。", "Route pending. Check the dashboard.", "Маршрут пока не готов. Проверьте главную страницу.")
+            : compatible ? "" : L10n.T("请先保存 v2rayN 并关闭同步 Desktop 代理策略。",
+                "Save v2rayN and disable Desktop proxy policy sync first.",
+                "Сохраните v2rayN и отключите синхронизацию политики прокси Desktop.");
+        DesktopIngressStatus.Visibility = DesktopIngressStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ManagedRouteButton.IsEnabled = ManagedRouteTestButton.IsEnabled = CanInspectManagedRoute;
+        bool liveReady = _controller is not null && LiveRouteReady(_state);
+        ManagedRouteLiveButton.IsEnabled = CanInspectManagedRoute && liveReady;
+        ManagedRouteLiveButton.ToolTip = liveReady ? null : FindResource("S_ManagedRouteLiveRequires");
+        ManagedRouteCancel.Visibility = _managedRouteCheck is { IsCancellationRequested: false }
+            ? Visibility.Visible : Visibility.Collapsed;
+        ManagedRouteCopy.Visibility = _managedRouteReport != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ClearManagedRouteCheck()
+    {
+        _managedRouteSettings = null;
+        _managedRouteReport = null;
+        // Wait until the child has exited before enabling a new run.
+        _managedRouteCheck?.Cancel();
+        if (_exiting) return;
+        ManagedRouteResults.Visibility = Visibility.Collapsed;
+        ManagedRouteDetails.ItemsSource = null;
+        RefreshManagedRouteActions();
+    }
+
+    private void CancelManagedRoute(object sender, RoutedEventArgs e) => ClearManagedRouteCheck();
+
+    private void CopyManagedRoute(object sender, RoutedEventArgs e)
+    {
+        if (_managedRouteReport == null) return;
+        try
+        {
+            Clipboard.SetText(_managedRouteReport);
+            Notify(L10n.T("已复制检查报告。", "Report copied.", "Отчёт скопирован."));
+        }
+        catch (Exception) { Notify(L10n.T("无法写入剪贴板，请重试。", "Unable to write to clipboard. Please retry.", "Не удалось записать в буфер обмена.")); }
+    }
+
+    private async void InspectManagedRoute(object sender, RoutedEventArgs e)
+    {
+        if (!CanInspectManagedRoute || _controller is not { } controller) return;
+        bool selfTest = ReferenceEquals(sender, ManagedRouteTestButton);
+        bool liveTest = ReferenceEquals(sender, ManagedRouteLiveButton);
+        var settings = Saved;
+        var before = controller.Current;
+        if (liveTest)
+        {
+            if (!LiveRouteReady(before)) return;
+            _confirming = true;
+            UpdateActions();
+            try
+            {
+                if (MessageBox.Show(this, (string)FindResource("S_ManagedRouteLiveConfirm"),
+                    (string)FindResource("S_ManagedRouteLive"), MessageBoxButton.YesNo,
+                    MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            }
+            finally { _confirming = false; if (!_exiting) UpdateActions(); }
+
+            // The notification loop can renew or replace the channel during the dialog.
+            if (!CanInspectManagedRoute) return;
+            var current = controller.Current;
+            if (settings != Saved || !before.SameSystemRouteAs(current) || !LiveRouteReady(current))
+            {
+                Notify((string)FindResource("S_ManagedRouteLiveChanged"));
+                return;
+            }
+        }
+        using var request = new System.Threading.CancellationTokenSource();
+        _managedRouteCheck = request;
+        _managedRouteSettings = settings;
+        _managedRouteReport = null;
+        RefreshManagedRouteActions();
+        ManagedRouteSummary.Text = (string)FindResource(liveTest ? "S_ManagedRouteLiveTesting"
+            : selfTest ? "S_ManagedRouteTesting" : "S_ManagedRouteRunning");
+        ManagedRouteDetails.ItemsSource = null;
+        ManagedRouteResults.Visibility = Visibility.Visible;
+        try
+        {
+            var token = request.Token;
+            string summary;
+            string[] details;
+            if (selfTest || liveTest)
+            {
+                var report = liveTest ? await controller.TestLiveRouteAsync(token)
+                    : await Task.Run(() => controller.TestSystemRouteAsync(token), token);
+                summary = report.Summary;
+                details = report.Details;
+            }
+            else
+            {
+                var report = await Task.Run(() => controller.InspectSystemRouteAsync(settings, token), token);
+                summary = report.Summary;
+                details = report.Details;
+            }
+            if (request.IsCancellationRequested || _exiting) return;
+            var latest = controller.Current;
+            if (settings != Saved || !before.SameSystemRouteAs(latest) || (liveTest && !LiveRouteReady(latest)))
+            {
+                ClearManagedRouteCheck();
+                return;
+            }
+            ManagedRouteSummary.Text = summary;
+            ManagedRouteDetails.ItemsSource = details;
+            _managedRouteReport = string.Join(Environment.NewLine,
+                [$"ProxyProtect-Claude {typeof(MainWindow).Assembly.GetName().Version} · {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}",
+                 summary, .. details]);
+        }
+        catch (Exception)
+        {
+            if (!_exiting && !request.IsCancellationRequested)
+                ManagedRouteSummary.Text = (string)FindResource("S_ManagedRouteFailed");
+        }
+        finally
+        {
+            if (ReferenceEquals(request, _managedRouteCheck)) _managedRouteCheck = null;
+            if (!_exiting) RefreshManagedRouteActions();
+        }
+    }
+
     private void SaveProxy(object sender, RoutedEventArgs e)
     {
         if (_controller is null) return;
@@ -3037,6 +3221,17 @@ public partial class MainWindow : Window
                     bool refreshCode = _queuedRefreshCode;
                     _queuedRefreshCode = false;
                     lastResult = await _controller.SaveAsync(target);
+                    // A rejected port change must not leave an empty or stale value on screen.
+                    // The user may already be editing a different value while SaveAsync runs.
+                    int savedPort = _controller.Settings.FixedPort;
+                    if (!_hasQueuedSave && !_exiting && savedPort != target.FixedPort &&
+                        FixedPortBox.Text == (target.FixedPort > 0 ? target.FixedPort.ToString() : ""))
+                    {
+                        bool wasLoading = _loading;
+                        _loading = true;
+                        try { FixedPortBox.Text = savedPort > 0 ? savedPort.ToString() : ""; }
+                        finally { _loading = wasLoading; }
+                    }
                     if (refreshCode && !_exiting)
                     {
                         _syncedCodeCounts = null;
@@ -3047,7 +3242,13 @@ public partial class MainWindow : Window
             }
             finally
             {
-                if (!_hasQueuedSave) _savingSettings = null;
+                if (!_hasQueuedSave)
+                {
+                    _savingSettings = null;
+                    DesktopIngressCheck.IsChecked = _controller.Settings.DesktopIngress;
+                    SyncDesktopProxyPolicyCheck.IsChecked = _controller.Settings.SyncDesktopProxyPolicy;
+                    RefreshManagedRouteActions();
+                }
             }
             return lastResult;
         });
@@ -3058,6 +3259,7 @@ public partial class MainWindow : Window
         if (_loading || _controller is null || _exiting) return;
         var current = BaseSettings;
         Settings next = sender == BootGuardCheck ? current with { BootGuard = BootGuardCheck.IsChecked == true, QueryIp = true }
+            : sender == DesktopIngressCheck ? current with { DesktopIngress = DesktopIngressCheck.IsChecked == true, QueryIp = true }
             : sender == SyncDesktopProxyPolicyCheck ? current with { SyncDesktopProxyPolicy = SyncDesktopProxyPolicyCheck.IsChecked == true, QueryIp = true }
             : sender == ProtectClaudeCode ? current with { ProtectClaudeCode = ProtectClaudeCode.IsChecked == true, QueryIp = true }
             : sender == AutoStart ? current with { AutoStart = AutoStart.IsChecked == true, QueryIp = true }
@@ -3379,6 +3581,7 @@ public partial class MainWindow : Window
         UpdateActions();
         try
         {
+            await Task.Run(controller.EnsureThirdPartyAppsClosed);
             var confirmed = await ScanUpdateProcessesAsync();
             if (!ConfirmUpdate(update, confirmed, downloaded: false))
             {
@@ -3397,6 +3600,7 @@ public partial class MainWindow : Window
                     if (p.Percent is double pct) UpdateProgress.Value = Math.Clamp(pct, 0, 100);
                 }));
             downloading = false;
+            await Task.Run(controller.EnsureThirdPartyAppsClosed);
             if (!CanContinueUpdate() || !await CloseClaudeForUpdateAsync(controller, update, confirmed))
             {
                 UpdateStatus.Text = L10n.T("已取消安装。", "Installation cancelled.", "Установка отменена.");
@@ -3505,7 +3709,9 @@ public partial class MainWindow : Window
             }
         }
         UpdateConnectionOverview(_state, snapshot);
-        ConnCountLabel.Text = L10n.T($"共 {snapshot.Rows.Count} 条", $"{snapshot.Rows.Count} total", $"Всего: {snapshot.Rows.Count}");
+        ConnCountLabel.Text = snapshot.Available
+            ? L10n.T($"共 {snapshot.Rows.Count} 条", $"{snapshot.Rows.Count} total", $"Всего: {snapshot.Rows.Count}")
+            : L10n.T("数据不可用", "Unavailable", "Нет данных");
         ConnSummary.Text = snapshot.Summary;
         ConnIpv6.Text = snapshot.IPv6Summary;
         var items = snapshot.Rows.Select(row =>
@@ -3519,7 +3725,7 @@ public partial class MainWindow : Window
         }).ToArray();
         if (ConnectionList.ItemsSource is not ConnRowItem[] previous || !previous.SequenceEqual(items))
             ConnectionList.ItemsSource = items;
-        NoConnections.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoConnections.Visibility = snapshot.Available && items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var drops = (snapshot.RecentDrops ?? Array.Empty<WfpDropEvent>()).Select(ev =>
         {
@@ -3537,7 +3743,8 @@ public partial class MainWindow : Window
         }).ToArray();
         if (DropEventList.ItemsSource is not DropRowItem[] prevDrops || !prevDrops.SequenceEqual(drops))
             DropEventList.ItemsSource = drops;
-        NoDrops.Visibility = drops.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoDrops.Visibility = drops.Length == 0 && snapshot.EventsSubscribed && snapshot.RecentDrops is not null
+            ? Visibility.Visible : Visibility.Collapsed;
 
         var childAlerts = snapshot.ChildAlerts ?? Array.Empty<ChildConnectionAlert>();
         var childItems = childAlerts.Select(c =>
@@ -3560,7 +3767,9 @@ public partial class MainWindow : Window
             ChildLeakList.ItemsSource = childItems;
         int highRiskCount = childAlerts.Count(c => c.HighRisk);
         bool hasChildLeaks = childItems.Length > 0;
-        ChildLeakOkBanner.Visibility = hasChildLeaks ? Visibility.Collapsed : Visibility.Visible;
+        bool childrenChecked = snapshot.Available && snapshot.ChildAlerts is not null &&
+            (_state.ClaudeRunning || _state.ClaudeCodeRunning);
+        ChildLeakOkBanner.Visibility = !hasChildLeaks && childrenChecked ? Visibility.Visible : Visibility.Collapsed;
         ChildLeakList.Visibility = hasChildLeaks ? Visibility.Visible : Visibility.Collapsed;
         SetGuideToggleVisibility(ChildLeakGuideToggle, hasChildLeaks);
         if (highRiskCount > 0)
@@ -3571,8 +3780,10 @@ public partial class MainWindow : Window
                 BadgeTone.Error);
         else if (hasChildLeaks)
             SetBadge(ChildLeakBadge, ChildLeakBadgeText, L10n.T($"第三方外连 {childItems.Length} 个", $"{childItems.Length} Third-Party", $"Сторонних: {childItems.Length}"), BadgeTone.Info);
+        else if (childrenChecked)
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText, L10n.T("未发现外连", "None observed", "Не обнаружено"), BadgeTone.Ok);
         else
-            SetBadge(ChildLeakBadge, ChildLeakBadgeText, L10n.T("未发现派生外网", "No Child Leaks", "Утечек нет"), BadgeTone.Ok);
+            SetBadge(ChildLeakBadge, ChildLeakBadgeText, L10n.T("待观测", "Awaiting data", "Нет данных"), BadgeTone.Muted);
     }
 
     private static void SetGuideToggleVisibility(System.Windows.Controls.Primitives.ToggleButton toggle, bool visible)
@@ -3609,19 +3820,42 @@ public partial class MainWindow : Window
     {
         bool portReady = next.TunnelOk && next.TunnelPort is >= 30000 and <= 46000;
 
-        if (next.ClaudeRunning)
+        // Reevaluate on every sample, even when the guard state and its artwork stay unchanged.
+        bool desktopIdle = false;
+        if (ConnectionEvidence.Ready(next))
         {
-            SetBadge(CompDesktopBadge, CompDesktopBadgeText, L10n.T("运行中", "Running", "Запущен"), BadgeTone.Ok);
-            CompDesktopDetail.Text = next.TunnelOk
+            var live = _controller is null ? null : liveSnapshot;
+            var banner = ConnectionEvidence.Banner(next, live, out desktopIdle);
+            Headline.Text = banner.Title;
+            Reason.Text = banner.Detail;
+            if (live is not null) Connection.Text = live.Summary;
+        }
+        DesktopPathCheck.Visibility = desktopIdle ? Visibility.Visible : Visibility.Collapsed;
+        RouteAction.Visibility = desktopIdle ? Visibility.Collapsed : Visibility.Visible;
+
+        var notice = ProtectionNotice(next);
+        ConnClaudeCodeList.Visibility = notice is null && _claudeCodeBinaries.Count != 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (notice is { } desktopNotice)
+        {
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, desktopNotice.Label, BadgeTone.Warn);
+            CompDesktopDetail.Text = desktopNotice.Detail;
+        }
+        else if (next.ClaudeRunning)
+        {
+            bool confirmed = next.RulesOk && next.ProcessOk;
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, L10n.T("运行中", "Running", "Запущен"), confirmed ? BadgeTone.Ok : BadgeTone.Warn);
+            CompDesktopDetail.Text = !confirmed
+                ? L10n.T("应用正在运行，尚未确认身份或系统规则。", "App running. Identity or WFP rules remain unverified.",
+                    "Приложение запущено. Подлинность или правила WFP ещё не подтверждены.")
+                : next.TunnelOk
                 ? L10n.T("已纳入 WFP 约束，流量仅允许访问专用回环端口。", "Enforced by WFP; traffic is restricted to the dedicated loopback port.", "Под контролем WFP; трафик разрешён только на выделенный loopback-порт.")
                 : L10n.T("正在运行，受本机阻断规则约束。", "Running under local firewall block rules.", "Запущен под действием локальных правил блокировки.");
         }
-        else if (!next.ClaudeInstalled && (next.RulesOk || _controller is not null))
+        else if (!next.ClaudeInstalled && next.RulesOk)
         {
-            SetBadge(CompDesktopBadge, CompDesktopBadgeText, L10n.T("未安装", "Not Installed", "Не уст."), next.RulesOk ? BadgeTone.Info : BadgeTone.Muted);
-            CompDesktopDetail.Text = next.RulesOk
-                ? L10n.T("未安装 · 安装后自动接管（WFP 预保护已激活，当前已正常保护 Claude Code）。", "Not installed · Auto-adopt active (WFP pre-protection is enabled; Claude Code protection is active).", "Не установлен · Автозахват активен (предзащита WFP включена; защита Claude Code работает).")
-                : L10n.T("未安装 · 安装后自动接管。请先确认系统保护服务。", "Not installed · Auto-adopt ready. Verify the system guard service first.", "Не установлен · Автозахват готов. Сначала проверьте службу защиты.");
+            SetBadge(CompDesktopBadge, CompDesktopBadgeText, L10n.T("未安装", "Not Installed", "Не уст."), BadgeTone.Info);
+            CompDesktopDetail.Text = DesktopNotFound;
         }
         else if (next.CheckedAt is null)
         {
@@ -3636,10 +3870,22 @@ public partial class MainWindow : Window
                 : L10n.T("未运行，请先确认系统保护服务。", "Not running. Verify the system guard service first.", "Не запущен. Сначала проверьте системную службу защиты.");
         }
 
-        if (!Saved.ProtectClaudeCode)
+        if (notice is { } codeNotice)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, codeNotice.Label, BadgeTone.Warn);
+            CompCodeDetail.Text = codeNotice.Detail;
+        }
+        else if (!Saved.ProtectClaudeCode)
         {
             SetBadge(CompCodeBadge, CompCodeBadgeText, L10n.T("已关闭", "Disabled", "Отключено"), BadgeTone.Muted);
             CompCodeDetail.Text = L10n.T("已在设置中关闭 Claude Code / CLI 保护放行。", "Claude Code / CLI protection is disabled in Settings.", "Защита Claude Code / CLI отключена в Настройках.");
+        }
+        else if (next.ClaudeCodeRunning && next.ClaudeCodeAllowed == 0 && next.ClaudeCodeInvalid == 0)
+        {
+            SetBadge(CompCodeBadge, CompCodeBadgeText, L10n.T("待核验", "Unverified", "Не проверено"), BadgeTone.Warn);
+            CompCodeDetail.Text = L10n.T("检测到 Claude Code 进程，保护服务尚未确认其路径。",
+                "Claude Code is running. The service has not confirmed its path.",
+                "Claude Code запущен. Служба ещё не подтвердила путь к нему.");
         }
         else if (next.ClaudeCodeRunning)
         {
@@ -3709,7 +3955,7 @@ public partial class MainWindow : Window
                 ? next.HygieneAlert
                 : orphanCount > 0
                     ? L10n.T($"检测到 {orphanCount} 个残留 Claude 后台进程，建议立即清理。", $"Detected {orphanCount} orphan Claude background process(es); clean immediately.", $"Обнаружено зависших фоновых процессов Claude: {orphanCount}; рекомендуется очистка.")
-                    : L10n.T("未检测到残留 Claude 后台孤儿进程。", "No orphan Claude background processes detected.", "Зависшие фоновые процессы Claude не обнаружены.");
+                    : L10n.T("等待检查 Claude 后台进程。", "Waiting for the background process check.", "Ожидание проверки фоновых процессов Claude.");
         SetBadge(ConnEventsBadge, ConnEventsBadgeText,
             eventsSubscribed ? L10n.T("内核实时订阅已启用", "Kernel Events: Active", "События ядра: Активно") : L10n.T("内核实时订阅：未订阅", "Kernel Events: Off", "События ядра: Выкл."),
             eventsSubscribed ? BadgeTone.Ok : BadgeTone.Muted);
@@ -3717,7 +3963,9 @@ public partial class MainWindow : Window
             bootGuardActive ? L10n.T("开机保护已启用", "Boot Guard: On", "Защита при старте: Вкл.") : L10n.T("开机保护未启用", "Boot Guard: Off", "Защита при старте: Выкл."),
             bootGuardActive ? BadgeTone.Ok : BadgeTone.Muted);
         SetBadge(ConnDropsBadge, ConnDropsBadgeText,
-            L10n.T($"累计拦截 {totalDrops} 次", $"Blocked {totalDrops} total", $"Блокировок: {totalDrops}"),
+            !eventsSubscribed && totalDrops == 0
+                ? L10n.T("暂无拦截数据", "No drop data", "Нет данных о блокировках")
+                : L10n.T($"累计拦截 {totalDrops} 次", $"Blocked {totalDrops} total", $"Блокировок: {totalDrops}"),
             totalDrops > 0 ? BadgeTone.Warn : BadgeTone.Muted);
         ConnHygieneText.Text = hygieneSummary;
         if (orphanCount > 0)
@@ -3920,12 +4168,41 @@ public partial class MainWindow : Window
             double.TryParse(tab[(at + 1)..], out scrollOffset);
             tab = tab[..at];
         }
-        if (tab is "0-update" or "0-closed" or "2-update")
+        if (tab is "0-store" or "0-dual" or "0-ready" or "0-idle")
+        {
+            _tabs[0].IsChecked = true;
+            bool observed = tab is "0-store" or "0-dual";
+            Update(_state with
+            {
+                State = GuardState.Protected, ProcessOk = true, RulesOk = true, TunnelOk = true,
+                ClaudeInstalled = true, ClaudeRunning = tab != "0-ready", StoreDesktopVerified = tab != "0-idle", TunnelPort = 34567,
+                ProtectedConnectionObserved = observed, DesktopConnectionObserved = observed, ClaudeCodeRunning = false,
+                Connection = !observed ? L10n.T("暂无应用连接", "No app connections", "Пока нет соединений")
+                    : L10n.T("Claude 至专用端口 2 条。", "2 Claude connections to the dedicated port.", "Соединений Claude с выделенным портом — 2."),
+                DirectDesktopVerified = tab is "0-dual" or "0-idle", CheckedAt = DateTime.Now,
+                Reason = L10n.T("当前节点、专用通道与系统规则已通过检查。", "Active node, dedicated tunnel, and WFP rules verified.",
+                    "Узел, выделенный туннель и правила WFP проверены.")
+            });
+        }
+        else if (tab is "0-disabled" or "4-disabled" or "4-installed")
+        {
+            _serviceInstalled = true;
+            _tabs[tab == "0-disabled" ? 0 : 4].IsChecked = true;
+            Update(tab == "4-installed" ? _state : _state with
+            {
+                Issue = GuardIssue.ServiceDisabled,
+                Reason = DesktopController.ServiceDisabledReason
+            });
+            ToggleService.IsEnabled = RouteAction.IsEnabled = true;
+        }
+        else if (tab is "0-update" or "0-closed" or "2-update" or "0-pending")
         {
             Update(_state with
             {
-                State = GuardState.Unknown, Issue = GuardIssue.AppUpdate, ClaudeRunning = tab != "0-closed", ClaudeCodeRunning = false,
-                InstalledDesktopVersion = "19.39161.1.0", ServiceDesktopVersion = "19.9903.1.0",
+                State = GuardState.Unknown, Issue = GuardIssue.AppUpdate, ClaudeRunning = tab is not ("0-closed" or "0-pending"), ClaudeCodeRunning = false,
+                PendingUpdate = tab == "0-pending" ? new("Claude_19.9903.1.0_x64__pzs8sxrjxfjjc", "Claude_19.39161.1.0_x64__pzs8sxrjxfjjc", "CoworkVMService") : null,
+                InstalledDesktopVersion = tab == "0-pending" ? "19.9903.1.0" : "19.39161.1.0",
+                ServiceDesktopVersion = tab == "0-pending" ? "19.39161.1.0" : "19.9903.1.0",
                 Reason = L10n.T("当前 Claude 与保护服务记录的安装路径不一致。请先暂停使用，等待重新核验。",
                     "The installed Claude path differs from the service record. Wait for verification before using Claude.",
                     "Путь к Claude не совпадает с записью службы. Дождитесь проверки, прежде чем использовать Claude.")
@@ -4045,7 +4322,7 @@ public partial class MainWindow : Window
         {
             _tabs[4].IsChecked = true;
             Update(_state with { ClaudeRunning = tab == "4-update", ClaudeCodeRunning = false });
-            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.2.2", "v1.2.2",
+            ApplyUpdateResult(new UpdateCheckResult(true, AppUpdater.CurrentVersion(), "1.2.3", "v1.2.3",
                 "https://github.com/GarGarfie/ProxyProtect-Claude/releases", "", "", ""), userInitiated: true);
             UpdateEndClaude.IsEnabled = true;
         }

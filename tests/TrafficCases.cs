@@ -53,8 +53,43 @@ internal static class TrafficCases
         Check(Active(code with { Owner = Role.Helper }).Unsafe, "invalid claude.exe classified as Helper must be unsafe");
 
         var directApp = new Connection(Role.Claude, 5, IPAddress.Parse("10.0.0.2"), 45100, node, 443);
+        var desktopV6 = new Connection(Role.Claude, 5, IPAddress.Parse("2001:db8::2"), 45101, v6, 443);
+        var localV6 = app with { Local = IPAddress.IPv6Loopback, Remote = IPAddress.IPv6Loopback };
+        Check(Active(app, code, inbound, outbound) is
+            { Unsafe: false, DesktopTunnelTcp: 1, DesktopOtherLoopbackTcp: 0, DesktopExternalTcp: 0 },
+            "only Desktop contributes to the active tunnel count");
+        Check(Active(app, app with { RemotePort = 12345 }, localV6, directApp, desktopV6,
+            directApp with { Remote = IPAddress.Parse("192.168.1.20") }) is
+            { Unsafe: true, IPv6Unsafe: true, DesktopTunnelTcp: 1, DesktopOtherLoopbackTcp: 2, DesktopExternalTcp: 3 },
+            "Desktop counters distinguish the authorized endpoint, other loopbacks, LAN and dual-stack peers");
+        Check(Active(app with { State = 3 }, localV6 with { State = 4 }, directApp with { State = 8 },
+            code, code with { Remote = node }, app with { Owner = Role.Helper }, outbound,
+            outbound with { Owner = Role.OldWorker }, directApp with { Owner = Role.Other }) is
+            { Unsafe: true, DesktopTunnelTcp: 0, DesktopOtherLoopbackTcp: 0, DesktopExternalTcp: 0 },
+            "handshakes, closing sockets and other roles are not established Desktop connections");
         var helperSyn = new Connection(Role.Helper, 3, loop, 32126, loop, 34122);
         var timeWait = app with { State = 11 };
+        TrafficSample Closing(params Connection[] rows) => Evaluate(rows, 0, 34122, null, 0);
+        const string previousPort = "旧专用端口存在本机连接";
+        var localOnly = Closing(app, code with { State = 8 }, directApp with { State = 11 });
+        Check(localOnly is { Unsafe: true, Observed: true, DesktopTunnelTcp: 0, DesktopOtherLoopbackTcp: 1, DesktopExternalTcp: 0 } &&
+            localOnly.Summary.Contains(previousPort) &&
+            localOnly.Summary.Contains("已建立 1，握手或关闭中 1") && localOnly.Summary.Contains("本机回环 127.0.0.1:34122"),
+            "old Desktop and CLI loopback sockets must keep the blocking counts and endpoint");
+        var wrongPort = Closing(app, code with { RemotePort = 12345, State = 3 });
+        Check(wrongPort.Unsafe && !wrongPort.Summary.Contains(previousPort) && wrongPort.Summary.Contains("127.0.0.1:12345"),
+            "another local port must not look like the former dedicated endpoint");
+        Check(!Closing(app, helperSyn).Summary.Contains(previousPort) && !Closing(app, inbound).Summary.Contains(previousPort),
+            "helpers and worker sockets must not be described as old Claude loopback only");
+        var externalSyn = directApp with { State = 3 };
+        foreach (var mixed in new[] { Closing(app, externalSyn), Closing(externalSyn, app) })
+            Check(mixed.Unsafe && !mixed.Summary.Contains(previousPort) && mixed.Summary.Contains("外部 IPv4 192.0.2.13:443") &&
+                mixed.Summary.Contains("已建立 1，握手或关闭中 1"), "external handshake must take priority in either row order");
+        var mixedV6 = Closing(app, externalSyn, directApp with { Remote = v6 });
+        Check(mixedV6 is { Unsafe: true, IPv6Unsafe: true } && mixedV6.Summary.Contains("[2001:db8::12]:443"),
+            "established external connection must take priority over an external handshake");
+        Check(!Active(app).Summary.Contains(previousPort) && !Closing(timeWait).Summary.Contains(previousPort),
+            "no stale port warning for active or drained connections");
         var liveSnap = EvaluateSnapshot([app, code, inbound, outbound, directApp, helperSyn, timeWait], 123, 34122, node, 443);
         Check(liveSnap.Available && liveSnap.WorkerPid == 123 && liveSnap.LocalPort == 34122 &&
             liveSnap.UpstreamEndpoint == "192.0.2.13:443" && liveSnap.Rows.Count == 6, "live status snapshot metadata");
@@ -123,7 +158,7 @@ internal static class TrafficCases
         try { Decode(bytes.AsSpan(0, 59), true, _ => Role.Worker, decoded); throw new Exception("truncated table"); }
         catch (InvalidDataException) { }
 
-        const string path = @"C:\Program Files\WindowsApps\Claude_1.2.3.4_x64__pzs8sxrjxfjjc\app\Claude.exe";
+        string path = Path.Combine(GuardProtocol.WindowsAppsRoot, @"Claude_1.2.3.4_x64__pzs8sxrjxfjjc\app\Claude.exe");
         const string validCode = @"C:\Users\tester\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
         const string invalidCode = @"C:\Users\tester\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe";
         var scope = new Scope(path, 123, [validCode], [invalidCode]);
@@ -134,6 +169,31 @@ internal static class TrafficCases
         Check(scope.Classify(invalidCode, 20) == Role.Helper, "invalid Claude Code classified as Helper");
         Check(scope.Classify(GuardProtocol.Worker, 123) == Role.Worker &&
             scope.Classify(GuardProtocol.Worker, 125) == Role.OldWorker, "worker identity");
+
+        string store = Path.Combine(GuardProtocol.WindowsAppsRoot, @"AnthropicPBC.Claude_19.39161.4.0_x64__fnn82j28hfe8t\app\Claude.exe");
+        string oldStore = store.Replace("19.39161.4.0", "19.39160.4.0");
+        string oldPath = path.Replace("1.2.3.4", "1.0.1.2");
+        string storeHelper = store.Replace("Claude.exe", @"resources\helper.exe");
+        string bundledCode = store.Replace("Claude.exe", @"resources\claude-code\claude.exe");
+        string lookalike = store.Replace("fnn82j28hfe8t", "pzs8sxrjxfjjc");
+        Check(scope.Classify(store, 18) == Role.Helper && new Scope("", 0).Classify(store, 18) == Role.Helper,
+            "Store without service confirmation must not be ignored or allowed");
+        var storeOnly = new Scope(store, 123);
+        Check(storeOnly.Classify(store, 18) == Role.Claude && storeOnly.Classify(path, 18) == Role.Helper,
+            "Store-only primary identity");
+        var dual = new Scope(path, 123, [bundledCode], desktopPaths: [oldPath, oldStore, storeHelper, lookalike, store]);
+        Check(dual.Classify(path, 18) == Role.Claude && dual.Classify(store.ToUpperInvariant(), 19) == Role.Claude &&
+            new Scope(store, 123, desktopPaths: [store, path]).Classify(path, 18) == Role.Claude,
+            "both verified Desktop families can use the dedicated port");
+        Check(dual.Classify(oldPath, 18) == Role.Helper && dual.Classify(oldStore, 19) == Role.Helper &&
+            dual.Classify(storeHelper, 20) == Role.Helper && dual.Classify(lookalike, 21) == Role.Other,
+            "stale versions, package helpers and wrong publisher must not receive Desktop permission");
+        Check(dual.Classify(bundledCode, 22) == Role.ClaudeCode && storeOnly.Classify(bundledCode, 22) == Role.Helper,
+            "only explicitly approved bundled CLI can use the dedicated port");
+        var storeApp = app with { Owner = dual.Classify(store, 19) };
+        Check(Active(storeApp) is { Unsafe: false, Observed: true } && Active(storeApp with { Remote = node }).Unsafe &&
+            Active(storeApp with { Owner = dual.Classify(oldStore, 19) }).Unsafe,
+            "Store TCP authorization is limited to active Desktop and dedicated port");
 
         var zeroScope = new Scope(path, 0, [validCode], [invalidCode]);
         Check(IdentifyOwner(zeroScope, pid: 0, workerPid: 0, active: false, image: null) == Role.Other,
@@ -182,6 +242,21 @@ internal static class TrafficCases
         Check(!details.Contains(path) && !details.Contains("api.anthropic.com") && !details.Contains(node.ToString()),
             "report privacy");
 
+        Check(AuditChannel.Failure(5) == AuditRead.Denied && AuditChannel.Failure(15007) == AuditRead.Missing &&
+            AuditChannel.Failure(1460) == AuditRead.Timeout && AuditChannel.Label(AuditRead.Disabled) != AuditChannel.Label(AuditRead.Complete),
+            "channel disabled, missing, denied and timeout should remain distinct");
+        var v6Audit = new TrafficAudit(path, 123);
+        Finding V6Result() => v6Audit.Results(false, empty).Single(item => item.Id == "06");
+        v6Audit.Consume(Event(5157, ("Direction", "%%14593"), ("Application", path), ("Protocol", "6"),
+            ("DestAddress", "2001:db8::5")), (_, _) => path);
+        Check(V6Result().Level == "提醒" && V6Result().Detail.Contains("拦截 1"), "IPv6 denial should not be reported as a leak");
+        v6Audit.Consume(Event(5156, ("Direction", "%%14593"), ("Application", path), ("Protocol", "17"),
+            ("DestAddress", "2001:db8::4")), (_, _) => path);
+        Check(V6Result().Level == "提醒" && V6Result().Detail.Contains("许可 1"), "IPv6 permit is not delivery");
+        v6Audit.Consume(Event(58, ("PID", "121"), ("daddr", "::1"), ("dport", "443")), (_, _) => path);
+        Check(V6Result().Level == "提醒", "IPv6 loopback");
+        v6Audit.Consume(Event(58, ("PID", "121"), ("daddr", "2001:db8::2"), ("dport", "443")), (_, _) => path);
+        Check(V6Result().Level == "异常" && V6Result().Detail.Contains("IPv6 UDP 1"), "confirmed outbound v6 UDP missing");
         var codeAudit = new TrafficAudit(path, 123, [validCode], [invalidCode]);
         codeAudit.Consume(Event(5152, ("Direction", "%%14593"), ("Application", validCode),
             ("ProcessID", "321"), ("Protocol", "6"), ("DestAddress", node.ToString())), (_, _) => validCode);

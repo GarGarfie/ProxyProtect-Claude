@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 
 namespace RouteProtect.Core;
 
-internal enum ProbeResult { Ok, Timeout, Transport, Tls, ProxyAuthentication, ListenerLost, Failed }
+internal enum ProbeResult { Ok, Timeout, Transport, Tls, ProxyAuthentication, ListenerLost, Failed, IngressDns }
 
 internal sealed class Tunnel(int port) : ITunnel
 {

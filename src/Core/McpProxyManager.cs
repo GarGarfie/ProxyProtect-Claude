@@ -28,14 +28,26 @@ public static class McpProxyManager
 
     private static readonly object Sync = new();
 
+    private static readonly string[] ProxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
     private static readonly string[] ManagedKeys =
     [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
+        .. ProxyKeys,
         "NO_PROXY",
         "NODE_USE_ENV_PROXY"
     ];
+
+    private static string ManagedValue(string key, int port) => key switch
+    {
+        "NO_PROXY" => NoProxyDefault,
+        "NODE_USE_ENV_PROXY" => "1",
+        _ => $"http://127.0.0.1:{port}"
+    };
+
+    private static bool StillManaged(JsonObject? env, string key, int port) =>
+        env?[key] is JsonValue value && value.TryGetValue<string>(out var actual) && actual == ManagedValue(key, port);
+
+    private static bool HasManagedValue(JsonObject? env, ManagedEntry entry) =>
+        ProxyKeys.Any(key => StillManaged(env, key, entry.Port));
 
     private static readonly string[] RemoteHintKeywords =
     [
@@ -98,20 +110,25 @@ public static class McpProxyManager
         "ProxyProtect-Claude",
         "mcp-proxy-state.json");
 
-    private static IReadOnlyList<(string Source, string Path)> DefaultConfigSources()
-    {
-        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private static IReadOnlyList<(string Source, string Path)> DefaultConfigSources() => ConfigSources(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
+    internal static IReadOnlyList<(string Source, string Path)> ConfigSources(string roaming, string local, string profile)
+    {
         var candidates = new List<(string Source, string Path)>();
         if (!string.IsNullOrWhiteSpace(roaming))
             candidates.Add(("Claude Desktop", Path.Combine(roaming, "Claude", "claude_desktop_config.json")));
         if (!string.IsNullOrWhiteSpace(local))
         {
             candidates.Add(("Claude Desktop", Path.Combine(local, "Claude-Data", "claude_desktop_config.json")));
-            candidates.Add(("Claude Desktop", Path.Combine(local, "Claude-Data", "claude_pzs8sxrjxfjjc", "claude_desktop_config.json")));
-            candidates.Add(("Claude Desktop", Path.Combine(local, "Packages", GuardProtocol.Family, "LocalCache", "Roaming", "Claude", "claude_desktop_config.json")));
+            foreach (var family in GuardProtocol.DesktopFamilies)
+            {
+                var source = family == GuardProtocol.StoreFamily ? "Claude Desktop (Microsoft Store)" : "Claude Desktop";
+                candidates.Add((source, Path.Combine(local, "Claude-Data", family.ToLowerInvariant(), "claude_desktop_config.json")));
+                candidates.Add((source, Path.Combine(local, "Packages", family, "LocalCache", "Roaming", "Claude", "claude_desktop_config.json")));
+            }
         }
         if (!string.IsNullOrWhiteSpace(profile))
             candidates.Add(("Claude Code", Path.Combine(profile, ".claude.json")));
@@ -133,6 +150,25 @@ public static class McpProxyManager
     public static IReadOnlyList<McpServerEntry> Discover() =>
         DiscoverAt(DefaultConfigSources(), DefaultStatePath());
 
+    public static bool HasManagedProxies() => HasManagedProxiesAt(DefaultStatePath());
+
+    internal static bool HasManagedProxiesAt(string stateFilePath)
+    {
+        lock (Sync)
+        {
+            var state = LoadState(stateFilePath);
+            if (state is null) return false;
+            foreach (var entry in state.Managed.Values)
+            {
+                if (!ClaudeCode.IsSafeLocalFile(entry.ConfigPath)) continue;
+                if (TryReadJsonObject(entry.ConfigPath)?["mcpServers"] is JsonObject servers &&
+                    servers[entry.ServerName] is JsonObject server &&
+                    HasManagedValue(server["env"] as JsonObject, entry)) return true;
+            }
+            return false;
+        }
+    }
+
     internal static IReadOnlyList<McpServerEntry> DiscoverAt(
         IReadOnlyList<(string Source, string Path)> configSources,
         string stateFilePath)
@@ -141,7 +177,7 @@ public static class McpProxyManager
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         ManagedStateFile state;
         lock (Sync)
-            state = LoadState(stateFilePath);
+            state = LoadState(stateFilePath) ?? new ManagedStateFile();
 
         foreach (var (source, rawPath) in configSources)
         {
@@ -173,8 +209,9 @@ public static class McpProxyManager
                         ?? "").Trim();
                 }
 
-                bool managed = state.Managed.ContainsKey(StateKey(fullPath, name));
-                bool proxyEnabled = managed || IsLoopbackTunnelProxyUrl(currentProxy);
+                // A port in our range may belong to a completely unrelated user proxy.
+                bool proxyEnabled = state.Managed.TryGetValue(StateKey(fullPath, name), out var entry) &&
+                    HasManagedValue(serverObj["env"] as JsonObject, entry);
 
                 results.Add(new McpServerEntry(
                     source,
@@ -182,7 +219,7 @@ public static class McpProxyManager
                     name,
                     summary,
                     proxyEnabled,
-                    currentProxy,
+                    proxyEnabled ? ManagedValue("HTTPS_PROXY", entry!.Port) : currentProxy,
                     suggestedRemote));
             }
         }
@@ -240,21 +277,24 @@ public static class McpProxyManager
                 return new(true, L10n.T("当前无已启用的定向 MCP 代理。", "No targeted MCP proxies are currently enabled.", "Целевые прокси для MCP не включены."));
 
             var state = LoadState(stateFilePath);
+            if (state is null) return InvalidState();
             if (state.Managed.Count == 0)
                 return new(true, L10n.T("当前无已启用的定向 MCP 代理。", "No targeted MCP proxies are currently enabled.", "Целевые прокси для MCP не включены."));
 
             int updated = 0, failed = 0;
             foreach (var entry in state.Managed.Values.ToArray())
             {
-                if (entry.Port == newPort) continue;
-                if (!ClaudeCode.IsSafeLocalFile(entry.ConfigPath)) continue;
-                var res = SetServerProxyLocked(entry.ConfigPath, entry.ServerName, enable: true, newPort, stateFilePath);
+                if (!ClaudeCode.IsSafeLocalFile(entry.ConfigPath)) { failed++; continue; }
+                var res = SetServerProxyLocked(entry.ConfigPath, entry.ServerName, enable: true, newPort, stateFilePath, syncPort: true);
+                if (res.Ok && entry.Port == newPort) continue;
                 if (res.Ok) updated++;
                 else failed++;
             }
 
-            if (failed > 0 && updated == 0)
-                return new(false, L10n.T($"未能同步更新定向 MCP 代理端口（{failed} 项失败）。", $"Failed to sync targeted MCP proxy port ({failed} failed).", $"Не удалось синхронизировать порт целевых MCP ({failed} ошибок)."));
+            if (failed > 0)
+                return new(false, L10n.T($"已更新 {updated} 项，{failed} 项同步失败。请检查 MCP 配置是否已移动或修改。",
+                    $"Updated {updated} MCP proxies. {failed} failed. Check for moved or edited configurations.",
+                    $"Обновлено прокси MCP — {updated}, ошибок — {failed}. Проверьте, не перемещены ли или не изменены файлы конфигурации."));
             return new(true, updated > 0
                 ? L10n.T($"已同步更新 {updated} 个 MCP 服务的定向代理端口至 127.0.0.1:{newPort}。", $"Synced targeted proxy port for {updated} MCP server(s) to 127.0.0.1:{newPort}.", $"Порт целевого прокси обновлён для {updated} MCP-серверов на 127.0.0.1:{newPort}.")
                 : L10n.T("所有已启用的定向 MCP 代理端口均为最新。", "All targeted MCP proxy ports are already up to date.", "Порты всех включённых MCP-прокси уже актуальны."));
@@ -272,6 +312,7 @@ public static class McpProxyManager
                 return new(true, L10n.T("当前无需要还原的定向 MCP 代理。", "No targeted MCP proxies need restoration.", "Нет целевых MCP-прокси для восстановления."));
 
             var state = LoadState(stateFilePath);
+            if (state is null) return InvalidState();
             if (state.Managed.Count == 0)
                 return new(true, L10n.T("当前无需要还原的定向 MCP 代理。", "No targeted MCP proxies need restoration.", "Нет целевых MCP-прокси для восстановления."));
 
@@ -281,9 +322,8 @@ public static class McpProxyManager
                 if (!File.Exists(entry.ConfigPath))
                 {
                     var latest = LoadState(stateFilePath);
-                    if (latest.Managed.Remove(key))
-                        TrySaveState(stateFilePath, latest);
-                    restored++;
+                    if (latest is null || !latest.Managed.Remove(key) || !TrySaveState(stateFilePath, latest)) failed++;
+                    else restored++;
                     continue;
                 }
 
@@ -303,7 +343,8 @@ public static class McpProxyManager
         string serverName,
         bool enable,
         int port,
-        string stateFilePath)
+        string stateFilePath,
+        bool syncPort = false)
     {
         if (!TryReadStrictJsonObject(fullConfigPath, out var root, out string readErr))
             return new(false, readErr);
@@ -312,56 +353,60 @@ public static class McpProxyManager
             servers[serverName] is not JsonObject serverObj)
             return new(false, L10n.T($"未在配置中找到 MCP 服务「{serverName}」。", $"MCP server '{serverName}' not found in config.", $"MCP-сервер «{serverName}» не найден в конфигурации."));
 
-        if (serverObj["env"] is not null && serverObj["env"] is not JsonObject)
+        if (serverObj.ContainsKey("env") && serverObj["env"] is not JsonObject)
             return new(false, L10n.T($"MCP 服务「{serverName}」的 env 字段结构异常，已中止修改以避免覆盖配置。", $"Unexpected env structure for MCP '{serverName}'; aborted to protect config.", $"Некорректное поле env у MCP «{serverName}»; изменение отменено."));
 
         var state = LoadState(stateFilePath);
+        if (state is null) return InvalidState();
         string key = StateKey(fullConfigPath, serverName);
-
+        state.Managed.TryGetValue(key, out var entry);
+        var env = serverObj["env"] as JsonObject;
         if (enable)
         {
+            if (syncPort)
+            {
+                // Never re-enable a removed proxy or overwrite changes made outside this app.
+                if (entry is null || !ProxyKeys.All(k => StillManaged(env, k, entry.Port)))
+                    return new(false, L10n.T("MCP 代理配置已变化。", "MCP proxy configuration changed.", "Конфигурация прокси MCP изменилась."));
+                if (port == entry.Port) return new(true, "");
+            }
+
+            var original = entry is null
+                ? new Dictionary<string, string?>(StringComparer.Ordinal)
+                : new Dictionary<string, string?>(entry.OriginalEnv, StringComparer.Ordinal);
+            foreach (string k in syncPort ? ProxyKeys : ManagedKeys)
+            {
+                if (entry is not null && StillManaged(env, k, entry.Port)) continue;
+                if (env?.ContainsKey(k) == true)
+                {
+                    if (env[k] is not JsonValue value || !value.TryGetValue<string>(out string? text))
+                        return new(false, L10n.T("MCP 代理环境变量格式异常，已保留原配置。",
+                            "Unexpected MCP proxy value. No changes were made.",
+                            "Недопустимое значение прокси MCP. Конфигурация сохранена без изменений."));
+                    original[k] = text;
+                }
+                else original[k] = null;
+            }
             if (!EnsureOneTimeBackup(fullConfigPath))
                 return new(false, L10n.T("无法安全创建 .ppc-mcp-bak 原始备份文件，已中止修改。", "Unable to create .ppc-mcp-bak backup; aborted.", "Не удалось создать резервную копию .ppc-mcp-bak; отменено."));
 
-            var existingEnv = serverObj["env"] as JsonObject;
-            if (!state.Managed.TryGetValue(key, out var managedEntry))
+            state.Managed[key] = new ManagedEntry
             {
-                var orig = new Dictionary<string, string?>(StringComparer.Ordinal);
-                foreach (var k in ManagedKeys)
-                    orig[k] = existingEnv is not null && existingEnv.ContainsKey(k) ? existingEnv[k]?.ToString() : null;
-                managedEntry = new ManagedEntry
-                {
-                    ConfigPath = fullConfigPath,
-                    ServerName = serverName,
-                    Port = port,
-                    EnvExisted = existingEnv is not null,
-                    OriginalEnv = orig
-                };
-            }
-            else
-            {
-                managedEntry.Port = port;
-            }
+                ConfigPath = fullConfigPath,
+                ServerName = serverName,
+                Port = port,
+                EnvExisted = entry?.EnvExisted ?? (env is not null),
+                OriginalEnv = original
+            };
+            if (env is null) serverObj["env"] = env = new JsonObject();
+            foreach (var k in syncPort ? ProxyKeys : ManagedKeys)
+                env[k] = ManagedValue(k, port);
 
-            if (existingEnv is null)
-            {
-                existingEnv = new JsonObject();
-                serverObj["env"] = existingEnv;
-            }
-
-            string proxyUrl = $"http://127.0.0.1:{port}";
-            existingEnv["HTTP_PROXY"] = proxyUrl;
-            existingEnv["HTTPS_PROXY"] = proxyUrl;
-            existingEnv["ALL_PROXY"] = proxyUrl;
-            existingEnv["NO_PROXY"] = NoProxyDefault;
-            existingEnv["NODE_USE_ENV_PROXY"] = "1";
-
+            // Save recovery data first. On config write failure, restore the previous record.
+            if (!TrySaveState(stateFilePath, state)) return InvalidState();
             try
             {
                 WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
-                state.Managed[key] = managedEntry;
-                if (!TrySaveState(stateFilePath, state))
-                    return new(false, L10n.T("已写入 MCP 配置，但保存管理状态文件失败。", "Updated MCP config, but failed to save managed state file.", "Конфигурация MCP обновлена, но не удалось сохранить файл состояния."));
                 return new(true, L10n.T(
                     $"已为 MCP「{serverName}」启用定向代理（127.0.0.1:{port}），重启对应 Claude 客户端后生效。",
                     $"Enabled targeted proxy (127.0.0.1:{port}) for MCP '{serverName}'. Restart Claude to apply.",
@@ -369,112 +414,76 @@ public static class McpProxyManager
             }
             catch
             {
+                if (entry is null) state.Managed.Remove(key);
+                else state.Managed[key] = entry;
+                if (!TrySaveState(stateFilePath, state)) return InvalidState();
                 return new(false, L10n.T("写入 MCP 配置文件失败，请检查文件权限或是否被占用。", "Failed to write MCP config file; check permissions or file locks.", "Ошибка записи конфигурации MCP; проверьте права или блокировку файла."));
             }
         }
-        else
+        if (entry is null)
+            return new(true, L10n.T($"MCP「{serverName}」当前未配置本工具定向代理。", $"MCP '{serverName}' does not have a targeted proxy configured.", $"Для MCP «{serverName}» целевой прокси не настроен."));
+
+        bool changed = false;
+        if (env is not null)
         {
-            var envObj = serverObj["env"] as JsonObject;
-            bool changed = false;
-
-            if (state.Managed.TryGetValue(key, out var managedEntry))
+            foreach (var k in ManagedKeys)
             {
-                if (envObj is not null)
-                {
-                    foreach (var k in ManagedKeys)
-                    {
-                        if (managedEntry.OriginalEnv.TryGetValue(k, out var origVal) && origVal is not null)
-                        {
-                            if (!string.Equals(envObj[k]?.ToString(), origVal, StringComparison.Ordinal))
-                            {
-                                envObj[k] = origVal;
-                                changed = true;
-                            }
-                        }
-                        else if (envObj.Remove(k))
-                        {
-                            changed = true;
-                        }
-                    }
-
-                    if (!managedEntry.EnvExisted && envObj.Count == 0)
-                    {
-                        serverObj.Remove("env");
-                        changed = true;
-                    }
-                }
-
-                try
-                {
-                    if (changed)
-                        WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
-                    state.Managed.Remove(key);
-                    TrySaveState(stateFilePath, state);
-                    return new(true, L10n.T(
-                        $"已还原 MCP「{serverName}」的代理配置，重启对应 Claude 客户端后生效。",
-                        $"Restored proxy config for MCP '{serverName}'. Restart Claude to apply.",
-                        $"Настройки прокси для MCP «{serverName}» восстановлены. Перезапустите Claude."));
-                }
-                catch
-                {
-                    return new(false, L10n.T("还原 MCP 配置文件失败，请检查文件权限。", "Failed to restore MCP config file; check permissions.", "Ошибка восстановления конфигурации MCP; проверьте права доступа."));
-                }
+                if (!StillManaged(env, k, entry.Port)) continue;
+                string? previous = entry.OriginalEnv[k];
+                if (previous == ManagedValue(k, entry.Port)) continue;
+                if (previous is null) env.Remove(k);
+                else env[k] = previous;
+                changed = true;
             }
+            if (changed && !entry.EnvExisted && env.Count == 0)
+                serverObj.Remove("env");
+        }
 
-            if (envObj is not null)
-            {
-                foreach (var k in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy" })
-                {
-                    if (IsLoopbackTunnelProxyUrl(envObj[k]?.ToString()) && envObj.Remove(k))
-                        changed = true;
-                }
-                if (string.Equals(envObj["NO_PROXY"]?.ToString(), NoProxyDefault, StringComparison.OrdinalIgnoreCase) &&
-                    envObj.Remove("NO_PROXY"))
-                    changed = true;
-                if (string.Equals(envObj["NODE_USE_ENV_PROXY"]?.ToString(), "1", StringComparison.Ordinal) &&
-                    envObj.Remove("NODE_USE_ENV_PROXY"))
-                    changed = true;
-                if (changed && envObj.Count == 0)
-                    serverObj.Remove("env");
-            }
-
-            if (!changed)
-                return new(true, L10n.T($"MCP「{serverName}」当前未配置本工具定向代理。", $"MCP '{serverName}' does not have a targeted proxy configured.", $"Для MCP «{serverName}» целевой прокси не настроен."));
-
-            try
-            {
+        try
+        {
+            if (changed)
                 WriteFileAtomic(fullConfigPath, root.ToJsonString(JsonFormat) + "\n");
-                return new(true, L10n.T(
-                    $"已清理 MCP「{serverName}」的本地代理配置，重启对应 Claude 客户端后生效。",
-                    $"Cleared local proxy settings for MCP '{serverName}'. Restart Claude to apply.",
-                    $"Локальные настройки прокси для MCP «{serverName}» очищены. Перезапустите Claude."));
-            }
-            catch
-            {
-                return new(false, L10n.T("更新 MCP 配置文件失败，请检查文件权限。", "Failed to update MCP config file; check permissions.", "Ошибка обновления конфигурации MCP; проверьте права доступа."));
-            }
+            state.Managed.Remove(key);
+            if (!TrySaveState(stateFilePath, state)) return InvalidState();
+            return new(true, L10n.T(
+                $"已还原 MCP「{serverName}」的代理配置，重启对应 Claude 客户端后生效。",
+                $"Restored proxy config for MCP '{serverName}'. Restart Claude to apply.",
+                $"Настройки прокси для MCP «{serverName}» восстановлены. Перезапустите Claude."));
+        }
+        catch
+        {
+            return new(false, L10n.T("还原 MCP 配置文件失败，请检查文件权限。", "Failed to restore MCP config file; check permissions.", "Ошибка восстановления конфигурации MCP; проверьте права доступа."));
         }
     }
+
+    private static McpProxyActionResult InvalidState() => new(false, L10n.T(
+        "无法读写 MCP 代理管理记录，请检查配置和文件权限。", "Cannot access MCP proxy records. Check the configuration and file permissions.",
+        "Ошибка доступа к данным прокси MCP. Проверьте конфигурацию и права доступа."));
 
     private static string StateKey(string fullConfigPath, string serverName) =>
         fullConfigPath.ToLowerInvariant() + "\0" + serverName;
 
-    private static ManagedStateFile LoadState(string stateFilePath)
+    private static ManagedStateFile? LoadState(string stateFilePath)
     {
         try
         {
-            if (!ClaudeCode.IsSafeLocalFile(stateFilePath))
-                return new ManagedStateFile();
-            var info = new FileInfo(stateFilePath);
-            if (info.Length is <= 0 or > MaxConfigBytes)
-                return new ManagedStateFile();
-            var loaded = JsonSerializer.Deserialize<ManagedStateFile>(File.ReadAllBytes(stateFilePath));
-            return loaded is not null ? loaded : new ManagedStateFile();
+            if (!File.Exists(stateFilePath)) return new ManagedStateFile();
+            if (!ClaudeCode.IsSafeLocalFile(stateFilePath) ||
+                new FileInfo(stateFilePath).Length is <= 0 or > MaxConfigBytes)
+                return null;
+            var state = JsonSerializer.Deserialize<ManagedStateFile>(File.ReadAllBytes(stateFilePath));
+            if (state?.Managed is null) return null;
+            foreach (var (key, entry) in state.Managed)
+            {
+                if (entry is null || entry.Port is < 30000 or > 46000 ||
+                    string.IsNullOrWhiteSpace(entry.ConfigPath) || string.IsNullOrWhiteSpace(entry.ServerName) ||
+                    key != StateKey(entry.ConfigPath, entry.ServerName) ||
+                    entry.OriginalEnv is null || !ManagedKeys.All(entry.OriginalEnv.ContainsKey))
+                    return null;
+            }
+            return state;
         }
-        catch
-        {
-            return new ManagedStateFile();
-        }
+        catch { return null; }
     }
 
     private static bool TrySaveState(string stateFilePath, ManagedStateFile state)
@@ -484,6 +493,7 @@ public static class McpProxyManager
             if (!CliIntegration.IsSafeWriteTarget(stateFilePath, out string fullStatePath))
                 return false;
             string json = JsonSerializer.Serialize(state, JsonFormat) + "\n";
+            if (Encoding.UTF8.GetByteCount(json) > MaxConfigBytes) return false;
             WriteFileAtomic(fullStatePath, json);
             return true;
         }
@@ -696,14 +706,6 @@ public static class McpProxyManager
             if (text.Contains(kw, StringComparison.OrdinalIgnoreCase))
                 return true;
         return false;
-    }
-
-    private static bool IsLoopbackTunnelProxyUrl(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return false;
-        const string prefix = "http://127.0.0.1:";
-        if (!value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-        return int.TryParse(value[prefix.Length..], out int port) && port is >= 30000 and <= 46000;
     }
 
     private static string Truncate(string text, int maxLen) =>

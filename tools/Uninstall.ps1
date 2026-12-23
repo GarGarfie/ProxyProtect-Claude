@@ -8,6 +8,19 @@ trap {
 }
 . (Join-Path $PSScriptRoot 'ProxyProtect-Claude.Common.ps1')
 
+# Older in-app runners call the new bundle's Uninstall.ps1 before Install.ps1.
+# Leave the installed tree, service and rules for the transactional replacement.
+if (!$FromSetup -and $PSScriptRoot -ne $rpHome) {
+    foreach ($variable in 'rpLegacyUpgradeState','upgradeState') {
+        $state = Get-Variable -Name $variable -ValueOnly -ErrorAction SilentlyContinue
+        if ($state -is [hashtable] -and $state.Home -eq $rpHome) {
+            if (!(Get-RouteProtectInstallation)) { throw 'Cannot verify service before upgrade.' }
+            Assert-RouteProtectClosed
+            return
+        }
+    }
+}
+Assert-RouteProtectSelectedClosed
 Write-Warning 'Uninstalling removes the machine-wide ProxyProtect-Claude network restrictions. Claude will be able to connect without this protection.'
 if ($FromSetup) {
     if ($PSScriptRoot -ne $rpHome) { throw 'The installation path has changed.' }
@@ -22,7 +35,7 @@ if ($FromSetup) {
         }
     }
 }
-Assert-RouteProtectClosed
+Assert-RouteProtectClosed -WaitForWorker
 Remove-RouteProtectService
 if (Test-Path -LiteralPath $rpShortcut) {
     Assert-RouteProtectPath $rpShortcut

@@ -21,6 +21,18 @@ if (args is ["--help"] or ["-h"])
 {
     Console.WriteLine("ppc.exe --check local | tunnel | deep | ID [--allow-network]");
     Console.WriteLine(L10n.T(
+        "ppc.exe --test-system-route   本机回环自测（不使用 Claude 或真实节点）",
+        "ppc.exe --test-system-route   Local loopback test (no Claude or actual node)",
+        "ppc.exe --test-system-route   Тест loopback без Claude и реального узла"));
+    Console.WriteLine(L10n.T(
+        "ppc.exe --test-live-route --allow-network   测试进程经专用通道访问 Cloudflare DNS 和 HTTPS，仅中断测试入口",
+        "ppc.exe --test-live-route --allow-network   Test Cloudflare DoH and HTTPS over the dedicated channel. Interrupts only the test endpoint.",
+        "ppc.exe --test-live-route --allow-network   Проверка Cloudflare DoH и HTTPS через выделенный канал. Прерывается только тестовое соединение."));
+    Console.WriteLine(L10n.T(
+        "ppc.exe --check-system-route  系统路由兼容性检查（只读，不接管流量）",
+        "ppc.exe --check-system-route  System routing compatibility (read-only, no traffic capture)",
+        "ppc.exe --check-system-route  Совместимость системной маршрутизации (только чтение)"));
+    Console.WriteLine(L10n.T(
         "ppc.exe claude [参数...]     通过受保护的专用通道运行 Claude Code CLI（别名：ppc.exe run [参数...]）",
         "ppc.exe claude [args...]     Run Claude Code CLI via protected dedicated tunnel (alias: ppc.exe run)",
         "ppc.exe claude [арг...]      Запуск Claude Code CLI через защищённый туннель (алиас: ppc.exe run)"));
@@ -135,7 +147,13 @@ if (args is ["--browser"] or ["--browser", _])
         return 3;
     }
     string url = args.Length == 2 ? args[1] : "https://claude.ai/";
-    var (ok, message) = ProtectedBrowser.Launch(info.Port, url);
+    bool StillCurrent()
+    {
+        var latest = DiagnosticPipe.QueryChannelAsync(1000).GetAwaiter().GetResult();
+        return latest.Ready && !string.IsNullOrEmpty(info.ChannelId) &&
+            latest.ChannelId == info.ChannelId && latest.Port == info.Port && latest.State == info.State;
+    }
+    var (ok, message) = ProtectedBrowser.Launch(info.Port, url, stillCurrent: StillCurrent);
     if (ok) Console.WriteLine(message);
     else Console.Error.WriteLine(message);
     return ok ? 0 : 3;
@@ -257,9 +275,10 @@ if (args is ["--rules", _])
 if (args is ["--wsl-check"])
 {
     var saved = DiagnosticPipe.SavedSettings();
-    var (installed, warning, detail) = CliIntegration.InspectWsl2(saved.Tun);
-    Console.WriteLine(detail);
-    if (installed && warning)
+    var wsl = CliIntegration.InspectWsl2(saved.Tun);
+    Console.WriteLine(wsl.Detail);
+    if (wsl.Unknown) return 2;
+    if (wsl.Installed && wsl.ProxyWarning)
     {
         var info = await DiagnosticPipe.QueryChannelAsync(timeoutMs: 600);
         int port = info.Ready && info.Port is >= 30000 and <= 46000 ? info.Port
@@ -270,7 +289,7 @@ if (args is ["--wsl-check"])
             Console.WriteLine(CliIntegration.Wsl2ProxySnippet(port));
         }
     }
-    return warning ? 1 : 0;
+    return wsl.ProxyWarning ? 1 : 0;
 }
 if (args is ["--claude-code"])
 {
@@ -334,6 +353,15 @@ if (args.Length >= 1 && args[0] is "claude" or "run")
         psi.Environment[key] = val;
     psi.Environment.Remove("ALL_PROXY");
     psi.Environment.Remove("all_proxy");
+    // Discovery and signature checks can outlive the channel used to prepare this launch.
+    if (!CliIntegration.CanLaunchCode(info, await DiagnosticPipe.QueryChannelAsync(), primary.Path))
+    {
+        Console.Error.WriteLine(L10n.T(
+            "保护通道或 Claude Code 设置已变化，或无法确认当前状态。未启动 Claude Code，请在保护就绪后重试。",
+            "The protected connection or Claude Code settings changed, or the current status could not be verified. Claude Code was not started. Retry when protection is ready.",
+            "Защищённое соединение или настройки Claude Code изменились либо не удалось проверить текущее состояние. Claude Code не запущен. Повторите попытку, когда защита будет готова."));
+        return 3;
+    }
     Console.CancelKeyPress += (_, e) => e.Cancel = true;
     using var child = Process.Start(psi);
     if (child is null)
@@ -343,6 +371,40 @@ if (args.Length >= 1 && args[0] is "claude" or "run")
     }
     await child.WaitForExitAsync();
     return child.ExitCode;
+}
+if (args is ["--test-live-route"])
+{
+    Console.Error.WriteLine(L10n.T(
+        "此项会通过专用通道访问 Cloudflare DNS 和 HTTPS。确认联网请加 --allow-network。",
+        "This test contacts Cloudflare DoH and HTTPS through the dedicated channel. Use --allow-network to opt in.",
+        "Проверка обращается к Cloudflare DoH и HTTPS через выделенный канал. Для согласия добавьте --allow-network."));
+    return 2;
+}
+if (args is ["--test-system-route"] or ["--check-system-route"] or ["--test-live-route", "--allow-network"])
+{
+    using var stop = new CancellationTokenSource();
+    void Cancel(object? sender, ConsoleCancelEventArgs e)
+    {
+        e.Cancel = true;
+        stop.Cancel();
+    }
+    Console.CancelKeyPress += Cancel;
+    try
+    {
+        var options = new JsonSerializerOptions { Encoder = jsonEncoder, WriteIndented = true };
+        if (args[0] == "--check-system-route")
+        {
+            Console.WriteLine(JsonSerializer.Serialize(await DiagnosticPipe.QuerySystemRouteAsync(stop.Token), options));
+            return 0;
+        }
+        var report = args[0] == "--test-live-route"
+            ? await LiveRouteTest.RunAsync(stop.Token)
+            : await ManagedRouteSelfTest.RunAsync(stop.Token);
+        Console.WriteLine(JsonSerializer.Serialize(report, options));
+        return report.Passed ? 0 : 1;
+    }
+    catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 130; }
+    finally { Console.CancelKeyPress -= Cancel; }
 }
 if (args is not (["--check", _] or ["--check", _, "--allow-network"]))
 {

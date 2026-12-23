@@ -5,8 +5,9 @@ namespace RouteProtect.Core;
 public sealed partial class DesktopController : IDisposable
 {
     private readonly Storage store;
+    private readonly ProtectionHistory history;
     private readonly Session session;
-    private readonly Func<int, HygieneReport> auditDesktop;
+    private readonly Func<int, int, HygieneReport> auditDesktop;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly CancellationTokenSource stop = new();
@@ -16,16 +17,17 @@ public sealed partial class DesktopController : IDisposable
     private readonly object auditCacheSync = new();
     private string? liveCodeKey;
     private long liveCodeExpires, hygieneExpires, nextEventsFetch;
-    private long childAlertsExpires, coworkExpires, envPollutionExpires, desktopPolicyExpires, exitHistoryExpires;
-    private int liveCodeRefreshing, hygieneRefreshing, childAlertsRefreshing, coworkRefreshing, envPollutionRefreshing, desktopPolicyRefreshing, exitHistoryRefreshing;
+    private long childAlertsExpires, coworkExpires, envPollutionExpires, exitHistoryExpires;
+    private int liveCodeRefreshing, hygieneRefreshing, childAlertsRefreshing, coworkRefreshing, envPollutionRefreshing, exitHistoryRefreshing;
     private int releasing;
+    private int desktopLaunchInProgress;
+    private int auxiliaryLaunchInProgress;
     private bool coworkCachedTun;
-    private int hygienePort = -1;
+    private int hygienePort = -1, hygieneIngressPort = -1;
     private HygieneReport hygieneCache = new(false, true, 0, 0, "");
     private ChildConnectionAlert[] childAlertsCache = [];
     private CoworkVmStatus? coworkCache;
     private EnvPollutionReport envPollutionCache = new(false, [], "");
-    private DesktopPolicyStatus desktopPolicyCache = new(false, "", false, false, "");
     private IReadOnlyList<ClaudeCodeBinary> liveCodeCache = [];
     private IReadOnlyList<(DateTime Time, string Country)> recentExitCountriesCache = [];
     private IReadOnlyList<(DateTime Time, string Ip)> recentExitIpsCache = [];
@@ -35,6 +37,8 @@ public sealed partial class DesktopController : IDisposable
     private Task? loop;
     private volatile bool manual;
     private bool configured;
+    private readonly Func<bool> hasManagedMcp;
+    private readonly Func<int, McpProxyActionResult> syncMcpPort;
 
     public Settings Settings { get; private set; }
     public Dashboard Current { get; private set; }
@@ -42,12 +46,19 @@ public sealed partial class DesktopController : IDisposable
     public event Action<Dashboard>? Changed;
     public DesktopController() : this(new Storage(), autoDetectOnFirstRun: true, syncLanguageOnInit: true) { }
     internal DesktopController(Storage storage, bool autoDetectOnFirstRun = false, bool syncLanguageOnInit = false,
-        Session? session = null, Func<int, HygieneReport>? auditDesktop = null)
+        Session? session = null, Func<int, HygieneReport>? auditDesktop = null,
+        Func<bool>? hasManagedMcp = null, Func<int, McpProxyActionResult>? syncMcpPort = null,
+        ProtectionHistory? journal = null)
     {
         store = storage;
+        history = journal ?? new ProtectionHistory(store);
         this.session = session ?? new Session();
+        this.hasManagedMcp = hasManagedMcp ?? McpProxyManager.HasManagedProxies;
+        this.syncMcpPort = syncMcpPort ?? McpProxyManager.SyncManagedPort;
         this.session.ShutdownToken = stop.Token;
-        this.auditDesktop = auditDesktop ?? (port => ProcessHygiene.AuditDesktop(ClaudePackage.Current(), port));
+        this.auditDesktop = auditDesktop == null
+            ? (port, route) => ProcessHygiene.AuditDesktop(ClaudePackage.Current(), port, route)
+            : (port, _) => auditDesktop(port);
         var saved = store.Load();
         Settings = saved.Settings;
         manual = saved.Manual;
@@ -96,8 +107,6 @@ public sealed partial class DesktopController : IDisposable
             if (coworkExpires == 0) coworkCache = null;
             if (envPollutionExpires == 0)
                 envPollutionCache = new(false, [], L10n.T("未检测到环境变量污染、第三方中转或受保护域名 NO_PROXY 绕过。", "No env pollution, third-party relay, or NO_PROXY bypass detected.", "Загрязнение среды, сторонние прокси-релеи и обходы NO_PROXY не обнаружены."));
-            if (desktopPolicyExpires == 0)
-                desktopPolicyCache = new(false, "", false, false, L10n.T("未启用 Claude Desktop 注册表出口策略。", "Claude Desktop registry egress policy is not enabled.", "Политика реестра Claude Desktop не включена."));
         }
     }
 
@@ -110,7 +119,6 @@ public sealed partial class DesktopController : IDisposable
             childAlertsExpires = 0;
             coworkExpires = 0;
             envPollutionExpires = 0;
-            desktopPolicyExpires = 0;
         }
         ResetLocalizedCacheDefaults();
         Wake();
@@ -135,7 +143,7 @@ public sealed partial class DesktopController : IDisposable
         InvalidateResults();
         session.NotifyNetworkChanged(reason);
         if (Volatile.Read(ref releasing) == 0 &&
-            (!session.Live || Settings.AutoBlockUnsafeExit || Settings.Client is "LocalProxy" or "VpnInterface"))
+            (!session.Live || Settings.DesktopIngress || Settings.AutoBlockUnsafeExit || Settings.Client is "LocalProxy" or "VpnInterface"))
             Interrupt();
         Wake();
     }
@@ -160,11 +168,7 @@ public sealed partial class DesktopController : IDisposable
             InvalidateResults();
         value = Track(value) with { NetworkGeneration = Volatile.Read(ref generation) };
         Current = value;
-        if (log)
-        {
-            try { store.Append(value.State, value.Reason); }
-            catch { /* Local logging must not prevent revocation or renewal. */ }
-        }
+        if (log) history.Append(Storage.StateLabel(value.State), value.Reason);
         Changed?.Invoke(value);
     }
 
@@ -195,7 +199,8 @@ public sealed partial class DesktopController : IDisposable
                     await wake.WaitAsync(100, stop.Token);
                     continue;
                 }
-                int interval = session.Live || configured || Current.RulesOk ? 500 : 3000;
+                int interval = Current.Issue != GuardIssue.ServiceDisabled &&
+                    (session.Live || configured || Current.RulesOk) ? 500 : 3000;
                 await wake.WaitAsync((int)Math.Clamp(start + interval - Environment.TickCount64, 40, interval), stop.Token);
             }
         }
@@ -213,8 +218,13 @@ public sealed partial class DesktopController : IDisposable
         lock (sync) checking = active;
         try
         {
+            if (!session.Connected && WindowsGuard.IsServiceDisabled())
+            {
+                Publish(DisabledServiceStatus());
+                return Current.Reason;
+            }
             var state = await session.Step(Settings, manual, configured, explicitCheck, Publish, active.Token);
-            if (session.Connected && (explicitCheck || session.HasNewDrops || Environment.TickCount64 >= nextEventsFetch))
+            if (session.ShouldQueryEvents(explicitCheck, Environment.TickCount64 >= nextEventsFetch))
             {
                 var ev = await session.QueryEventsAsync(active.Token);
                 nextEventsFetch = Environment.TickCount64 + 2500;
@@ -279,7 +289,7 @@ public sealed partial class DesktopController : IDisposable
         a.VpnAdapter != b.VpnAdapter ||
         a.BootGuard != b.BootGuard || a.AutoBlockUnsafeExit != b.AutoBlockUnsafeExit ||
         a.AllowedCountries != b.AllowedCountries || a.LockedExitIp != b.LockedExitIp ||
-        a.SyncDesktopProxyPolicy != b.SyncDesktopProxyPolicy;
+        a.DesktopIngress != b.DesktopIngress || a.SyncDesktopProxyPolicy != b.SyncDesktopProxyPolicy;
 
     private static bool PreferenceChanged(Settings a, Settings b) =>
         a.AutoStart != b.AutoStart || a.Notifications != b.Notifications ||
@@ -291,6 +301,14 @@ public sealed partial class DesktopController : IDisposable
     public Task<string> SaveAsync(Settings options)
     {
         options = options with { QueryIp = true, Language = L10n.NormalizeSetting(options.Language) };
+        if (options.DesktopIngress && (options.Client != "v2rayN" || options.SyncDesktopProxyPolicy))
+            return Task.FromResult(L10n.T("请先选择 v2rayN，并关闭同步 Desktop 代理策略。",
+                "Select v2rayN and turn off Desktop proxy policy sync first.",
+                "Сначала выберите v2rayN и отключите синхронизацию политики прокси Desktop."));
+        if (options.DesktopIngress != Settings.DesktopIngress && session.DesktopRunning)
+            return Task.FromResult(L10n.T("请完全退出 Claude Desktop 后再切换专用入口。",
+                "Quit Claude Desktop completely before switching routes.",
+                "Перед сменой маршрута полностью закройте Claude Desktop."));
         bool configClient = options.Client is "v2rayN" or "Mihomo" or "SingBox";
         if (options.RetentionDays is not (0 or 1 or 7 or 30) ||
             options.Client is not ("v2rayN" or "Mihomo" or "SingBox" or "LocalProxy" or "VpnInterface") ||
@@ -322,6 +340,11 @@ public sealed partial class DesktopController : IDisposable
         if (ProxyChanged(options, Settings)) Interrupt();
         return Serialized(async () =>
         {
+            if (Settings.FixedPort != 0 && options.FixedPort == 0 && hasManagedMcp())
+                return L10n.T(
+                    "仍有 MCP 服务使用该固定端口。请先关闭定向 MCP 代理，再切换到自动端口。",
+                    "Some MCP servers still use this port. Disable their targeted proxies before switching to an automatic port.",
+                    "Серверы MCP ещё используют этот порт. Отключите для них прокси перед автоматическим выбором порта.");
             bool proxyChanged = ProxyChanged(options, Settings);
             bool prefChanged = PreferenceChanged(options, Settings);
             bool langChanged = !string.Equals(L10n.NormalizeSetting(options.Language), L10n.NormalizeSetting(Settings.Language), StringComparison.Ordinal);
@@ -330,48 +353,132 @@ public sealed partial class DesktopController : IDisposable
             if (proxyChanged)
             {
                 InvalidateResults();
-                lock (auditCacheSync) { coworkExpires = 0; desktopPolicyExpires = 0; }
-                Publish(await session.Halt(L10n.T("正在应用设置。", "Applying settings.", "Применение настроек."), manual));
+                lock (auditCacheSync) coworkExpires = 0;
+                if (Current.Issue != GuardIssue.ServiceDisabled)
+                    Publish(await session.Halt(L10n.T("正在应用设置。", "Applying settings.", "Применение настроек."), manual));
             }
             int prevFixedPort = Settings.FixedPort;
             if (options.AutoStart != Settings.AutoStart) Storage.SetAutoStart(options.AutoStart);
             if (options.RetentionDays != Settings.RetentionDays) InvalidateExitHistoryCache();
             store.Save(options, manual);
             Settings = options;
+            string? mcpWarning = null;
             if (options.FixedPort is >= 30000 and <= 46000 && options.FixedPort != prevFixedPort)
             {
-                try { _ = McpProxyManager.SyncManagedPort(options.FixedPort); }
-                catch { }
+                try
+                {
+                    var syncResult = syncMcpPort(options.FixedPort);
+                    if (!syncResult.Ok) mcpWarning = syncResult.Message;
+                }
+                catch
+                {
+                    mcpWarning = L10n.T("无法同步 MCP 代理端口，请检查 MCP 配置。",
+                        "Could not sync the MCP proxy port. Check the MCP configuration.",
+                        "Не удалось обновить порт прокси MCP. Проверьте настройки MCP.");
+                }
             }
             if (proxyChanged || (!configured && !prefChanged))
             {
                 configured = true;
                 await Check(true);
-                return L10n.T("设置已保存。", "Settings saved. ", "Настройки сохранены. ") + Current.Reason;
+                return L10n.T("设置已保存。", "Settings saved. ", "Настройки сохранены. ") + (mcpWarning ?? Current.Reason);
             }
             return L10n.T("设置已保存。", "Settings saved.", "Настройки сохранены.");
         });
     }
 
-    public Task<string> LaunchThirdPartyAsync(string id, string? workspace = null) => Serialized(async () =>
-    {
-        await Check(true);
-        if (manual || !session.Live || !ThirdPartyProtection.Selected(Settings, Current).Contains(id))
-            return ThirdPartyProtection.NotReady();
-        return ThirdPartyProtection.Launch(id, Current, workspace);
-    });
+    public Task<string> LaunchThirdPartyAsync(string id, string? workspace = null) =>
+        LaunchAuxiliaryAsync(id, (state, current) => ThirdPartyProtection.Launch(id, state, workspace, current));
 
-    public Task<string> LaunchAsync()
+    // Browser profile cleanup, process discovery and Windows activation can take
+    // longer than a guard lease. Serialize only the admission check; never make
+    // the watchdog or the manual block action wait for an external process.
+    internal async Task<string> LaunchAuxiliaryAsync(string? appId, Func<Dashboard, Func<bool>, string> launch)
+    {
+        string changed = L10n.T("专用通道或应用规则已变化，请重新检查。",
+            "The dedicated channel or app rules changed. Check protection again.",
+            "Канал или правила приложения изменились. Проверьте защиту снова.");
+        if (Interlocked.CompareExchange(ref auxiliaryLaunchInProgress, 1, 0) != 0)
+            return L10n.T("正在启动应用，请稍候。", "An application is starting. Please wait.",
+                "Приложение запускается. Подождите.");
+        try
+        {
+            Dashboard? admitted = null;
+            string message = await Serialized(async () =>
+            {
+                await Check(true);
+                var state = Current;
+                if (appId != null && (state.State != GuardState.Protected ||
+                    !ThirdPartyProtection.Selected(Settings, state).Contains(appId))) return ThirdPartyProtection.NotReady();
+                if (!ChannelStatus().Ready || !CanLaunch(state.State)) return changed;
+                admitted = state;
+                return "";
+            }).ConfigureAwait(false);
+            if (admitted is not { } initial) return message;
+
+            bool CurrentLease()
+            {
+                var state = Current;
+                var channel = ChannelStatus();
+                return channel.Ready && channel.ChannelId == initial.ChannelId && channel.Port == initial.TunnelPort &&
+                    initial.SameSystemRouteAs(state) && CanLaunch(initial.State) &&
+                    (appId == null || (ThirdPartyProtection.Selected(Settings, state).Contains(appId) &&
+                        (state.ThirdPartyApps ?? []).SequenceEqual(initial.ThirdPartyApps ?? []) &&
+                        (state.ThirdPartyPaths ?? []).SequenceEqual(initial.ThirdPartyPaths ?? [], StringComparer.OrdinalIgnoreCase)));
+            }
+
+            return await Task.Factory.StartNew(() =>
+            {
+                if (!CurrentLease()) return changed;
+                string result = launch(initial, CurrentLease);
+                return CurrentLease() ? result : changed;
+            }, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { return changed; }
+        finally { Volatile.Write(ref auxiliaryLaunchInProgress, 0); }
+    }
+
+    private bool CanLaunch(GuardState expected) => !manual && !stop.IsCancellationRequested &&
+        Volatile.Read(ref releasing) == 0 && Current.State == expected;
+
+    public async Task<string> LaunchAsync()
     {
         var expected = Current.State;
-        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult(L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова."));
-        return Serialized(async () =>
+        if (expected is not (GuardState.Protected or GuardState.Audit)) return L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова.");
+        if (Interlocked.CompareExchange(ref desktopLaunchInProgress, 1, 0) != 0)
+            return L10n.T("正在启动 Claude，请稍候。", "Claude is starting. Please wait.", "Claude запускается. Подождите.");
+        string changed = L10n.T("保护状态已变化，请重新检查。", "Protection state changed. Recheck before launching.", "Состояние защиты изменилось. Повторите проверку.");
+        try
         {
-            await Check(true);
-            if (Current.State != expected || manual || !session.Live) return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
-            try { return session.Launch(); }
-            catch { return L10n.T("Windows 无法启动 Claude，请检查应用安装和版本。", "Windows could not launch Claude. Verify installation and version.", "Windows не удалось запустить Claude. Проверьте установку и версию."); }
-        });
+            Action? launch = null;
+            string message = await Serialized(async () =>
+            {
+                await Check(true);
+                if (!CanLaunch(expected)) return changed;
+                return session.PrepareLaunch(() => CanLaunch(expected), out launch);
+            }).ConfigureAwait(false);
+            if (launch is null) return message;
+            // A slow MSIX activation must never hold the watchdog or the manual block button.
+            var timer = Stopwatch.StartNew();
+            try { await Task.Run(launch).ConfigureAwait(false); }
+            finally
+            {
+                long ms = timer.ElapsedMilliseconds;
+                if (ms >= 1000)
+                {
+                    try
+                    {
+                        history.Append("Claude Desktop", L10n.T($"Windows 启动请求耗时 {ms} ms。",
+                            $"Windows launch request took {ms} ms.", $"Запрос на запуск в Windows занял {ms} мс."));
+                    }
+                    catch { /* Logging must never change the launch result. */ }
+                }
+            }
+            return CanLaunch(expected) ? message : changed;
+        }
+        catch (OperationCanceledException) { return changed; }
+        catch { return L10n.T("Windows 无法启动 Claude，请检查应用安装和版本。", "Windows could not launch Claude. Verify installation and version.", "Windows не удалось запустить Claude. Проверьте установку и версию."); }
+        finally { Volatile.Write(ref desktopLaunchInProgress, 0); }
     }
 
     public IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode()
@@ -439,13 +546,15 @@ public sealed partial class DesktopController : IDisposable
             : discovered.Select(b => b.Path);
         var baseSnap = TrafficMonitor.Snapshot(path, view.Pid, view.Port, view.Address, view.RemotePort, allowed, blocked,
             view.UpstreamMode, view.WorkerLocalIps, view.AdapterName,
-            allowEmptyClaudePath: Current.RulesOk || view.Pid > 0);
+            allowEmptyClaudePath: Current.RulesOk || view.Pid > 0, desktopPaths: view.DesktopPaths,
+            desktopIngressPort: view.DesktopIngressPort);
         var ev = session.EventsSnapshot();
-        var hygiene = CachedHygiene();
+        var hygiene = CachedHygiene(Current);
         var childAlerts = CachedChildAlerts(discovered.Select(b => b.Path));
         var cowork = CachedCoworkVm(options.Tun);
         var envPollution = CachedEnvPollution();
-        var desktopPolicy = CachedDesktopPolicy();
+        var desktopPolicy = PolicyForChannel(DesktopProxyPolicy.Inspect(), options, Current, session.ChannelId, view,
+            DesktopProxyPolicy.MatchesCurrentPort);
         string ipStabilitySummary = "";
         try
         {
@@ -603,44 +712,30 @@ public sealed partial class DesktopController : IDisposable
         return snapshot;
     }
 
-    private DesktopPolicyStatus CachedDesktopPolicy()
+    internal static DesktopPolicyStatus PolicyForChannel(DesktopPolicyStatus policy, Settings options, Dashboard state,
+        string? channel, ChannelView view, Func<int, bool> matches)
     {
-        DesktopPolicyStatus snapshot;
-        bool stale;
-        lock (auditCacheSync)
-        {
-            snapshot = desktopPolicyCache;
-            stale = Environment.TickCount64 >= desktopPolicyExpires;
-        }
-        if (stale && !stop.IsCancellationRequested && Interlocked.CompareExchange(ref desktopPolicyRefreshing, 1, 0) == 0)
-        {
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    if (stop.IsCancellationRequested) return;
-                    var fresh = DesktopProxyPolicy.Inspect();
-                    lock (auditCacheSync)
-                    {
-                        desktopPolicyCache = fresh;
-                        desktopPolicyExpires = Environment.TickCount64 + 15000;
-                    }
-                }
-                catch { }
-                finally { Volatile.Write(ref desktopPolicyRefreshing, 0); }
-            });
-        }
-        return snapshot;
+        if (!policy.Active) return policy;
+        if (options.SyncDesktopProxyPolicy && !options.DesktopIngress && state.CanCheckLogin &&
+            state.DesktopPolicyActive && channel != null && state.ChannelId == channel &&
+            view.Pid > 0 && view.Pid == state.TunnelPid && view.Port == state.TunnelPort &&
+            view.DesktopIngressPort == 0 && state.DesktopIngressPort == 0 &&
+            policy.CurrentUrl == $"http://127.0.0.1:{view.Port}" && matches(view.Port)) return policy;
+        return policy with { Active = false, Detail = L10n.T(
+            "未确认 Claude Desktop 代理策略与当前专用通道一致。",
+            "The Claude Desktop proxy policy could not be matched to the current tunnel.",
+            "Не удалось подтвердить соответствие политики прокси Claude Desktop текущему туннелю.") };
     }
 
-    private HygieneReport CachedHygiene()
+    private HygieneReport CachedHygiene(Dashboard state)
     {
         int expectedPort = session.DesktopLaunchPort;
+        int expectedIngress = session.DesktopIngressPort;
         HygieneReport snapshot;
         bool stale;
         lock (hygieneSync)
         {
-            bool samePort = hygienePort == expectedPort;
+            bool samePort = hygienePort == expectedPort && hygieneIngressPort == expectedIngress;
             snapshot = samePort ? hygieneCache : new(false, false, 0, 0, "");
             stale = !samePort || Environment.TickCount64 >= hygieneExpires;
         }
@@ -651,16 +746,19 @@ public sealed partial class DesktopController : IDisposable
                 try
                 {
                     if (stop.IsCancellationRequested) return;
-                    RefreshHygiene(expectedPort);
+                    RefreshHygiene(expectedPort, expectedIngress);
                 }
                 catch { }
                 finally { Volatile.Write(ref hygieneRefreshing, 0); }
             });
         }
-        return snapshot;
+        // Cache the command-line audit only. Reevaluate the policy and Desktop-only
+        // TCP evidence for the current lease before suppressing any launch warning.
+        return ProcessHygiene.WithPolicy(snapshot, Settings, state, session.ChannelId);
     }
 
-    public HygieneReport AuditDesktopHygiene() => RefreshHygiene(session.DesktopLaunchPort);
+    public HygieneReport AuditDesktopHygiene() => ProcessHygiene.WithPolicy(
+        RefreshHygiene(session.DesktopLaunchPort, session.DesktopIngressPort), Settings, Current, session.ChannelId);
 
     public void RefreshClaudeProcesses()
     {
@@ -671,14 +769,15 @@ public sealed partial class DesktopController : IDisposable
         finally { Wake(); }
     }
 
-    private HygieneReport RefreshHygiene(int expectedPort)
+    private HygieneReport RefreshHygiene(int expectedPort, int expectedIngress)
     {
-        var fresh = auditDesktop(expectedPort);
+        var fresh = auditDesktop(expectedPort, expectedIngress);
         lock (hygieneSync)
         {
-            if (session.DesktopLaunchPort != expectedPort) return fresh;
+            if (session.DesktopLaunchPort != expectedPort || session.DesktopIngressPort != expectedIngress) return fresh;
             hygieneCache = fresh;
             hygienePort = expectedPort;
+            hygieneIngressPort = expectedIngress;
             hygieneExpires = Environment.TickCount64 + 5000;
         }
         return fresh;
@@ -696,14 +795,8 @@ public sealed partial class DesktopController : IDisposable
         var expected = Current.State;
         if (expected is not (GuardState.Protected or GuardState.Audit))
             return Task.FromResult(L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова."));
-        return Serialized(async () =>
-        {
-            await Check(true);
-            if (Current.State != expected || manual || !session.Live)
-                return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
-            var (_, message) = ProtectedBrowser.Launch(Current.TunnelPort);
-            return message;
-        });
+        return LaunchAuxiliaryAsync(null, (state, current) =>
+            ProtectedBrowser.Launch(state.TunnelPort, stillCurrent: () => state.State == expected && current()).Message);
     }
 
     public IntegrationStatus GetCliIntegrationStatus() => CliIntegration.GetStatus(Settings.Tun);
@@ -762,16 +855,7 @@ public sealed partial class DesktopController : IDisposable
         return fresh;
     }
 
-    public DesktopPolicyStatus InspectDesktopPolicy()
-    {
-        var fresh = DesktopProxyPolicy.Inspect();
-        lock (auditCacheSync)
-        {
-            desktopPolicyCache = fresh;
-            desktopPolicyExpires = Environment.TickCount64 + 15000;
-        }
-        return fresh;
-    }
+    public DesktopPolicyStatus InspectDesktopPolicy() => DesktopProxyPolicy.Inspect();
 
     public IReadOnlyList<McpServerEntry> DiscoverMcpServers() => McpProxyManager.Discover();
 
@@ -810,19 +894,20 @@ public sealed partial class DesktopController : IDisposable
 
     public McpProxyActionResult RestoreAllMcpProxies() => McpProxyManager.RestoreAll();
 
-    public Task<string> LaunchClaudeCodeAsync()
+    public async Task<string> LaunchClaudeCodeAsync()
     {
         var expected = Current.State;
-        if (expected is not (GuardState.Protected or GuardState.Audit)) return Task.FromResult(L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова."));
-        if (!Settings.ProtectClaudeCode) return Task.FromResult(L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках."));
-        return Serialized(async () =>
+        if (expected is not (GuardState.Protected or GuardState.Audit)) return L10n.T("网络保护尚未就绪。", "Network protection is not ready yet.", "Сетевая защита ещё не готова.");
+        if (!Settings.ProtectClaudeCode) return L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках.");
+        try
         {
-            await Check(true);
-            if (Current.State != expected || manual || !session.Live) return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
-            if (!Settings.ProtectClaudeCode) return L10n.T("尚未启用 Claude Code / CLI 保护。请在设置中开启后再启动。", "Claude Code / CLI protection is disabled. Enable it in Settings first.", "Защита Claude Code / CLI отключена. Включите её в Настройках.");
-            try { return session.LaunchCodeTerminal(Settings); }
-            catch { return L10n.T("Windows 无法启动 Claude Code 终端，请检查安装和权限。", "Windows could not launch the Claude Code terminal. Check installation and permissions.", "Windows не удалось запустить терминал Claude Code. Проверьте установку и права."); }
-        });
+            await CheckAsync().ConfigureAwait(false);
+            var initial = ChannelStatus();
+            if (!CanLaunch(expected) || !initial.Ready || !initial.ProtectClaudeCode)
+                return L10n.T("状态已变化，请重新检查。", "Protection state changed; please recheck.", "Состояние защиты изменилось; повторите проверку.");
+            return await Task.Run(() => session.LaunchCodeTerminal(initial, ChannelStatus)).ConfigureAwait(false);
+        }
+        catch { return L10n.T("Windows 无法启动 Claude Code 终端，请检查安装和权限。", "Windows could not launch the Claude Code terminal. Check installation and permissions.", "Windows не удалось запустить терминал Claude Code. Проверьте установку и права."); }
     }
 
     public string ProxyEnvSnippet()
@@ -850,18 +935,51 @@ public sealed partial class DesktopController : IDisposable
             """;
     }
 
-    internal ChannelInfo ChannelStatus()
+    public Task<ManagedRouteReport> InspectSystemRouteAsync(Settings settings, CancellationToken token)
     {
-        var state = Current;
-        var view = session.View();
-        bool live = session.Live;
-        bool ready = live && state.RulesOk && state.State is GuardState.Protected or GuardState.Audit;
-        return new ChannelInfo(ready, state.State.ToString(), live ? view.Port : 0, state.Reason,
-            Settings.ProtectClaudeCode, Settings.ClaudeCodePaths);
+        // Reuse an endpoint only while the same verified lease is current. Never
+        // wait for I/O under the guard's renewal gate or expose the node over IPC.
+        string? id = session.ChannelId;
+        System.Net.IPAddress? Existing(ProxySnapshot snapshot)
+        {
+            var state = Current;
+            if (!session.Live || id == null || id != state.ChannelId || settings != Settings || !ConnectionEvidence.Ready(state) ||
+                state.RouteKey != snapshot.Revision || snapshot.UpstreamMode != "direct") return null;
+            var view = session.View();
+            return view.UpstreamMode == "direct" && view.Pid == state.TunnelPid &&
+                view.RemotePort == snapshot.Outbound["server_port"]?.GetValue<int>() &&
+                session.Live && session.ChannelId == id && state.SameSystemRouteAs(Current) ? view.Address : null;
+        }
+        return ManagedRouteCheck.InspectCurrent(settings, Existing, token, ChannelStatus);
     }
 
-    public async Task<string> InstallAsync()
+    public Task<ManagedRouteTestReport> TestSystemRouteAsync(CancellationToken token)
     {
+        return ManagedRouteSelfTest.RunAsync(null, token, ChannelStatus);
+    }
+
+    public Task<ManagedRouteTestReport> TestLiveRouteAsync(CancellationToken token) =>
+        Task.Run(() => LiveRouteTest.RunAsync(token, () => Task.FromResult(ChannelStatus())), token);
+
+    internal ChannelInfo ChannelStatus()
+    {
+        var id = session.ChannelId;
+        var state = Current;
+        var options = Settings;
+        var covered = session.CoveredCodePaths;
+        bool ready = id != null && id == state.ChannelId && state.RulesOk && state.TunnelOk &&
+            state.TunnelPort is >= 30000 and <= 46000 && state.TunnelPort == session.DesktopLaunchPort &&
+            state.State is GuardState.Protected or GuardState.Audit && session.LaunchLeaseFresh &&
+            CanLaunch(state.State) && ReferenceEquals(options, Settings) && id == session.ChannelId;
+        return new ChannelInfo(ready, state.State.ToString(), ready ? state.TunnelPort : 0, state.Reason,
+            options.ProtectClaudeCode, options.ClaudeCodePaths, ready ? id : null,
+            ready && options.ProtectClaudeCode ? covered : null, state.RulesOk && session.RouteTestReady);
+    }
+
+    public Task<string> InstallAsync() => Task.Run(async () =>
+    {
+        try { EnsureThirdPartyAppsClosed(); }
+        catch (InvalidOperationException ex) { return ex.Message; }
         if (ClaudePackage.Running()) return L10n.T("请先完全退出 Claude，再安装保护服务。", "Quit Claude completely before installing the guard service.", "Полностью закройте Claude перед установкой службы защиты.");
         var file = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Install.ps1"));
         if (!File.Exists(file)) return L10n.T("请从完整安装包运行安装程序。已安装的服务可在 Windows 服务中检查。", "Run the installer from the full release package. Installed services can be checked in Windows Services.", "Запустите установщик из полного пакета релиза. Установленную службу можно проверить в Службах Windows.");
@@ -872,181 +990,16 @@ public sealed partial class DesktopController : IDisposable
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file }) info.ArgumentList.Add(arg);
         try
         {
-            using var task = Process.Start(info)!;
-            await task.WaitForExitAsync();
-            return task.ExitCode == 0
+            int result = await ChangeServiceAsync(() => StartServiceAction(info), TimeSpan.FromMinutes(2), disconnect: false);
+            return result == 0
                 ? L10n.T("已安装。请从托盘退出本窗口，再从开始菜单启动已安装版本。", "Installed. Exit this window from the tray and launch the installed app from the Start Menu.", "Установлено. Закройте это окно через трей и запустите установленную версию из меню «Пуск».")
                 : L10n.T("安装未完成，请查看安装说明并检查服务状态。", "Installation did not complete. Check the setup guide and Windows Service status.", "Установка не завершена. Проверьте руководство и статус службы Windows.");
         }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return ServiceChangeTimeout; }
         catch { return L10n.T("安装未执行或已取消。", "Installation was not run or was cancelled.", "Установка не выполнена или отменена."); }
-    }
+    });
 
-    internal static string? FindSetupUninstaller(string? programDataDir = null)
-    {
-        try
-        {
-            string root = string.IsNullOrWhiteSpace(programDataDir)
-                ? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)
-                : programDataDir;
-            if (string.IsNullOrWhiteSpace(root)) return null;
-            string candidate = Path.GetFullPath(Path.Combine(root, "ProxyProtect-Claude", "Setup", "unins000.exe"));
-            return ClaudeCode.IsSafeLocalFile(candidate) ? candidate : null;
-        }
-        catch { return null; }
-    }
-
-    public bool HasSetupUninstaller() => FindSetupUninstaller() is not null;
-
-    public bool HasInstalledGuardService() =>
-        WindowsGuard.IsServiceInstalled() ||
-        HasSetupUninstaller() ||
-        ClaudeCode.IsSafeLocalFile(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
-
-    internal static string BuildUninstallEncodedCommand(int callerPid, string uninstallScriptPath, string enginePath,
-        string okTitle, string okBody, string errTitle, bool validateFixedHome = true)
-    {
-        if (callerPid <= 0)
-            throw new ArgumentOutOfRangeException(nameof(callerPid), "Caller PID must be positive.");
-        if (string.IsNullOrWhiteSpace(uninstallScriptPath) || !Path.IsPathFullyQualified(uninstallScriptPath))
-            throw new ArgumentException("Uninstall script path must be fully qualified.", nameof(uninstallScriptPath));
-        string fullScript = Path.GetFullPath(uninstallScriptPath);
-        if (validateFixedHome)
-        {
-            string expectedScript = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
-            if (!string.Equals(fullScript, expectedScript, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Untrusted uninstall script path.", nameof(uninstallScriptPath));
-        }
-        else if (!fullScript.EndsWith(@"\Uninstall.ps1", StringComparison.OrdinalIgnoreCase) || !ClaudeCode.IsSafeLocalFile(fullScript))
-        {
-            throw new ArgumentException("Untrusted uninstall script path.", nameof(uninstallScriptPath));
-        }
-
-        if (string.IsNullOrWhiteSpace(enginePath) || !Path.IsPathFullyQualified(enginePath))
-            throw new ArgumentException("Engine path must be fully qualified.", nameof(enginePath));
-        string fullEngine = Path.GetFullPath(enginePath);
-        if (validateFixedHome)
-        {
-            string expectedEngine = Path.GetFullPath(GuardProtocol.Worker);
-            if (!string.Equals(fullEngine, expectedEngine, StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Untrusted engine path.", nameof(enginePath));
-        }
-
-        static string PsSingleQuoted(string value)
-        {
-            string cleaned = (value ?? "")
-                .Replace("\0", "")
-                .Replace('\u2018', '\'')
-                .Replace('\u2019', '\'')
-                .Replace('\u201A', '\'')
-                .Replace('\u201B', '\'');
-            return "'" + cleaned.Replace("'", "''") + "'";
-        }
-
-        string script = string.Join("\n",
-        [
-            "$ErrorActionPreference = 'Stop'",
-            "Set-Location -LiteralPath $env:SystemRoot",
-            "try {",
-            $"    Wait-Process -Id {callerPid} -Timeout 10 -ErrorAction SilentlyContinue",
-            $"    $enginePath = {PsSingleQuoted(fullEngine)}",
-            "    $deadline = [DateTime]::UtcNow.AddSeconds(5)",
-            "    while ([DateTime]::UtcNow -lt $deadline) {",
-            "        $workers = @(Get-CimInstance Win32_Process -Filter \"Name = 'sing-box.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -eq $enginePath })",
-            "        if ($workers.Count -eq 0) { break }",
-            "        Start-Sleep -Milliseconds 150",
-            "    }",
-            $"    & {PsSingleQuoted(fullScript)}",
-            "    Add-Type -AssemblyName System.Windows.Forms",
-            $"    [System.Windows.Forms.MessageBox]::Show({PsSingleQuoted(okBody)}, {PsSingleQuoted(okTitle)}, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null",
-            "} catch {",
-            "    $msg = $_.Exception.Message",
-            "    if ([string]::IsNullOrWhiteSpace($msg)) { $msg = [string]$_ }",
-            "    try {",
-            "        Add-Type -AssemblyName System.Windows.Forms",
-            $"        [System.Windows.Forms.MessageBox]::Show($msg, {PsSingleQuoted(errTitle)}, [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null",
-            "    } catch {}",
-            "    exit 1",
-            "}"
-        ]);
-        return Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
-    }
-
-    public (bool Started, string Message) StartUninstallService()
-    {
-        if (ClaudePackage.Running())
-            return (false, L10n.T(
-                "请先完全退出 Claude Desktop，再卸载保护服务。",
-                "Quit Claude Desktop completely before uninstalling the guard service.",
-                "Полностью закройте Claude Desktop перед удалением службы защиты."));
-
-        string? setupUninstaller = FindSetupUninstaller();
-        if (setupUninstaller is not null)
-        {
-            var info = new ProcessStartInfo(setupUninstaller)
-            {
-                UseShellExecute = true,
-                Verb = "runas",
-                WorkingDirectory = Environment.SystemDirectory
-            };
-            try
-            {
-                using var proc = Process.Start(info);
-                if (proc is null)
-                    return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
-                return (true, L10n.T(
-                    "已启动卸载程序，当前窗口将自动关闭。",
-                    "Uninstaller launched; this window will close automatically.",
-                    "Установщик удаления запущен; окно закроется автоматически."));
-            }
-            catch
-            {
-                return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
-            }
-        }
-
-        string uninstallScript = Path.GetFullPath(Path.Combine(GuardProtocol.Home, "Uninstall.ps1"));
-        if (ClaudeCode.IsSafeLocalFile(uninstallScript))
-        {
-            try
-            {
-                string encoded = BuildUninstallEncodedCommand(
-                    Environment.ProcessId,
-                    uninstallScript,
-                    GuardProtocol.Worker,
-                    L10n.T("卸载完成", "Uninstall Complete", "Удаление завершено"),
-                    L10n.T(
-                        "保护服务与系统阻断规则已卸载。您的个人设置与历史记录仍保留在本地数据目录中。",
-                        "The guard service and system WFP blocking rules have been uninstalled. Your local settings and history remain preserved.",
-                        "Служба защиты и системные правила WFP удалены. Локальные настройки и история сохранены."),
-                    L10n.T("卸载失败", "Uninstall Failed", "Ошибка удаления"));
-                var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
-                {
-                    UseShellExecute = true,
-                    Verb = "runas",
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    WorkingDirectory = Environment.SystemDirectory
-                };
-                foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded })
-                    info.ArgumentList.Add(arg);
-                using var proc = Process.Start(info);
-                if (proc is null)
-                    return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
-                return (true, L10n.T(
-                    "已启动卸载程序，当前窗口将自动关闭。",
-                    "Uninstaller launched; this window will close automatically.",
-                    "Установщик удаления запущен; окно закроется автоматически."));
-            }
-            catch
-            {
-                return (false, L10n.T("卸载未执行或已取消。", "Uninstallation was not run or was cancelled.", "Удаление не выполнено или отменено."));
-            }
-        }
-
-        return (false, L10n.T(
-            "当前未检测到可卸载的保护服务安装目录。",
-            "No installed guard service directory found to uninstall.",
-            "Каталог установленной службы защиты для удаления не найден."));
-    }
+    public bool HasInstalledGuardService() => WindowsGuard.IsServiceInstalled();
 
     public string DetectConfig(string client) => ProxyAdapter.FindConfig(client);
     public IReadOnlyList<VirtualAdapterInfo> ListVirtualAdapters() => NetworkChecks.ListVirtualAdapters();
@@ -1054,7 +1007,11 @@ public sealed partial class DesktopController : IDisposable
         NetworkChecks.DetectLocalProxy() is { } found
             ? (found.Protocol, found.Endpoint, found.Port, found.ProcessName)
             : null;
-    public void Export(string path) => store.Export(path);
+    public void Export(string path)
+    {
+        history.Pending.GetAwaiter().GetResult();
+        store.Export(path);
+    }
 
     private static async Task<(int Port, int Owner)?> TryClientProxyAsync(Settings options, CancellationToken token)
     {
@@ -1065,7 +1022,8 @@ public sealed partial class DesktopController : IDisposable
             probe.CancelAfter(1200);
             var snap = await ProxyAdapter.ReadAsync(options, probe.Token);
             if (snap.Port is < 1 or > 65535) return null;
-            int owner = LocalPorts.Owner(snap.Port);
+            int owner = options.Client == "LocalProxy" ? LocalPorts.Owner(snap.Port) :
+                NetworkChecks.VerifyNodeOwner(options, snap);
             if (owner <= 0) return null;
             if (options.Client == "LocalProxy")
             {
@@ -1074,15 +1032,6 @@ public sealed partial class DesktopController : IDisposable
                     return null;
                 return (snap.Port, owner);
             }
-            if (options.Client == "v2rayN" && snap.ApiPort == 0)
-            {
-                if (!LocalPorts.IsCore(snap.Port, options.Client) ||
-                    (snap.UpstreamOwnerPid > 0 && owner != snap.UpstreamOwnerPid))
-                    return null;
-                return (snap.Port, owner);
-            }
-            if (owner != LocalPorts.Owner(snap.ApiPort) || !LocalPorts.IsCore(snap.Port, options.Client))
-                return null;
             return (snap.Port, owner);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -1114,6 +1063,7 @@ public sealed partial class DesktopController : IDisposable
 
     public void LaunchUpdate(PreparedUpdate prepared)
     {
+        EnsureThirdPartyAppsClosed();
         ProcessTableCache.Invalidate();
         if (ClaudePackage.Running() || ClaudePackage.CodeRunning(ClaudeCode.ParseExtraPaths(Settings.ClaudeCodePaths)))
             throw new InvalidOperationException(L10n.T("检测到 Claude 再次运行，安装已暂停。请关闭可能自动启动 Claude 的工具，再点击更新。",
@@ -1162,6 +1112,7 @@ public sealed partial class DesktopController : IDisposable
                 StopNetworkEvents();
                 stop.Cancel();
                 session.Dispose();
+                history.DrainOnExit();
             }
             return result;
         }
@@ -1193,5 +1144,6 @@ public sealed partial class DesktopController : IDisposable
         }
         else session.Dispose();
         try { Volatile.Read(ref exitHistoryTask)?.Wait(500); } catch { }
+        history.DrainOnExit();
     }
 }

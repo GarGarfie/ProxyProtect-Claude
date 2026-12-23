@@ -13,8 +13,10 @@ internal static class DiagnosticCases
 
     internal static async Task Run()
     {
+        CoverageCases.Run();
+        await DiagnosticPipeCases.Run();
         var all = CheckCatalog.Select("deep");
-        Expect(all.Length == 21 && all.Distinct().Count() == 21 && CheckCatalog.Select("local").All(id => !CheckCatalog.Remote(id)),
+        Expect(all.Length == 25 && all.Distinct().Count() == 25 && CheckCatalog.Select("local").All(id => !CheckCatalog.Remote(id)),
             "catalog classification");
         Expect(CheckCatalog.Remote("25") && CheckCatalog.Select("tunnel").Contains("25") &&
             !CheckCatalog.Remote("26") && CheckCatalog.Select("local").Contains("26") &&
@@ -116,6 +118,7 @@ internal static class DiagnosticCases
         var stamp = new EnvironmentStamp("one","server","a","mode");
         Expect(stamp.Changes(stamp) == "" && stamp.Changes(stamp with { Adapters = "b" }).Contains("网卡"),"network baseline");
         TestEnvironmentChanges(vpnSnapA, vpnSnapB);
+        TestConnectionEvidence();
         var tracker = new ExitTracker();
         var state = new Dashboard(GuardState.Protected,"ok","Rule","secret label","1.1.1.1","US",DateTime.Now,true,true,true,true)
             { NodeKey = "alpha" };
@@ -189,6 +192,9 @@ internal static class DiagnosticCases
             Expect(results.Single(r => r.Id == "25") is { Level: "未知" } r25 && r25.Detail.Contains("跳过"), "check 25 attempted network without tunnel");
             Expect(results.Single(r => r.Id == "26").Level is "通过" or "信息" or "提醒" or "异常", "check 26 missing or unexpected level");
             Expect(results.Single(r => r.Id == "27") is { Level: "未知" } r27 && r27.Detail.Contains("跳过"), "check 27 attempted network without tunnel");
+            var path = results.Single(r => r.Id == "31");
+            Expect(path.Level != "通过" && path.Detail.Contains("无应用级代理通信") && path.Detail.Contains("通道失效阻断"),
+                "check 31 missing from local diagnostics");
             string report = controller.Report();
             using var json = JsonDocument.Parse(report);
             var exits = json.RootElement.GetProperty("Recent").EnumerateArray()
@@ -197,7 +203,7 @@ internal static class DiagnosticCases
                 !report.Contains("secret label"), "JSON must preserve new IPs without reconstructing old ones");
             string cli = controller.Report("local",summary);
             Expect(cli.Contains("2606:4700:4700::1111") && !cli.Contains(marker), "CLI report exit history");
-            Expect(json.RootElement.GetProperty("Checks").GetArrayLength()==21 && !report.Contains(marker)
+            Expect(json.RootElement.GetProperty("Checks").GetArrayLength()==all.Length && !report.Contains(marker)
                 && !report.Contains(temp.Name) && store.Load().Manual, "report or manual state");
             controller.InvalidateResults();
             Expect(controller.Findings.All(r => r.Stale),"data not invalidated");
@@ -358,6 +364,108 @@ internal static class DiagnosticCases
         TestProtectedBrowserPipeDetachment();
     }
 
+    private static void TestConnectionEvidence()
+    {
+        var idle = new Dashboard(GuardState.Protected, "ready", "", "", "", "", DateTime.Now, true, true, true, true)
+            {
+                TunnelPort = 34122, TunnelPid = 321, ProtectedConnectionObserved = false,
+                DesktopConnectionObserved = false, EventsSubscribed = true, BlockedDropsTotal = 15
+            };
+        var stopped = idle with { ClaudeRunning = false };
+        var online = idle with { ProtectedConnectionObserved = true, DesktopConnectionObserved = true };
+        var cliOnly = idle with { ClaudeCodeRunning = true, ProtectedConnectionObserved = true };
+        var noSample = online with { ProtectedConnectionObserved = null, DesktopConnectionObserved = null };
+        var blocked = online with { State = GuardState.Blocked, Issue = GuardIssue.OffTunnel, Reason = "off-tunnel" };
+        Expect(ConnectionEvidence.Banner(stopped, null).Detail.Contains("未运行") &&
+            ConnectionEvidence.Banner(idle, null) is ("保护已就绪", var detail) && detail.Contains("暂未观测") &&
+            LocalChecks.ProtectionStatus(stopped).Level == "信息" && LocalChecks.ProtectionStatus(idle).Level == "信息",
+            "inactive app, idle app and ready tunnel conflated");
+        Expect(LocalChecks.ProtectionStatus(online).Level == "通过" && ConnectionEvidence.Observed(online) &&
+            ConnectionEvidence.Observed(cliOnly with { ClaudeRunning = false }) &&
+            !ConnectionEvidence.Observed(online with { ClaudeRunning = false }),
+            "app presence or protected TCP evidence was ignored");
+        Expect(!ConnectionEvidence.Observed(cliOnly) && LocalChecks.ProtectionStatus(cliOnly).Level == "信息" &&
+            ConnectionEvidence.Banner(cliOnly, null) is ("保护已就绪", var cliDetail) &&
+            cliDetail.Contains("Claude Desktop") && cliDetail.Contains("其他应用") &&
+            !ConnectionEvidence.Observed(online with { DesktopConnectionObserved = null }) &&
+            ConnectionEvidence.Banner(online with { DesktopConnectionObserved = null }, null).Detail.Contains("无法核实"),
+            "CLI traffic or missing Desktop evidence confirmed Desktop");
+        Expect(LocalChecks.ProtectionStatus(noSample).Level == "未知" &&
+            LocalChecks.ProtectionStatus(blocked).Level == "异常" &&
+            !ConnectionEvidence.Observed(blocked) &&
+            !ConnectionEvidence.Observed(online with { TunnelOk = false }) &&
+            !ConnectionEvidence.Observed(online with { RulesOk = false }) &&
+            !ConnectionEvidence.Observed(online with { ProcessOk = false }), "stale observation survived missing evidence");
+
+        var loop = System.Net.IPAddress.Loopback;
+        var node = System.Net.IPAddress.Parse("192.0.2.13");
+        var app = new TrafficMonitor.Connection(TrafficMonitor.Role.Claude, 5, loop, 45678, loop, idle.TunnelPort);
+        var worker = new TrafficMonitor.Connection(TrafficMonitor.Role.Worker, 5, loop, 45679, node, 443);
+        LiveStatusSnapshot Live(params TrafficMonitor.Connection[] rows) =>
+            TrafficMonitor.EvaluateSnapshot(rows, 321, idle.TunnelPort, node, 443);
+        var snapshot = Live(app, worker);
+        var unsafeSnapshot = Live(app, app with { Remote = node, RemotePort = 443 });
+        var cliSnapshot = Live(app with { Owner = TrafficMonitor.Role.ClaudeCode });
+        static bool OffersPathCheck(Dashboard state, LiveStatusSnapshot? live = null)
+        {
+            ConnectionEvidence.Banner(state, live, out bool desktopIdle);
+            return desktopIdle;
+        }
+        Expect(OffersPathCheck(idle) && OffersPathCheck(cliOnly) && OffersPathCheck(online, Live(worker)) &&
+            OffersPathCheck(online, cliSnapshot) && !OffersPathCheck(stopped) && !OffersPathCheck(online) &&
+            !OffersPathCheck(blocked, cliSnapshot) && !OffersPathCheck(noSample) &&
+            !OffersPathCheck(idle, snapshot) && !OffersPathCheck(idle, unsafeSnapshot) &&
+            !OffersPathCheck(idle, cliSnapshot with { Available = false }) &&
+            !OffersPathCheck(idle, cliSnapshot with { WorkerPid = 322 }) &&
+            !OffersPathCheck(idle, cliSnapshot with { LocalPort = 34123 }),
+            "Desktop path check action requires current, safe evidence of no Desktop connection");
+        Expect(snapshot is { ProtectedConnectionObserved: true, DesktopConnectionObserved: true } &&
+            cliSnapshot is { ProtectedConnectionObserved: true, DesktopConnectionObserved: false } &&
+            Live(worker) is { ProtectedConnectionObserved: false, DesktopConnectionObserved: false } &&
+            Live(app with { State = 3 }) is { ProtectedConnectionObserved: false, DesktopConnectionObserved: false } &&
+            unsafeSnapshot is { ProtectedConnectionObserved: null, DesktopConnectionObserved: null },
+            "live TCP evidence must require a safe, established app stream");
+        Expect(ConnectionEvidence.Banner(idle, snapshot).Title == "已观测到受保护连接" &&
+            ConnectionEvidence.Banner(online, cliSnapshot).Title == "保护已就绪" &&
+            ConnectionEvidence.Banner(cliOnly, snapshot).Title == "已观测到受保护连接" &&
+            ConnectionEvidence.Banner(online, Live(worker)).Title == "保护已就绪" &&
+            ConnectionEvidence.Banner(online, unsafeSnapshot).Title == "检测到异常连接" &&
+            ConnectionEvidence.Banner(cliOnly, unsafeSnapshot).Title == "检测到异常连接" &&
+            ConnectionEvidence.Banner(online, snapshot with { Available = false }).Detail.Contains("无法核实") &&
+            ConnectionEvidence.Banner(online, snapshot with { WorkerPid = 322 }).Detail.Contains("无法核实") &&
+            ConnectionEvidence.Banner(online, snapshot with { LocalPort = 34123 }).Detail.Contains("无法核实"),
+            "live data did not supersede an earlier sample");
+
+        var language = L10n.Current;
+        try
+        {
+            foreach (var lang in new[] { AppLanguage.Zh, AppLanguage.En, AppLanguage.Ru })
+            {
+                L10n.SetLanguage(lang);
+                var title = ConnectionEvidence.Banner(online, null).Title;
+                Expect(title == L10n.T("已观测到受保护连接", "Protected connection observed", "Защищённое соединение"),
+                    "missing observed-connection translation");
+                Expect(ConnectionEvidence.Banner(online, cliSnapshot).Detail.Contains(
+                    L10n.T("其他应用", "other apps", "другие приложения")) &&
+                    ConnectionEvidence.Description(idle).Contains(CheckCatalog.Name("31")),
+                    $"missing {lang} Desktop idle guidance");
+                foreach (var id in new[] { "02", "05", "06", "07" })
+                {
+                    var result = LocalChecks.ExplainTraffic(new(id, "未知", "source", "evidence"), idle);
+                    Expect(result.Level == "未知" && result.Detail.Contains("source") &&
+                        result.Detail.Contains(L10n.T("重测", "retest", "повторите"), StringComparison.OrdinalIgnoreCase),
+                        $"missing {lang} diagnostic guidance for {id}");
+                }
+            }
+        }
+        finally { L10n.SetLanguage(language); }
+        Expect(LocalChecks.ExplainTraffic(new("02", "未知", "", ""), stopped).Detail.Contains("均未运行") &&
+            LocalChecks.ExplainTraffic(new("06", "通过", "", ""), online with { RulesOk = false }).Level == "未知" &&
+            LocalChecks.ExplainTraffic(new("02", "异常", "external", ""), online).Level == "异常" &&
+            LocalChecks.ExplainTraffic(new("07", "提醒", "", ""), idle).Level == "提醒",
+            "rule state or missing telemetry masked a diagnostic finding");
+    }
+
     private static void TestEnvironmentChanges(ProxySnapshot a, ProxySnapshot b)
     {
         var options = new Settings { Client = "VpnInterface", ConfigPath = @"C:\private\profile.yaml", Group = "PRIVATE_fixture" };
@@ -373,8 +481,9 @@ internal static class DiagnosticCases
             report.PreviousAt == before.CapturedAt && report.CurrentAt == after.CapturedAt &&
             row.Label == "节点" && row.Before == a.Node && row.After == b.Node &&
             !JsonSerializer.Serialize(changed).Contains("WireGuard"), "node diff lost timestamps, names, or privacy");
-        Expect(LocalChecks.EnvironmentDiff(null, after, "").EnvironmentReport == null &&
-            LocalChecks.EnvironmentDiff(before, null, "missing").Detail == "missing" &&
+        var missing = LocalChecks.EnvironmentDiff(before, null, "missing");
+        Expect(LocalChecks.EnvironmentDiff(null, after, "") is { Level: "未知", EnvironmentReport: null } &&
+            missing is { Level: "未知", EnvironmentReport: null } && missing.Detail.Contains("missing") &&
             LocalChecks.EnvironmentDiff(before, before with { CapturedAt = after.CapturedAt }, "") is
                 { Level: "通过", EnvironmentReport: null }, "missing or unchanged baseline produced a change report");
 
@@ -387,6 +496,23 @@ internal static class DiagnosticCases
             "changed connection behind the same node name was not explained");
         var sensitive = EnvironmentStamp.Capture(before.Server, a.Mode, options, "https://user:pw@private.example/sub?token=test");
         Expect(sensitive.NodeName == null, "subscription URL was persisted as a node name");
+
+        string direct = Path.Combine(GuardProtocol.WindowsAppsRoot, @"Claude_19.39161.1.0_x64__pzs8sxrjxfjjc\app\Claude.exe");
+        string store = Path.Combine(GuardProtocol.WindowsAppsRoot, @"AnthropicPBC.Claude_19.39161.4.0_x64__fnn82j28hfe8t\app\Claude.exe");
+        string newer = store.Replace(".4.0_", ".10.0_");
+        var single = before.WithDesktops([direct]);
+        Expect(single.Version == Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(direct))), "single-package baselines must remain compatible");
+        var dual = before.WithDesktops([direct, store]);
+        Expect(dual == before.WithDesktops([store, direct]) &&
+            !JsonSerializer.Serialize(dual).Contains("WindowsApps"), "desktop order or path leaked into display metadata");
+        var upgrade = LocalChecks.EnvironmentDiff(dual, before.WithDesktops([direct, newer]), "");
+        Expect(upgrade.EnvironmentReport is { Rows: [var update] } && update.Label == "Claude 版本" &&
+            update.Before.Contains("Microsoft Store 19.39161.4.0") && update.After.Contains("Microsoft Store 19.39161.10.0") &&
+            update.After.Contains("官网版 19.39161.1.0"), "Store-only update missing in dual-install comparison");
+        var removed = dual.Compare(single).Rows.Single();
+        Expect(removed.Before.Contains("Microsoft Store") && !removed.After.Contains("Microsoft Store") &&
+            removed.After.Contains("19.39161.1.0"), "Store removal must retain direct version in comparison");
 
         var language = L10n.Current;
         try
@@ -557,13 +683,14 @@ internal static class DiagnosticCases
         public bool ThrowLookup;
         public int CreateCalls;
         public LatchTestTunnel? LastWorker;
-        public override string CurrentPackage() => "current";
+        public override string[] CurrentDesktops() => ["current"];
         public override bool ClaudeRunning() => false;
         public override bool ClaudeCodeRunning(IEnumerable<string>? extraPaths = null) => false;
         public override IReadOnlyList<ClaudeCodeBinary> DiscoverClaudeCode(IEnumerable<string>? extraPaths = null) => [];
         public override TrafficSample Sample(string path, int pid, int port, System.Net.IPAddress? address, int remotePort,
             IEnumerable<string>? allowedClaudeCode = null, IEnumerable<string>? blockedClaudeCode = null,
-            string upstreamMode = "direct", IReadOnlyCollection<System.Net.IPAddress>? workerLocalIps = null)
+            string upstreamMode = "direct", IReadOnlyCollection<System.Net.IPAddress>? workerLocalIps = null,
+            IEnumerable<string>? desktopPaths = null, int desktopIngressPort = 0)
             => new(true, false, "未观测", "未观测");
         public override Task<ProxySnapshot> Read(Settings settings, CancellationToken token) =>
             Task.FromResult(new ProxySnapshot

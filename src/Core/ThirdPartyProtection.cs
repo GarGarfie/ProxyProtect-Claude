@@ -74,7 +74,7 @@ public static class ThirdPartyProtection
         return info;
     }
 
-    internal static string Launch(string id, Dashboard status, string? workspace = null)
+    internal static string Launch(string id, Dashboard status, string? workspace, Func<bool> stillCurrent)
     {
         try
         {
@@ -93,7 +93,9 @@ public static class ThirdPartyProtection
                 return L10n.T("请先完全退出该应用及其后台进程，再通过专用代理启动。",
                     "Fully exit the app and its background processes before starting it with the proxy.",
                     "Закройте приложение и его фоновые процессы перед запуском через прокси.");
-            using var process = Process.Start(StartInfo(app, status.TunnelPort, workspace)) ?? throw new InvalidOperationException();
+            var start = StartInfo(app, status.TunnelPort, workspace);
+            if (!stillCurrent()) return NotReady();
+            using var process = Process.Start(start) ?? throw new InvalidOperationException();
             return L10n.T("已带代理参数启动，请检查应用的实际连接。",
                 "Started with proxy options. Check the app's connections.",
                 "Приложение запущено с параметрами прокси. Проверьте подключения.");

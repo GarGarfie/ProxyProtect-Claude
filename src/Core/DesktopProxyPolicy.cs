@@ -28,6 +28,53 @@ public static class DesktopProxyPolicy
     public static DesktopPolicyStatus Inspect() =>
         InspectAt(Registry.CurrentUser, PolicySubKey, OwnershipSubKey, Registry.LocalMachine, PolicySubKey);
 
+    // Do not infer ownership from the session's last successful write.
+    internal static bool MatchesCurrentPort(int port) =>
+        MatchesCurrentPortAt(port, Registry.CurrentUser, PolicySubKey, OwnershipSubKey, Registry.LocalMachine, PolicySubKey);
+
+    internal static bool MatchesCurrentPortAt(int port, RegistryKey userHive, string userPolicySubKey,
+        string ownershipSubKey, RegistryKey machineHive, string machinePolicySubKey)
+    {
+        try
+        {
+            using var user = userHive.OpenSubKey(userPolicySubKey, writable: false);
+            using var machine = machineHive.OpenSubKey(machinePolicySubKey, writable: false);
+            var (hasMarker, _, _, ownedUrl) = ReadOwnership(userHive, ownershipSubKey);
+            return hasMarker && MatchesCurrentPort(port, ReadPolicyString(user, ValueEgressProxyUrl),
+                ReadPolicyString(user, ValueEgressProxyPacUrl), ownedUrl, machine?.ValueCount ?? 0);
+        }
+        catch { return false; }
+    }
+
+    internal static bool MatchesCurrentPort(int port, object? url, object? pac, object? owned, int machineValues) =>
+        port is >= 30000 and <= 46000 && machineValues == 0 && (pac == null || pac is string { Length: 0 }) &&
+        url is string current && owned is string expected && current == expected && current == $"http://127.0.0.1:{port}";
+
+    // Path diagnostics include unmanaged settings as well as our own.
+    internal static bool? HasProxyConfiguration()
+    {
+        using var user = Registry.CurrentUser.OpenSubKey(PolicySubKey, writable: false);
+        using var machine = Registry.LocalMachine.OpenSubKey(PolicySubKey, writable: false);
+        return HasProxyConfiguration(name => user?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames),
+            name => machine?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames));
+    }
+
+    internal static bool? HasProxyConfiguration(Func<string, object?> user, Func<string, object?> machine)
+    {
+        bool configured = false;
+        foreach (var read in new[] { user, machine })
+        {
+            foreach (string name in new[] { ValueEgressProxyUrl, ValueEgressProxyPacUrl })
+            {
+                object? value = read(name);
+                if (value is null) continue;
+                if (value is not string text) return null;
+                configured |= !string.IsNullOrWhiteSpace(text);
+            }
+        }
+        return configured;
+    }
+
     internal static (bool Applied, bool Conflict, string Detail) ApplyAt(
         int port,
         RegistryKey userHive,
@@ -47,7 +94,7 @@ public static class DesktopProxyPolicy
                 return (false, true, L10n.T("检测到 HKLM\\SOFTWARE\\Policies\\Claude 存在管理员代理策略，已放弃覆盖。", "Machine-wide HKLM\\SOFTWARE\\Policies\\Claude policy detected; skipping override.", "Обнаружена политика администратора HKLM\\SOFTWARE\\Policies\\Claude; перезапись отменена."));
 
             string? userPac = ReadStringValue(userHive, userPolicySubKey, ValueEgressProxyPacUrl);
-            if (!string.IsNullOrWhiteSpace(userPac))
+            if (!string.IsNullOrEmpty(userPac))
                 return (false, true, L10n.T("检测到用户策略已配置 egressProxyPacUrl，已放弃覆盖以免冲突。", "Existing egressProxyPacUrl policy detected; skipping override to avoid conflict.", "Обнаружена политика egressProxyPacUrl; перезапись пропущена во избежание конфликта."));
 
             var (hasCurrent, currentUrl) = ReadOptionalStringValue(userHive, userPolicySubKey, ValueEgressProxyUrl);
@@ -147,7 +194,7 @@ public static class DesktopProxyPolicy
             var (_, currentUserUrl) = ReadOptionalStringValue(userHive, userPolicySubKey, ValueEgressProxyUrl);
             var (hasMarker, _, _, ownedUrl) = ReadOwnership(userHive, ownershipSubKey);
 
-            bool pacConflict = !string.IsNullOrWhiteSpace(userPac);
+            bool pacConflict = !string.IsNullOrEmpty(userPac);
             bool ownedMismatch = hasMarker && !string.Equals(currentUserUrl ?? "", ownedUrl, StringComparison.OrdinalIgnoreCase);
             bool externalConflict = machineManaged || pacConflict || ownedMismatch;
             string current = machineManaged ? (machineUrl ?? "") : (currentUserUrl ?? "");
@@ -171,7 +218,7 @@ public static class DesktopProxyPolicy
         }
         catch
         {
-            return new DesktopPolicyStatus(false, "", false, false, L10n.T("无法读取 Claude Desktop 注册表策略状态。", "Unable to read Claude Desktop registry policy status.", "Не удалось прочитать статус политики реестра Claude Desktop."));
+            return new DesktopPolicyStatus(false, "", false, true, L10n.T("无法核实 Claude Desktop 注册表策略状态。", "Could not verify the Claude Desktop registry policy.", "Не удалось проверить политику реестра Claude Desktop."));
         }
     }
 
@@ -195,53 +242,44 @@ public static class DesktopProxyPolicy
         if (machineHive is null || string.IsNullOrWhiteSpace(machinePolicySubKey)) return false;
         string? url = ReadStringValue(machineHive, machinePolicySubKey, ValueEgressProxyUrl);
         string? pac = ReadStringValue(machineHive, machinePolicySubKey, ValueEgressProxyPacUrl);
-        return !string.IsNullOrWhiteSpace(url) || !string.IsNullOrWhiteSpace(pac);
+        return !string.IsNullOrEmpty(url) || !string.IsNullOrEmpty(pac);
+    }
+
+    // Missing, malformed and unreadable keys have different consequences. Only a
+    // genuinely missing value may be treated as absent when saving or restoring.
+    private static string? ReadPolicyString(RegistryKey? key, string name)
+    {
+        if (key == null) return null;
+        object? value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        if (value == null) return null;
+        if (value is not string text || key.GetValueKind(name) != RegistryValueKind.String)
+            throw new InvalidDataException("Unexpected policy value type.");
+        return text;
     }
 
     private static string? ReadStringValue(RegistryKey? hive, string? subKey, string name)
     {
         if (hive is null || string.IsNullOrWhiteSpace(subKey)) return null;
-        try
-        {
-            using var key = hive.OpenSubKey(subKey, writable: false);
-            return key?.GetValue(name) as string;
-        }
-        catch
-        {
-            return null;
-        }
+        using var key = hive.OpenSubKey(subKey, writable: false);
+        return ReadPolicyString(key, name);
     }
 
     private static (bool Exists, string? Value) ReadOptionalStringValue(RegistryKey hive, string subKey, string name)
     {
-        try
-        {
-            using var key = hive.OpenSubKey(subKey, writable: false);
-            if (key is null) return (false, null);
-            object? raw = key.GetValue(name);
-            return raw is null ? (false, null) : (true, raw as string ?? raw.ToString());
-        }
-        catch
-        {
-            return (false, null);
-        }
+        var value = ReadStringValue(hive, subKey, name);
+        return (value != null, value);
     }
 
     private static (bool HasMarker, bool Existed, string Previous, string OwnedUrl) ReadOwnership(RegistryKey hive, string ownershipSubKey)
     {
-        try
-        {
-            using var key = hive.OpenSubKey(ownershipSubKey, writable: false);
-            if (key is null) return (false, false, "", "");
-            string url = key.GetValue(MarkerUrl) as string ?? "";
-            if (string.IsNullOrWhiteSpace(url)) return (false, false, "", "");
-            int existed = key.GetValue(MarkerExisted) is int i ? i : 0;
-            string previous = key.GetValue(MarkerPrevious) as string ?? "";
-            return (true, existed != 0, previous, url);
-        }
-        catch
-        {
-            return (false, false, "", "");
-        }
+        using var key = hive.OpenSubKey(ownershipSubKey, writable: false);
+        if (key == null || key.ValueCount == 0) return (false, false, "", "");
+        var url = ReadPolicyString(key, MarkerUrl);
+        var previous = ReadPolicyString(key, MarkerPrevious);
+        if (url == null || previous == null || !Uri.TryCreate(url, UriKind.Absolute, out var endpoint) ||
+            endpoint.Port is < 30000 or > 46000 || url != $"http://127.0.0.1:{endpoint.Port}" ||
+            key.GetValue(MarkerExisted) is not int existed || existed is not (0 or 1))
+            throw new InvalidDataException("Invalid Desktop policy ownership record.");
+        return (true, existed != 0, previous, url);
     }
 }

@@ -11,7 +11,7 @@ namespace RouteProtect.Desktop;
 public partial class MainWindow
 {
     private GuardState? _shownBanner;
-    private bool _shownDesktopUpdate;
+    private GuardIssue _shownIssue;
     private AppLanguage? _shownBannerLang;
     private readonly Dictionary<GuardState, BitmapImage> _portraits = new();
 
@@ -43,9 +43,8 @@ public partial class MainWindow
     private void ShowBanner(GuardState state)
     {
         var lang = L10n.Current;
-        bool update = _state.Issue == GuardIssue.AppUpdate;
-        if (_shownBanner == state && _shownBannerLang == lang && _shownDesktopUpdate == update) return;
-        _shownDesktopUpdate = update;
+        if (_shownBanner == state && _shownBannerLang == lang && _shownIssue == _state.Issue) return;
+        _shownIssue = _state.Issue;
         bool stateChanged = _shownBanner != state;
         _shownBanner = state;
         _shownBannerLang = lang;
@@ -53,8 +52,8 @@ public partial class MainWindow
         var (label, title, tint, shade, accent, mark) = state switch
         {
             GuardState.Protected => (
-                L10n.T("已保护", "Protected", "Защищено"),
-                L10n.T("Claude 可通过代理联网", "Claude is Protected via Proxy", "Защита Claude активна"),
+                L10n.T("自动保护", "Automatic protection", "Автозащита"),
+                L10n.T("保护已就绪", "Protection ready", "Защита готова"),
                 "#182E25", "#354C32", "#C4E5AE", "M5 9 L8 12 L13 6"),
             GuardState.Switching => (
                 L10n.T("节点验证中", "Verifying Node", "Проверка узла"),
@@ -79,10 +78,17 @@ public partial class MainWindow
                 "M6.5 6.8 C6.9 3.8 11.6 4.5 11.5 7 Q11.5 8.1 10 8.9 Q9 9.3 9 10.2 M9 12.8 V12.9")
         };
 
-        if (update)
+        if (_state.Issue == GuardIssue.ServiceDisabled)
+        {
+            label = L10n.T("未保护", "Unprotected", "Нет защиты");
+            title = L10n.T("保护服务已停用", "Protection service disabled", "Служба защиты отключена");
+        }
+        else if (_state.Issue == GuardIssue.AppUpdate)
         {
             label = L10n.T("保护待确认", "Protection unverified", "Защита не подтверждена");
-            title = L10n.T("需要重新核验 Claude", "Verify Claude again", "Проверьте Claude ещё раз");
+            title = _state.PendingUpdate is not null
+                ? L10n.T("等待 Claude 更新完成", "Waiting for the Claude update", "Ожидание обновления Claude")
+                : L10n.T("需要重新核验 Claude", "Verify Claude again", "Проверьте Claude ещё раз");
         }
         StatusLabel.Text = label;
         Headline.Text = title;

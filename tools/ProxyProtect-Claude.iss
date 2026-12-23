@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.3.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\artifacts\ProxyProtect-Claude-" + AppVersion + "-win-x64"
@@ -104,6 +104,13 @@ Type: dirifempty; Name: "{commonappdata}\ProxyProtect-Claude"
 var
   InstallFailed: Boolean;
   InstallError: string;
+  FreshSetupDirectory, FreshDataDirectory: Boolean;
+
+const
+  ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7E8B64A1-5F2C-4E19-9D7A-4A9E2B6C10F3}_is1';
+
+function SetupFileAttributes(const FileName: string): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 
 function RegisteredInstallDir: string;
 var
@@ -186,6 +193,16 @@ var
   ResultCode: Integer;
 begin
   Result := '';
+  { An incomplete swap may temporarily have no install.json. Never infer
+    ownership of an existing uninstaller from a later missing marker. }
+  FreshDataDirectory := not DirExists(ExpandConstant('{commonappdata}\ProxyProtect-Claude'));
+  FreshSetupDirectory :=
+    (not RegKeyExists(HKLM64, ProductUninstallKey)) and
+    (not RegKeyExists(HKLM32, ProductUninstallKey)) and
+    (not RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ProxyProtectClaude')) and
+    (not DirExists(ExpandConstant('{commonappdata}\ProxyProtect-Claude\Setup'))) and
+    (not FileExists(ExpandConstant('{app}\install.json'))) and
+    (not FileExists(DefaultInstallDir('') + '\install.json'));
   if IsClaudeRunning then
   begin
     Result := ExpandConstant('{cm:ClaudeRunningError}');
@@ -236,30 +253,25 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  FindRec: TFindRec;
-  SetupDir, ParentDir: string;
+  SetupDir, ParentDir, Uninstaller: string;
 begin
-  if (CurStep = ssDone) and InstallFailed then
-  begin
-    if (not FileExists(ExpandConstant('{app}\install.json'))) and
-       (not FileExists(DefaultInstallDir('') + '\install.json')) then
-    begin
-      SetupDir := ExpandConstant('{commonappdata}\ProxyProtect-Claude\Setup');
-      if FindFirst(SetupDir + '\unins*.*', FindRec) then
-      begin
-        try
-          repeat
-            DeleteFile(SetupDir + '\' + FindRec.Name);
-          until not FindNext(FindRec);
-        finally
-          FindClose(FindRec);
-        end;
-      end;
-      RemoveDir(SetupDir);
-      ParentDir := ExpandConstant('{commonappdata}\ProxyProtect-Claude');
-      RemoveDir(ParentDir);
-    end;
-  end;
+  if (CurStep <> ssDone) or (not InstallFailed) or (not FreshSetupDirectory) then Exit;
+  if RegKeyExists(HKLM64, ProductUninstallKey) or RegKeyExists(HKLM32, ProductUninstallKey) or
+     RegKeyExists(HKLM64, 'SYSTEM\CurrentControlSet\Services\ProxyProtectClaude') or
+     FileExists(ExpandConstant('{app}\install.json')) or
+     FileExists(DefaultInstallDir('') + '\install.json') then Exit;
+  ParentDir := ExpandConstant('{commonappdata}\ProxyProtect-Claude');
+  SetupDir := ParentDir + '\Setup';
+  { Fail closed for a missing folder or reparse point. No wildcard cleanup. }
+  if ((SetupFileAttributes(ParentDir) and $400) <> 0) or
+     ((SetupFileAttributes(SetupDir) and $400) <> 0) then Exit;
+  Uninstaller := ExpandConstant('{uninstallexe}');
+  if CompareText(Uninstaller, SetupDir + '\unins000.exe') <> 0 then Exit;
+  DeleteFile(Uninstaller);
+  DeleteFile(ChangeFileExt(Uninstaller, '.dat'));
+  DeleteFile(ChangeFileExt(Uninstaller, '.msg'));
+  RemoveDir(SetupDir);
+  if FreshDataDirectory then RemoveDir(ParentDir);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

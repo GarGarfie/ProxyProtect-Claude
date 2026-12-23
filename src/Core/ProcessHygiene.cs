@@ -8,10 +8,16 @@ using Microsoft.Win32.SafeHandles;
 
 namespace RouteProtect.Core;
 
-public sealed record HygieneReport(bool AnyRunning, bool AllProtected, int RootCount, int OrphanCount, string Summary);
+public sealed record HygieneReport(bool AnyRunning, bool AllProtected, int RootCount, int OrphanCount, string Summary)
+{
+    internal string? PolicyRoot { get; init; }
+    internal bool PolicyPending { get; init; }
+}
 public sealed record OrphanProcess(int Pid, string Name, string Path, DateTime StartTimeUtc);
 public sealed record ChildConnectionAlert(int Pid, string ProcessName, int ParentPid, string ParentRole,
     string RemoteAddress, int RemotePort, bool HighRisk = false, string RiskReason = "");
+
+internal enum DesktopProxyEvidence { NotRunning, Unknown, Flags, Policy, FlagsAndPolicy, NoVisibleConfig, HostMapping, HostMappingAndPolicy, EndpointMismatch }
 
 public static class ProcessHygiene
 {
@@ -253,59 +259,165 @@ public static class ProcessHygiene
         }
     }
 
-    public static bool HasProtectedDesktopFlags(string? commandLine, int expectedPort)
+    public static bool HasProtectedDesktopFlags(string? commandLine, int expectedPort, int desktopIngressPort = 0)
     {
         if (string.IsNullOrWhiteSpace(commandLine) || expectedPort is < 1 or > 65535)
             return false;
 
+        if (desktopIngressPort != 0 && desktopIngressPort != GuardProtocol.IngressPort(expectedPort)) return false;
         var tokens = TokenizeCommandLine(commandLine);
-        string expectedProxy = $"http://127.0.0.1:{expectedPort}";
-        bool hasProxy = false;
-        bool hasDisableQuic = false;
-        bool hasWebRtcPolicy = false;
+        static string Name(string token)
+        {
+            int end = token.IndexOf('=');
+            return end < 0 ? token : token[..end];
+        }
+        // Only pre-upgrade HTTP launches declare their port in the command line.
+        // Validate that legacy endpoint exactly. Current launches require all common
+        // restrictions. The connection monitor independently checks the real port.
+        bool legacyHttp = desktopIngressPort == 0 && tokens.TakeWhile(t => t != "--")
+            .Any(t => Name(t).Equals("--proxy-server", StringComparison.OrdinalIgnoreCase));
+        var required = ClaudePackage.DesktopArguments(expectedPort, desktopIngressPort)
+            .Where(arg => !legacyHttp || arg != "--dns-prefetch-disable")
+            .ToDictionary(Name, StringComparer.OrdinalIgnoreCase);
+        if (legacyHttp) required.Add("--proxy-server", $"--proxy-server=http://127.0.0.1:{expectedPort}");
 
         for (int i = 0; i < tokens.Count; ++i)
         {
             string tok = tokens[i];
-            if (tok.Equals("--disable-quic", StringComparison.OrdinalIgnoreCase))
+            if (tok == "--") break;
+            string name = Name(tok);
+            if (required.Remove(name, out var expected))
             {
-                hasDisableQuic = true;
+                if (desktopIngressPort == 0 && tok.Length == name.Length && expected.Contains('=') && i + 1 < tokens.Count)
+                    tok += "=" + Unquote(tokens[++i]);
+                if (!tok.Equals(expected, StringComparison.OrdinalIgnoreCase)) return false;
                 continue;
             }
-            if (tok.StartsWith("--proxy-server=", StringComparison.OrdinalIgnoreCase))
-            {
-                string val = Unquote(tok["--proxy-server=".Length..]);
-                if (val.Equals(expectedProxy, StringComparison.OrdinalIgnoreCase))
-                    hasProxy = true;
-                continue;
-            }
-            if (tok.Equals("--proxy-server", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
-            {
-                if (Unquote(tokens[i + 1]).Equals(expectedProxy, StringComparison.OrdinalIgnoreCase))
-                    hasProxy = true;
-                continue;
-            }
-            if (tok.StartsWith("--force-webrtc-ip-handling-policy=", StringComparison.OrdinalIgnoreCase))
-            {
-                string val = Unquote(tok["--force-webrtc-ip-handling-policy=".Length..]);
-                if (val.Equals("disable_non_proxied_udp", StringComparison.OrdinalIgnoreCase))
-                    hasWebRtcPolicy = true;
-                continue;
-            }
-            if (tok.Equals("--force-webrtc-ip-handling-policy", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
-            {
-                if (Unquote(tokens[i + 1]).Equals("disable_non_proxied_udp", StringComparison.OrdinalIgnoreCase))
-                    hasWebRtcPolicy = true;
-            }
+            // Do not accept contradictory or repeated routing switches, including a
+            // second resolver mapping which could supersede the protected one.
+            if (name.ToLowerInvariant() is "--no-proxy-server" or "--proxy-server" or "--host-resolver-rules"
+                or "--host-rules" or "--proxy-pac-url" or "--proxy-auto-detect" or "--proxy-bypass-list"
+                or "--enable-quic" or "--force-webrtc-ip-handling-policy") return false;
         }
 
-        return hasProxy && hasDisableQuic && hasWebRtcPolicy;
+        return required.Count == 0;
     }
 
-    public static HygieneReport AuditDesktop(string? claudeExePath, int expectedPort)
+    internal static DesktopProxyEvidence InspectDesktopProxy(IEnumerable<string> desktopPaths, int port = 0, int ingressPort = 0) =>
+        InspectDesktopProxy(desktopPaths, ProcessTableCache.GetFreshSnapshot, ResolveImagePath, QueryCommandLine,
+            DesktopProxyPolicy.HasProxyConfiguration, port, ingressPort);
+
+    // This is a point-in-time check of visible arguments and policy only. Never return
+    // the command line or policy URL, and do not infer what a running process inherited.
+    internal static DesktopProxyEvidence InspectDesktopProxy(IEnumerable<string> desktopPaths,
+        Func<ProcessTableSnapshot> snapshot, Func<int, string?> image, Func<int, string?> commandLine,
+        Func<bool?> policy, int port = 0, int ingressPort = 0)
     {
-        var snapshots = CaptureRelevantSnapshots(claudeExePath);
-        return AuditSnapshot(snapshots, claudeExePath, expectedPort);
+        try
+        {
+            var processes = snapshot();
+            if (!processes.Available) return DesktopProxyEvidence.Unknown;
+            var registered = desktopPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            bool seenDesktop = false, seenRoot = false, configured = false, mapped = false, noProxy = false;
+            bool mismatched = false;
+            foreach (var row in processes.Rows)
+            {
+                if (!row.ExeName.Equals("Claude.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                string? path = image(row.Pid);
+                if (string.IsNullOrWhiteSpace(path)) return DesktopProxyEvidence.Unknown;
+                if (!registered.Contains(path))
+                {
+                    // A stale Desktop installation cannot be matched to the current path.
+                    if (ClaudePackage.IsDesktopImage(path)) return DesktopProxyEvidence.Unknown;
+                    continue; // e.g. Claude Code
+                }
+
+                seenDesktop = true;
+                string? line = commandLine(row.Pid);
+                if (string.IsNullOrWhiteSpace(line) || !path.Equals(image(row.Pid), StringComparison.OrdinalIgnoreCase))
+                    return DesktopProxyEvidence.Unknown;
+                var tokens = TokenizeCommandLine(line);
+                if (tokens.Count == 0) return DesktopProxyEvidence.Unknown;
+                if (tokens.TakeWhile(token => token != "--").Any(IsElectronChildSwitch)) continue;
+                seenRoot = true;
+                // Check every root. A second instance, a stale port, or a
+                // contradictory switch cannot borrow another root's evidence.
+                if (ingressPort != 0 && !HasProtectedDesktopFlags(line, port, ingressPort)) mismatched = true;
+                foreach (string token in tokens)
+                {
+                    if (token == "--") break;
+                    int separator = token.IndexOf('=');
+                    string name = separator < 0 ? token : token[..separator];
+                    if (name.Equals("--host-resolver-rules", StringComparison.OrdinalIgnoreCase))
+                        mapped = true;
+                    else if (name.Equals("--no-proxy-server", StringComparison.OrdinalIgnoreCase))
+                        noProxy = true;
+                    else if (name.Equals("--proxy-server", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("--proxy-pac-url", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("--proxy-auto-detect", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("--proxy-bypass-list", StringComparison.OrdinalIgnoreCase))
+                        configured = true;
+                }
+            }
+            if (!seenDesktop) return DesktopProxyEvidence.NotRunning;
+            if (!seenRoot || policy() is not bool hasPolicy) return DesktopProxyEvidence.Unknown;
+            if (mismatched && !hasPolicy) return DesktopProxyEvidence.EndpointMismatch;
+            if (mapped && !configured) return hasPolicy ? DesktopProxyEvidence.HostMappingAndPolicy : DesktopProxyEvidence.HostMapping;
+            if (configured || noProxy) return hasPolicy ? DesktopProxyEvidence.FlagsAndPolicy : DesktopProxyEvidence.Flags;
+            return hasPolicy ? DesktopProxyEvidence.Policy : DesktopProxyEvidence.NoVisibleConfig;
+        }
+        catch
+        {
+            return DesktopProxyEvidence.Unknown;
+        }
+    }
+
+    public static HygieneReport AuditDesktop(string? claudeExePath, int expectedPort, int desktopIngressPort = 0)
+    {
+        var snapshots = CaptureRelevantSnapshots(claudeExePath, out bool complete);
+        var audit = AuditSnapshot(snapshots, claudeExePath, expectedPort, desktopIngressPort);
+        return complete ? audit : audit with { PolicyRoot = null };
+    }
+
+    // Only annotate a plain, externally launched Desktop. Never grant a connection
+    // or treat a registry entry, stale lease or CLI socket alone as proof.
+    internal static HygieneReport WithPolicy(HygieneReport audit, Settings options, Dashboard state,
+        string? currentChannel, Func<int, bool>? policyMatches = null)
+    {
+        if (!options.SyncDesktopProxyPolicy || options.DesktopIngress || state.DesktopIngressPort != 0 ||
+            audit.PolicyRoot is not { } root || audit.AllProtected || audit.OrphanCount != 0 || audit.RootCount != 1 ||
+            !state.CanCheckLogin || !state.ClaudeRunning || !state.DesktopPolicyActive ||
+            state.PolicyObservation is not { } sample || currentChannel == null || currentChannel != state.ChannelId ||
+            sample.Channel != currentChannel || sample.Port != state.TunnelPort ||
+            Environment.TickCount64 - sample.Tick is < 0 or >= 4000 ||
+            !sample.Paths.Contains(root, StringComparer.OrdinalIgnoreCase) ||
+            !(policyMatches?.Invoke(sample.Port) ?? DesktopProxyPolicy.MatchesCurrentPort(sample.Port)))
+            return audit;
+        if (sample.Established <= 0)
+            return audit with { PolicyPending = true, Summary = L10n.T(
+                "Desktop 代理策略与专用端口一致。尚未观测到 Desktop 的 TCP 连接，实际路径未核验。",
+                "The Desktop policy matches the dedicated port. No Desktop TCP connection observed yet. Route unverified.",
+                "Политика Desktop соответствует выделенному порту. TCP-соединений Desktop пока нет. Маршрут не проверен.") };
+        return audit with { AllProtected = true, Summary = L10n.T(
+            $"Desktop 代理策略与专用端口一致，已观测到 {sample.Established} 条 Desktop 到 127.0.0.1:{sample.Port} 的 TCP 连接。未核验远端请求结果。",
+            $"Desktop policy matches. Observed {sample.Established} Desktop TCP connection(s) to 127.0.0.1:{sample.Port}. Remote responses are unverified.",
+            $"Политика Desktop совпадает. TCP-соединений Desktop с 127.0.0.1:{sample.Port} — {sample.Established}. Ответы сервера не проверены.") };
+    }
+
+    private static bool PlainDesktopCommand(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return false;
+        var tokens = TokenizeCommandLine(command);
+        if (tokens.Count == 0) return false;
+        foreach (string token in tokens)
+        {
+            if (token == "--") break;
+            var name = token.Split('=', 2)[0].TrimStart('-', '/').ToLowerInvariant();
+            if (name is "proxy-server" or "no-proxy-server" or "proxy-pac-url" or "proxy-auto-detect" or
+                "proxy-bypass-list" or "host-resolver-rules" or "host-rules" or "enable-quic" or
+                "force-webrtc-ip-handling-policy") return false;
+        }
+        return true;
     }
 
     public static IReadOnlyList<OrphanProcess> FindOrphans(string? claudeExePath)
@@ -396,7 +508,8 @@ public static class ProcessHygiene
         return (cleaned, failed, msg);
     }
 
-    internal static HygieneReport AuditSnapshot(IReadOnlyList<ProcessSnapshot> processes, string? claudeExePath, int expectedPort)
+    internal static HygieneReport AuditSnapshot(IReadOnlyList<ProcessSnapshot> processes, string? claudeExePath, int expectedPort,
+        int desktopIngressPort = 0)
     {
         var roots = new List<ProcessSnapshot>();
         foreach (var proc in processes)
@@ -406,7 +519,7 @@ public static class ProcessHygiene
                 roots.Add(proc);
         }
 
-        int protectedCount = roots.Count(r => HasProtectedDesktopFlags(r.CommandLine, expectedPort));
+        int protectedCount = roots.Count(r => HasProtectedDesktopFlags(r.CommandLine, expectedPort, desktopIngressPort));
         var orphans = SelectOrphans(processes, claudeExePath);
         int rootCount = roots.Count;
         int orphanCount = orphans.Count;
@@ -420,11 +533,22 @@ public static class ProcessHygiene
                 ? L10n.T("Claude Desktop 当前未运行，无残留子进程。", "Claude Desktop is not running; no orphaned child processes.", "Claude Desktop не запущен; остаточных процессов нет.")
                 : L10n.T($"Claude Desktop 未运行，但检测到 {orphanCount} 个残留子进程，建议清理。", $"Claude Desktop is not running, but {orphanCount} orphaned child process(es) remain; cleanup recommended.", $"Claude Desktop не запущен, но обнаружено остаточных процессов: {orphanCount}; рекомендуется очистка.");
         }
+        else if (allProtected && desktopIngressPort != 0)
+        {
+            summary = L10n.T($"Claude Desktop 主进程（{rootCount} 个）的专用入口映射与网络限制参数符合预期。",
+                $"All {rootCount} Claude Desktop main process(es) have the expected ingress mapping and network restrictions.",
+                $"У всех основных процессов Claude Desktop ({rootCount}) задано ожидаемое перенаправление и сетевые ограничения.");
+            if (orphanCount > 0)
+                summary += L10n.T($" 同时发现 {orphanCount} 个残留子进程。", $" Also found {orphanCount} orphaned child process(es).", $" Также найдено остаточных процессов: {orphanCount}.");
+        }
         else if (allProtected)
         {
-            summary = orphanCount == 0
-                ? L10n.T($"Claude Desktop 主进程（{rootCount} 个）已全部携带代理、禁用 QUIC 与 WebRTC 直连限制参数。", $"All {rootCount} Claude Desktop main process(es) have proxy, disable-QUIC, and WebRTC routing restrictions.", $"Все основные процессы Claude Desktop ({rootCount}) запущены с прокси и защитой от утечек QUIC/WebRTC.")
-                : L10n.T($"Claude Desktop 主进程已受保护，但检测到 {orphanCount} 个残留子进程，建议清理。", $"Claude Desktop main process is protected, but {orphanCount} orphaned child process(es) remain; cleanup recommended.", $"Основной процесс Claude Desktop защищён, но найдено остаточных процессов: {orphanCount}; рекомендуется очистка.");
+            summary = L10n.T(
+                $"Claude Desktop 主进程（{rootCount} 个）的网络限制参数符合预期。实际连接请查看进程连接监测。",
+                $"All {rootCount} Claude Desktop main processes have the expected network flags. Check the connection monitor for actual traffic.",
+                $"Параметры сети основных процессов Claude Desktop ({rootCount}) соответствуют ожидаемым. Фактический трафик виден в мониторе соединений.");
+            if (orphanCount > 0)
+                summary += L10n.T($" 同时发现 {orphanCount} 个残留子进程。", $" Also found {orphanCount} orphaned child process(es).", $" Также найдено остаточных процессов: {orphanCount}.");
         }
         else
         {
@@ -437,7 +561,12 @@ public static class ProcessHygiene
                 summary += L10n.T($" 同时发现 {orphanCount} 个残留子进程。", $" Also found {orphanCount} orphaned child process(es).", $" Также найдено остаточных процессов: {orphanCount}.");
         }
 
-        return new HygieneReport(anyRunning, allProtected, rootCount, orphanCount, summary);
+        string? candidate = !allProtected && desktopIngressPort == 0 && roots.Count == 1 && orphanCount == 0 &&
+            roots[0].Pid > 4 && PlainDesktopCommand(roots[0].CommandLine) &&
+            processes.Where(p => IsDesktopRootExe(p.Path, claudeExePath)).All(p =>
+                p.Path.Equals(roots[0].Path, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(p.CommandLine))
+            ? roots[0].Path : null;
+        return new HygieneReport(anyRunning, allProtected, rootCount, orphanCount, summary) { PolicyRoot = candidate };
     }
 
     internal static IReadOnlyList<OrphanProcess> SelectOrphans(IReadOnlyList<ProcessSnapshot> processes, string? claudeExePath)
@@ -518,16 +647,11 @@ public static class ProcessHygiene
         return false;
     }
 
-    internal static bool IsChildElectronProcess(string? commandLine)
-    {
-        if (string.IsNullOrWhiteSpace(commandLine)) return false;
-        foreach (var tok in TokenizeCommandLine(commandLine))
-        {
-            if (tok.StartsWith("--type=", StringComparison.OrdinalIgnoreCase) && tok.Length > "--type=".Length)
-                return true;
-        }
-        return false;
-    }
+    private static bool IsElectronChildSwitch(string token) =>
+        token.StartsWith("--type=", StringComparison.OrdinalIgnoreCase) && token.Length > "--type=".Length;
+
+    internal static bool IsChildElectronProcess(string? commandLine) =>
+        !string.IsNullOrWhiteSpace(commandLine) && TokenizeCommandLine(commandLine).Any(IsElectronChildSwitch);
 
     private static bool IsDetachedFromLiveRoots(ProcessSnapshot proc, Dictionary<int, ProcessSnapshot> byPid, HashSet<int> liveRoots)
     {
@@ -554,6 +678,7 @@ public static class ProcessHygiene
     {
         if (!Path.GetFileName(imagePath).Equals("Claude.exe", StringComparison.OrdinalIgnoreCase))
             return false;
+        if (ClaudePackage.IsMsixPath(imagePath)) return GuardProtocol.DesktopFamilyForPath(imagePath) is not null;
         if (!string.IsNullOrWhiteSpace(claudeExePath))
         {
             try
@@ -611,8 +736,7 @@ public static class ProcessHygiene
 
     private static bool IsInKnownDesktopRoot(string imagePath)
     {
-        if (imagePath.Contains(@"\WindowsApps\Claude_", StringComparison.OrdinalIgnoreCase) &&
-            imagePath.Contains("__pzs8sxrjxfjjc\\", StringComparison.OrdinalIgnoreCase))
+        if (ClaudePackage.IsMsixPath(imagePath))
             return true;
         if (imagePath.Contains(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase))
             return true;
@@ -631,8 +755,12 @@ public static class ProcessHygiene
         (IsDesktopRootExe(imagePath, claudeExePath) || IsDesktopHelperExe(imagePath, claudeExePath));
 
     private static IReadOnlyList<ProcessSnapshot> CaptureRelevantSnapshots(string? claudeExePath)
+        => CaptureRelevantSnapshots(claudeExePath, out _);
+
+    private static IReadOnlyList<ProcessSnapshot> CaptureRelevantSnapshots(string? claudeExePath, out bool complete)
     {
         var snap = ProcessTableCache.GetSnapshot();
+        complete = snap.Available;
         var candidates = new List<(int Pid, string ProcessName)>();
         foreach (var row in snap.Rows)
         {
@@ -642,9 +770,18 @@ public static class ProcessHygiene
         }
         if (candidates.Count == 0) return [];
 
-        return BuildRelevantSnapshots(candidates, claudeExePath,
-            ResolveImagePath, ProxyAdapter.ProcessStartTimeUtc,
-            QueryCommandLine, QueryParentPid);
+        var unresolved = candidates.Where(c => c.ProcessName.Equals("Claude", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.Pid).ToHashSet();
+        string? Resolve(int pid)
+        {
+            string? image = ResolveImagePath(pid);
+            if (!string.IsNullOrEmpty(image) && !IsDesktopRootExe(image, claudeExePath)) unresolved.Remove(pid);
+            return image;
+        }
+        var result = BuildRelevantSnapshots(candidates, claudeExePath,
+            Resolve, ProxyAdapter.ProcessStartTimeUtc, QueryCommandLine, QueryParentPid);
+        complete &= unresolved.All(pid => result.Any(p => p.Pid == pid && !string.IsNullOrWhiteSpace(p.CommandLine)));
+        return result;
     }
 
     // Handleless first (NtQuerySystemInformation class 88); OpenProcess only if the native query is unavailable.

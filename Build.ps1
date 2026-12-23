@@ -7,6 +7,11 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 can inherit the legacy ZIP backslash convention.
+# Keep archive names portable and identical to the updater's verified paths.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    [AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)
+}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Set-Location -LiteralPath $PSScriptRoot
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -74,16 +79,23 @@ try {
     Copy-Item -LiteralPath 'tools\Install.ps1','tools\Set-Verification.ps1','tools\Uninstall.ps1','tools\ProxyProtect-Claude.Common.ps1','README.md','README.en.md','README.ru.md','LICENSE','docs\ThirdParty.md' -Destination $stage
     Copy-Item -LiteralPath 'licenses' -Destination "$stage\app\licenses" -Recurse
     New-Item -ItemType Directory -Path "$stage\docs" | Out-Null
-    Copy-Item -LiteralPath 'docs\ThirdParty.md','docs\dashboard.png' -Destination "$stage\docs"
+    Copy-Item -LiteralPath 'docs\ThirdParty.md','docs\dashboard.png','docs\SystemRouting.md','docs\SystemRoutePlan.md' -Destination "$stage\docs"
     New-Item -ItemType Directory -Path $out -Force | Out-Null
-    if ((Test-Path -LiteralPath $folder) -or (Test-Path -LiteralPath "$folder.zip")) {
-        $folder += '-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    # Both the release assets and the ZIP root must match the updater's exact names.
+    # Keep previous builds intact by versioning the containing directory only.
+    $setupBase = "ProxyProtect-Claude-Setup-$version-win-x64"
+    $assetNames = @($release, "$release.zip", "$release.zip.sha256", "$setupBase.exe", "$setupBase.exe.sha256")
+    if (@($assetNames | Where-Object { Test-Path -LiteralPath (Join-Path $out $_) }).Count) {
+        $out = Join-Path $out ("build-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+        New-Item -ItemType Directory -Path $out -ErrorAction Stop | Out-Null
+        $folder = Join-Path $out $release
     }
     [IO.Directory]::Move($stage, $folder)
     $stageMoved = $true
     [IO.Compression.ZipFile]::CreateFromDirectory($folder, "$folder.zip", [IO.Compression.CompressionLevel]::Fastest, $true)
     $sha = (Get-FileHash "$folder.zip").Hash.ToLowerInvariant()
     [IO.File]::WriteAllText("$folder.zip.sha256", "$sha  $([IO.Path]::GetFileName($folder)).zip" + [Environment]::NewLine)
+    Invoke-RouteProtectBuild run --project tests/Tests.csproj -c Release --no-build '--' --verify-assets $folder
     Write-Host "Release package: $folder.zip"
 
     if (-not $SkipInstaller) {
@@ -111,8 +123,6 @@ try {
             Write-Warning 'Inno Setup 6 (ISCC.exe) not found; skipping .exe installer build. Pass -SkipInstaller to silence this warning.'
         } else {
             $issPath = Join-Path $PSScriptRoot 'tools\ProxyProtect-Claude.iss'
-            $folderLeaf = [IO.Path]::GetFileName($folder)
-            $setupBase = $folderLeaf -replace '^ProxyProtect-Claude-', 'ProxyProtect-Claude-Setup-'
             & $iscc '/Qp' "/DAppVersion=$version" "/DSourceDir=$folder" "/DOutputDir=$out" "/DOutputBase=$setupBase" $issPath
             if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit $LASTEXITCODE" }
             $setupExe = Join-Path $out "$setupBase.exe"

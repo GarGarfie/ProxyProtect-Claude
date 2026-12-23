@@ -15,6 +15,7 @@ public static class UpdateCases
         TestExtractZip();
         TestServiceRoot();
         TestUpdatePaths();
+        UpdateCacheCases.Run();
         TestAutoCheckPreference();
     }
 
@@ -51,21 +52,24 @@ public static class UpdateCases
         int captured = installed.IndexOf(@"$homeDir = 'D:\应用 [64 位]\O''Brien 的保护工具'", StringComparison.Ordinal);
         int compared = installed.IndexOf("Equals($rpHome, $homeDir,", StringComparison.Ordinal);
         int preflight = installed.IndexOf("Initialize-RouteProtectDestination $homeDir -AllowUpgrade", StringComparison.Ordinal);
-        int uninstall = installed.IndexOf("'Uninstall.ps1'", StringComparison.Ordinal);
+        int thirdParty = installed.IndexOf("Assert-RouteProtectSelectedClosed", StringComparison.Ordinal);
         int reinstall = installed.IndexOf("'Install.ps1') -InstallDir $homeDir", StringComparison.Ordinal);
-        int snapshot = installed.IndexOf("$selectedApps = @(Get-RouteProtectAppSelection)", StringComparison.Ordinal);
-        Check(snapshot > preflight && snapshot < uninstall && installed.Contains("-InstallDir $homeDir -ThirdPartyApps $selectedApps"),
-            "read third-party application IDs before uninstall and restore before service startup");
-        Check(captured >= 0 && compared > captured && preflight > compared && uninstall > preflight &&
-            reinstall > uninstall && !installed.Contains("$env:ProgramFiles"),
-            "installed update keeps original directory across uninstall/reinstall");
+        int snapshot = installed.IndexOf("$upgradeState = Get-RouteProtectUpgradeState", StringComparison.Ordinal);
+        Check(snapshot > preflight && snapshot < thirdParty && thirdParty < reinstall &&
+            installed.Contains("-InstallDir $homeDir -UpgradeState $upgradeState") &&
+            !installed.Contains("Set-Verification.ps1") && !installed.Contains("$wasTest"),
+            "snapshot settings and check protected applications before staged replacement");
+        Check(captured >= 0 && compared > captured && preflight > compared &&
+            !installed.Contains("Uninstall.ps1") && !installed.Contains("$env:ProgramFiles"),
+            "installed update preserves the original service and its directory");
         Check(installed.Contains(@"$sourceDir = 'E:\更新\D’’Arcy'") &&
             installed.Contains(@"Join-Path $homeDir 'app\ProxyProtect-Claude.exe'"),
             "quote smart apostrophes and restart from installed directory");
 
         string portable = AppUpdater.BuildUpdateScript(false, 123, source, root, @"E:\包.zip", @"E:\更新.log", []);
         Check(portable.Contains(@"$targetRoot = 'D:\应用 [64 位]\O''Brien 的保护工具'") &&
-            portable.Contains("Copy-Item -LiteralPath") && !portable.Contains("RunAsAdministrator") &&
+            portable.Contains("Copy-PortableTree $sourceDir $targetRoot $undo") && portable.Contains("Undo-PortableUpdate $undo") &&
+            !portable.Contains("RunAsAdministrator") &&
             !portable.Contains("Install.ps1") && !portable.Contains("-InstallDir"),
             "portable update remains in place without elevation");
         Check(installed.Contains(@"@('C:\Users\O''Brien\.local\share\claude\versions\2.1.1.exe')") &&
@@ -73,10 +77,16 @@ public static class UpdateCases
             portable.Contains("foreach ($exePath in @())"),
             "native versions use literal full paths and allow an empty list");
 
-        foreach (var (script, firstChange) in new[] { (installed, uninstall), (portable, portable.IndexOf("Copy-Item", StringComparison.Ordinal)) })
+        foreach (var (script, firstChange) in new[] { (installed, reinstall), (portable, portable.IndexOf("Copy-PortableTree $sourceDir", StringComparison.Ordinal)) })
         {
             int wait = script.LastIndexOf("Wait-RouteProtectExit", StringComparison.Ordinal);
             int check = script.LastIndexOf("Assert-ClaudeStopped", StringComparison.Ordinal);
+            int locked = script.IndexOf("$stageLease = Open-RouteProtectStage", StringComparison.Ordinal);
+            Check(locked > wait && locked < check && script.Contains("[IO.FileShare]::None") &&
+                script.Contains("finally { if ($stageLease) { $stageLease.Dispose() } }") &&
+                !script.Contains("Remove-Item -LiteralPath $zipPath") &&
+                !script.Contains("Remove-Item -LiteralPath $sourceDir"),
+                "hold exclusive stage ownership during both updates and leave cache cleanup to the client");
             Check(wait > script.IndexOf("try {", StringComparison.Ordinal) && check > wait && check < firstChange &&
                 script.Contains("if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)") &&
                 script.Contains("GetProcessesByName('claude').Length) { throw $busy }") &&

@@ -209,7 +209,16 @@ internal static unsafe class WfpNative
             throw new InvalidOperationException($"WFP {call?.Split('(')[0]} failed (0x{status:X8})");
     }
 
-    internal sealed class Engine : SafeHandleZeroOrMinusOneIsInvalid
+    // Keep the subscription boundary injectable for permission-free ABI and
+    // cleanup checks. Subscription handles belong to this engine session.
+    internal interface INetEventSession : IDisposable
+    {
+        uint Subscribe(in NetEventSubscription request, delegate* unmanaged[Stdcall]<nint, NetEvent5*, void> callback,
+            nint context, out nint handle);
+        uint Unsubscribe(nint handle);
+    }
+
+    internal sealed class Engine : SafeHandleZeroOrMinusOneIsInvalid, INetEventSession
     {
         internal Engine(bool dynamicSession) : base(true)
         {
@@ -218,6 +227,12 @@ internal static unsafe class WfpNative
             Require(FwpmEngineOpen0(0, 10 /* RPC_C_AUTHN_WINNT */, 0, in session, out var h));
             SetHandle(h);
         }
+
+        uint INetEventSession.Subscribe(in NetEventSubscription request,
+            delegate* unmanaged[Stdcall]<nint, NetEvent5*, void> callback, nint context, out nint handle) =>
+            FwpmNetEventSubscribe4(this, in request, callback, context, out handle);
+
+        uint INetEventSession.Unsubscribe(nint handle) => FwpmNetEventUnsubscribe0(this, handle);
 
         internal void Transaction(Action update)
         {

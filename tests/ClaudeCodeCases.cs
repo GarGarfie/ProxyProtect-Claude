@@ -12,6 +12,8 @@ public static class ClaudeCodeCases
         TestProfileAndSafety();
         TestSignatureVerification();
         TestDiscoveryAndSelection();
+        TestLaunchChannelRecheck();
+        TestStoreDiscovery();
         TestFullChannelDiscovery();
         TestProtocolRoundTrip();
     }
@@ -182,6 +184,73 @@ public static class ClaudeCodeCases
         {
             temp.Delete(recursive: true);
         }
+    }
+
+    private static void TestLaunchChannelRecheck()
+    {
+        const string path = @"C:\Tools\claude.exe";
+        var ready = new ChannelInfo(true, nameof(GuardState.Protected), 44803, "ready", true, path, "first", [path]);
+        Check(CliIntegration.CanLaunchCode(ready, ready, path.ToUpperInvariant()) &&
+            !CliIntegration.CanLaunchCode(ready, ready with { CoveredCodePaths = null }, path) &&
+            !CliIntegration.CanLaunchCode(ready with { CoveredCodePaths = [] }, ready, path) &&
+            !CliIntegration.CanLaunchCode(ready, ready, @"C:\Other\claude.exe"),
+            "both observations must cover the exact executable");
+        Check(CliIntegration.SameClaudeCodeChannel(ready, ready with { Reason = "就绪" }),
+            "a translated status message does not change the launch channel");
+        var audit = ready with { State = nameof(GuardState.Audit) };
+        Check(CliIntegration.SameClaudeCodeChannel(audit, audit), "unchanged audit mode still works");
+        foreach (var changed in new[]
+        {
+            ready with { Ready = false },
+            ready with { ProtectClaudeCode = false },
+            ready with { Port = 44804 },
+            ready with { ChannelId = "rebuilt" },
+            ready with { ChannelId = null },
+            ready with { ExtraPaths = @"C:\Other\claude.exe" },
+            audit
+        })
+            Check(!CliIntegration.SameClaudeCodeChannel(ready, changed) &&
+                !CliIntegration.SameClaudeCodeChannel(changed, ready), "reject a changed launch channel");
+        foreach (var port in new[] { 29999, 46001 })
+        {
+            var invalid = ready with { Port = port };
+            Check(!CliIntegration.SameClaudeCodeChannel(invalid, invalid), "reject out-of-range ports");
+        }
+    }
+
+    private static void TestStoreDiscovery()
+    {
+        var temp = Directory.CreateTempSubdirectory("ppc-store-code-");
+        try
+        {
+            string local = Path.Combine(temp.FullName, "AppData", "Local");
+            string CreateExe(string subdir)
+            {
+                var path = Path.Combine(local, subdir, "2.1.325", "806e0a45e6f5", "claude.exe");
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, "MZdummy"u8.ToArray());
+                return path;
+            }
+
+            var expected = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                CreateExe(@"Claude-Data\anthropicpbc.claude_fnn82j28hfe8t\claude-code"),
+                CreateExe(@"Claude-Data\anthropicpbc.claude_fnn82j28hfe8t\claude-code-spare"),
+                CreateExe(@"Packages\AnthropicPBC.Claude_fnn82j28hfe8t\LocalCache\Roaming\Claude\claude-code")
+            };
+            CreateExe(@"Claude-Data\anthropicpbc.claude_pzs8sxrjxfjjc\claude-code");
+            CreateExe(@"Packages\Claude_fnn82j28hfe8t\LocalCache\Roaming\Claude\claude-code");
+            var store = ClaudeCode.Discover(temp.FullName);
+            Check(store.Count == expected.Count && expected.SetEquals(store.Select(x => x.Path)) &&
+                store.All(x => x.Source == "Desktop 内置" && !x.SignatureValid),
+                "only the Store family is recognized; unsigned bundled CLI remains untrusted");
+
+            expected.Add(CreateExe(@"Claude-Data\claude_pzs8sxrjxfjjc\claude-code"));
+            expected.Add(CreateExe(@"Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude-code"));
+            Check(expected.SetEquals(ClaudeCode.EnumerateCandidates(temp.FullName).Select(x => x.Path)),
+                "both Desktop families contribute their own bundled CLI");
+        }
+        finally { temp.Delete(recursive: true); }
     }
 
     private static void TestFullChannelDiscovery()

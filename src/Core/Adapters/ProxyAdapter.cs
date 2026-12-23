@@ -3,11 +3,9 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using Microsoft.Win32.SafeHandles;
 
 namespace RouteProtect.Core;
 
@@ -41,21 +39,7 @@ public static class ProxyAdapter
         public JsonObject Root { get; } = root;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetProcessTimes(SafeProcessHandle process,
-        out long creationTime, out long exitTime, out long kernelTime, out long userTime);
-
-    internal static DateTime? ProcessStartTimeUtc(int pid)
-    {
-        if (pid <= 4) return null;
-        using var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-        if (handle.IsInvalid || !GetProcessTimes(handle, out long created, out _, out _, out _) || created <= 0)
-            return null;
-        return DateTime.FromFileTimeUtc(created);
-    }
+    internal static DateTime? ProcessStartTimeUtc(int pid) => LocalPorts.ProcessIdentity(pid).StartedUtc;
 
     static string ConfigDigest(ReadOnlySpan<byte> utf8) =>
         Convert.ToHexString(HMACSHA256.HashData(RevisionKey, utf8));
@@ -99,15 +83,21 @@ public static class ProxyAdapter
                 "Configuration file is empty or exceeds 4 MB.",
                 "Файл конфигурации пуст или превышает 4 МБ."));
         }
+        CachedConfig? cached = null;
         lock (CacheSync)
         {
+            // A generated Xray file can be replaced in-place with the same size and timestamp.
+            // Recheck JSON content before reusing its parsed routing table.
             if (cachedConfig is { } hit &&
                 hit.Mihomo == mihomo &&
                 hit.Timestamp == timestamp &&
                 hit.Length == length &&
                 hit.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
-                return hit;
-            if (cachedConfig is { } stale && stale.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
+            {
+                if (mihomo) return hit;
+                cached = hit;
+            }
+            else if (cachedConfig is { } stale && stale.Path.Equals(path, StringComparison.OrdinalIgnoreCase))
                 cachedConfig = null;
         }
         byte[] bytes;
@@ -124,15 +114,14 @@ public static class ProxyAdapter
             bytes = new byte[(int)input.Length];
             await input.ReadExactlyAsync(bytes, token);
         }
-        string digest;
-        JsonObject root;
+        CachedConfig entry;
         try
         {
             var span = bytes.AsSpan();
             while (span.StartsWith("\uFEFF"u8)) span = span[3..];
-            string text = StrictUtf8.GetString(span);
-            digest = ConfigDigest(span);
-            root = ParseConfig(text, mihomo);
+            string digest = ConfigDigest(span);
+            entry = cached != null && cached.Digest == digest ? cached
+                : new CachedConfig(path, mihomo, timestamp, length, digest, ParseConfig(StrictUtf8.GetString(span), mihomo));
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
         file.Refresh();
@@ -142,7 +131,6 @@ public static class ProxyAdapter
             InvalidateCache(path);
             throw new AdapterError(ConfigChangedError());
         }
-        var entry = new CachedConfig(path, mihomo, timestamp, length, digest, root);
         lock (CacheSync) cachedConfig = entry;
         return entry;
     }
@@ -329,27 +317,21 @@ public static class ProxyAdapter
             lock (config.Sync) isXray = settings.Client == "v2rayN" && IsXrayConfig(config.Root);
             if (isXray)
             {
+                JsonObject[] entries;
                 int xrayPort;
-                lock (config.Sync) xrayPort = XrayEntryPort(config.Root);
-                int xrayOwner = LocalPorts.Owner(xrayPort);
-                string? procName = xrayOwner > 0 ? LocalPorts.OwnerProcessName(xrayPort)?.ToLowerInvariant() : null;
-                if (xrayOwner <= 0 || procName is not ("xray" or "v2ray" or "wv2ray"))
-                    throw new AdapterError(L10n.T(
-                        "未检测到运行中的 Xray/v2ray 内核，请确认 v2rayN 已启动。",
-                        "No running Xray/v2ray core was detected. Make sure v2rayN is running.",
-                        "Запущенное ядро Xray/v2ray не обнаружено. Убедитесь, что v2rayN запущен."));
-                var started = ProcessStartTimeUtc(xrayOwner)
-                    ?? throw new AdapterError(L10n.T(
-                        "无法验证 Xray 内核启动时间。",
-                        "Unable to verify the Xray core start time.",
-                        "Не удалось проверить время запуска ядра Xray."));
-                if (started < config.Timestamp)
+                lock (config.Sync)
+                {
+                    entries = XrayEntries(config.Root);
+                    xrayPort = entries[0].Port("port");
+                }
+                var xrayOwner = NetworkChecks.ReadCoreOwner(settings.Client, xrayPort, xray: true);
+                if (xrayOwner.StartedUtc < config.Timestamp)
                     throw new AdapterError(L10n.T(
                         "配置已更改但内核未重新启动，请在 v2rayN 中重新加载当前节点。",
                         "Configuration changed after the core started. Reload the active node in v2rayN.",
                         "Конфигурация изменилась после запуска ядра. Перезагрузите текущий узел в v2rayN."));
                 ProxySnapshot xrayResult;
-                lock (config.Sync) xrayResult = ResolveXray(config.Digest, config.Root, xrayPort, xrayOwner);
+                lock (config.Sync) xrayResult = ResolveXray(config.Digest, config.Root, entries, xrayOwner);
                 var currentXray = new FileInfo(path);
                 if (!currentXray.Exists || (currentXray.Attributes & FileAttributes.ReparsePoint) != 0 ||
                     currentXray.LastWriteTimeUtc != config.Timestamp || currentXray.Length != config.Length)
@@ -357,39 +339,28 @@ public static class ProxyAdapter
                     InvalidateCache(config);
                     throw new AdapterError(ConfigChangedError());
                 }
-                if (LocalPorts.Owner(xrayResult.Port) != xrayOwner)
-                    throw new AdapterError(ConfigChangedError());
+                NetworkChecks.ReadCoreOwner(settings.Client, xrayResult.Port, expected: xrayOwner, xray: true);
                 return xrayResult;
             }
 
             int apiPort;
             string secret;
             lock (config.Sync) (apiPort, secret) = Controller(config.Root, settings);
-            int owner = LocalPorts.Owner(apiPort);
-            if (owner == 0 || !LocalPorts.IsCore(apiPort, settings.Client))
-                throw new AdapterError(L10n.T(
-                    "控制接口未启动或不属于所选代理内核。",
-                    "The controller API is not listening or does not belong to the selected proxy core.",
-                    "API управления не запущен или не принадлежит выбранному ядру прокси."));
+            var owner = NetworkChecks.ReadCoreOwner(settings.Client, apiPort);
             if (settings.Client == "v2rayN")
             {
                 // v2rayN writes its generated JSON before launching sing-box. An unconsumed
                 // edit could otherwise select a new, unverified server under the same tag.
-                var started = ProcessStartTimeUtc(owner)
-                    ?? throw new AdapterError(L10n.T(
-                        "控制接口未启动或不属于所选代理内核。",
-                        "The controller API is not listening or does not belong to the selected proxy core.",
-                        "API управления не запущен или не принадлежит выбранному ядру прокси."));
-                if (started < config.Timestamp)
+                if (owner.StartedUtc < config.Timestamp)
                     throw new AdapterError(L10n.T(
                         "配置已更改但内核未重新启动，请在 v2rayN 中重新加载当前节点。",
                         "Configuration changed after the core started. Reload the active node in v2rayN.",
                         "Конфигурация изменилась после запуска ядра. Перезагрузите текущий узел в v2rayN."));
             }
 
-            using var http = LocalClient(apiPort, owner, secret);
-            var live = await http.GetStringAsync("/configs", token);
-            var proxies = await http.GetStringAsync("/proxies", token);
+            using var http = LocalClient(apiPort, settings.Client, owner, secret);
+            var live = await ReadControllerAsync(http, false, token);
+            var proxies = await ReadControllerAsync(http, true, token);
             ProxySnapshot result;
             lock (config.Sync) result = Resolve(settings, config.Digest, config.Root, live, proxies, apiPort, owner);
             var current = new FileInfo(path);
@@ -399,8 +370,7 @@ public static class ProxyAdapter
                 InvalidateCache(config);
                 throw new AdapterError(ConfigChangedError());
             }
-            if (LocalPorts.Owner(result.Port) != owner || LocalPorts.Owner(apiPort) != owner)
-                throw new AdapterError(ConfigChangedError());
+            NetworkChecks.ReadCoreOwner(settings.Client, apiPort, result.Port, owner);
             return result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -419,13 +389,6 @@ public static class ProxyAdapter
                 "The current user does not have permission to read the local runtime config.",
                 "У текущего пользователя нет прав на чтение локальной конфигурации."));
         }
-        catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
-        {
-            throw new AdapterError(L10n.T(
-                "代理控制接口未响应。请检查本机端口与认证设置。",
-                "The proxy controller API did not respond. Check the local port and authentication secret.",
-                "API управления прокси не отвечает. Проверьте локальный порт и секрет авторизации."));
-        }
         catch (Exception) { throw new AdapterError(ConfigError()); }
     }
 
@@ -434,7 +397,46 @@ public static class ProxyAdapter
         && path[1] == ':' && !path.AsSpan(2).Contains(':') &&
         new DriveInfo(path[..3]).DriveType == DriveType.Fixed;
 
-    static HttpClient LocalClient(int port, int owner, string secret)
+    // Only fixed endpoint names and numeric status codes are safe for history.
+    // Never forward a request URL, authorization value, error body or header.
+    internal static async Task<string> ReadControllerAsync(HttpClient http, bool selectors, CancellationToken token)
+    {
+        string endpoint = selectors ? "/proxies" : "/configs";
+        try { return await http.GetStringAsync(endpoint, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException)
+        {
+            throw new AdapterError(L10n.T(
+                $"代理控制接口 {endpoint} 请求超时，等待重新验证。",
+                $"Proxy controller {endpoint} timed out. Waiting for revalidation.",
+                $"Истекло время запроса {endpoint} к API прокси. Ожидание повторной проверки."));
+        }
+        catch (HttpRequestException ex) when (ex.GetBaseException() is AdapterError ownerError)
+        {
+            throw ownerError;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode code)
+        {
+            throw new AdapterError(code is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                ? L10n.T(
+                    $"代理控制接口 {endpoint} 拒绝访问（HTTP {(int)code}）。请检查本机控制接口的认证设置。",
+                    $"Proxy controller {endpoint} denied access (HTTP {(int)code}). Check local API authentication.",
+                    $"API прокси {endpoint} отклонил доступ (HTTP {(int)code}). Проверьте аутентификацию.")
+                : L10n.T(
+                    $"代理控制接口 {endpoint} 返回 HTTP {(int)code}，无法确认节点。",
+                    $"Proxy controller {endpoint} returned HTTP {(int)code}. The node is unverified.",
+                    $"API прокси {endpoint} вернул HTTP {(int)code}. Узел не подтверждён."));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            throw new AdapterError(L10n.T(
+                $"代理控制接口 {endpoint} 连接或读取失败。请检查代理内核是否正在重启。",
+                $"Cannot connect to or read proxy controller {endpoint}. Check if the core is restarting.",
+                $"Ошибка подключения или чтения API прокси {endpoint}. Проверьте, не перезапускается ли ядро."));
+        }
+    }
+
+    static HttpClient LocalClient(int port, string client, NetworkChecks.NodeOwner owner, string secret)
     {
         var handler = new SocketsHttpHandler
         {
@@ -445,11 +447,7 @@ public static class ProxyAdapter
                 try
                 {
                     await socket.ConnectAsync(IPAddress.Loopback, port, token);
-                    if (LocalPorts.Owner(port) != owner)
-                        throw new AdapterError(L10n.T(
-                            "控制接口已被其他进程接管。",
-                            "The controller port was taken over by another process.",
-                            "Порт API управления был перехвачен другим процессом."));
+                    NetworkChecks.ReadCoreOwner(client, port, expected: owner);
                     return new NetworkStream(socket, ownsSocket: true);
                 }
                 catch { socket.Dispose(); throw; }
@@ -481,20 +479,21 @@ public static class ProxyAdapter
         root["outbounds"] is JsonArray outs &&
         outs.OfType<JsonObject>().Any(o => o.Text("protocol") != "");
 
-    static int XrayEntryPort(JsonObject root)
+    static JsonObject[] XrayEntries(JsonObject root)
     {
         var inbounds = root["inbounds"] is JsonArray list ? list.OfType<JsonObject>().ToArray() : [];
         static bool IsLocalListen(JsonObject i) =>
             i.Text("listen") is "" or "127.0.0.1" or "0.0.0.0" or "::1" or "::" ||
             i.Text("listen").Equals("localhost", StringComparison.OrdinalIgnoreCase);
-        var proxy = inbounds.FirstOrDefault(i => i.Text("protocol").ToLowerInvariant() is "http" or "mixed" && IsLocalListen(i))
-            ?? inbounds.FirstOrDefault(i => i.Text("protocol").ToLowerInvariant() == "socks" && IsLocalListen(i));
-        if (proxy == null || proxy["port"] == null || proxy.Port("port") == 0)
+        var proxies = inbounds.Where(i => IsLocalListen(i) &&
+                i.Text("protocol").ToLowerInvariant() is "http" or "mixed" or "socks")
+            .OrderBy(i => i.Text("protocol").Equals("socks", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (proxies.Length == 0 || proxies.Any(i => i.Port("port") == 0))
             throw new AdapterError(L10n.T(
                 "未找到 Xray 本机 HTTP 或 SOCKS 代理端口。",
                 "No local HTTP or SOCKS inbound port was found in the Xray config.",
                 "В конфигурации Xray не найден локальный порт HTTP или SOCKS."));
-        return proxy.Port("port");
+        return proxies;
     }
 
     internal static ProxySnapshot FromXrayDocument(Settings settings, string text)
@@ -511,34 +510,22 @@ public static class ProxyAdapter
             string digest;
             try { digest = ConfigDigest(utf8); }
             finally { CryptographicOperations.ZeroMemory(utf8); }
-            return ResolveXray(digest, root, XrayEntryPort(root), 0);
+            return ResolveXray(digest, root, XrayEntries(root), default);
         }
         catch (AdapterError) { throw; }
         catch (Exception) { throw new AdapterError(ConfigError()); }
     }
 
-    static ProxySnapshot ResolveXray(string configDigest, JsonObject root, int port, int owner)
+    static ProxySnapshot ResolveXray(string configDigest, JsonObject root, JsonObject[] entries, NetworkChecks.NodeOwner owner)
     {
-        var outbounds = root["outbounds"] as JsonArray
-            ?? throw new AdapterError(L10n.T(
-                "找不到 Xray 出站节点配置。",
-                "Could not find Xray outbound node configuration.",
-                "Не найдена конфигурация исходящих узлов Xray."));
-        var supported = outbounds.OfType<JsonObject>()
-            .Where(o => o.Text("protocol").ToLowerInvariant() is "vless" or "vmess" or "trojan" or "shadowsocks")
-            .ToArray();
-        var match = supported.FirstOrDefault(o => o.Text("tag").Equals("proxy", StringComparison.OrdinalIgnoreCase))
-            ?? supported.FirstOrDefault()
-            ?? throw new AdapterError(L10n.T(
-                "未在 Xray 配置中找到受支持的代理出站节点。",
-                "No supported proxy outbound node was found in the Xray config.",
-                "В конфигурации Xray не найдено поддерживаемых исходящих прокси-узлов."));
+        int port = entries[0].Port("port");
+        var match = XrayRouting.Select(root, entries);
         var outbound = OutboundFactory.CreateFromXray(match);
         string protocol = outbound.Required("type");
         string name = match.Text("tag");
         if (name == "") name = "proxy";
         string revision = Convert.ToHexString(HMACSHA256.HashData(RevisionKey,
-            Encoding.UTF8.GetBytes($"xray|{owner}|{port}|{name.Length}:{name}|{configDigest}")));
+            Encoding.UTF8.GetBytes($"xray|{owner.Pid}|{owner.StartedUtc.Ticks}|{port}|{name.Length}:{name}|{configDigest}")));
         return new ProxySnapshot
         {
             Mode = "Xray",
@@ -551,7 +538,7 @@ public static class ProxyAdapter
             SelectionName = name,
             UpstreamMode = "direct",
             UpstreamProtocol = OutboundFactory.TransportProtocol(outbound),
-            UpstreamOwnerPid = owner
+            UpstreamOwnerPid = owner.Pid, UpstreamStartedUtc = owner.StartedUtc
         };
     }
 
@@ -606,14 +593,14 @@ public static class ProxyAdapter
             string digest;
             try { digest = ConfigDigest(utf8); }
             finally { CryptographicOperations.ZeroMemory(utf8); }
-            return Resolve(settings, digest, root, live, proxies, Controller(root, settings).Port, 0);
+            return Resolve(settings, digest, root, live, proxies, Controller(root, settings).Port, default);
         }
         catch (AdapterError) { throw; }
         catch (Exception) { throw new AdapterError(ConfigError()); }
     }
 
     static ProxySnapshot Resolve(Settings settings, string configDigest, JsonObject root, string live, string proxies,
-        int apiPort, int owner)
+        int apiPort, NetworkChecks.NodeOwner owner)
     {
         var cfg = ConfigReader.Json(live);
         var mode = cfg.Text("mode").ToLowerInvariant() switch
@@ -636,7 +623,7 @@ public static class ProxyAdapter
                 "Controller API did not return a proxy list.",
                 "API управления не вернул список прокси."));
         var (port, tunName, start) = mihomo
-            ? ClashEntry(settings, mode, cfg)
+            ? ClashEntry(settings, mode, cfg, root)
             : SingEntry(settings, mode, root);
         if (mihomo && (map[start] is not JsonObject group ||
             group.Text("type").ToLowerInvariant() is not ("selector" or "urltest" or "fallback" or "loadbalance")))
@@ -678,17 +665,37 @@ public static class ProxyAdapter
                 "The live node protocol does not match the local configuration.",
                 "Тип активного узла не совпадает с локальной конфигурацией."));
         var revision = Convert.ToHexString(HMACSHA256.HashData(RevisionKey,
-            Encoding.UTF8.GetBytes($"{owner}|{mode}|{apiPort}|{port}|{name.Length}:{name}|{configDigest}")));
+            Encoding.UTF8.GetBytes($"{owner.Pid}|{owner.StartedUtc.Ticks}|{mode}|{apiPort}|{port}|{name.Length}:{name}|{configDigest}")));
         return new ProxySnapshot
         {
             Mode = mode, Node = !mihomo && name == "proxy" ? $"{protocol} · {outbound.Required("server")}" : name,
             Port = port, ApiPort = apiPort, Outbound = outbound, Revision = revision, TunName = tunName, SelectionName = name,
-            UpstreamMode = "direct", UpstreamProtocol = OutboundFactory.TransportProtocol(outbound), UpstreamOwnerPid = owner
+            UpstreamMode = "direct", UpstreamProtocol = OutboundFactory.TransportProtocol(outbound),
+            UpstreamOwnerPid = owner.Pid, UpstreamStartedUtc = owner.StartedUtc
         };
     }
 
-    static (int, string, string) ClashEntry(Settings settings, string mode, JsonObject cfg)
+    static AdapterError DirectRoute() => new(L10n.T(
+        "当前默认路由可能直连或拒绝连接。请检查代理模式和默认出站规则。",
+        "The default route may connect directly or reject traffic. Check the proxy mode and default outbound rule.",
+        "Основной маршрут может отправлять трафик напрямую или блокировать его. Проверьте режим и правило маршрутизации."));
+
+    static (int, string, string) ClashEntry(Settings settings, string mode, JsonObject cfg, JsonObject root)
     {
+        // In Rule mode an active proxy group alone is not evidence of a usable
+        // route when the first catchall explicitly selects a built-in direct action.
+        if (mode == "Rule" && root["rules"] is JsonArray rules)
+        {
+            foreach (var node in rules)
+            {
+                if (node is not JsonValue value || !value.TryGetValue<string>(out var rule)) continue;
+                var parts = rule.Split(',', 3, StringSplitOptions.TrimEntries);
+                if (parts[0].ToUpperInvariant() is not ("MATCH" or "FINAL")) continue;
+                if (parts.Length < 2 || parts[1].ToUpperInvariant() is "DIRECT" or "REJECT" or "REJECT-DROP" or "PASS" or "BLOCK")
+                    throw DirectRoute();
+                break;
+            }
+        }
         string start = mode == "Global" ? "GLOBAL" : settings.Group;
         if (string.IsNullOrWhiteSpace(start))
             throw new AdapterError(L10n.T(
@@ -731,10 +738,16 @@ public static class ProxyAdapter
         string start = root["route"] is JsonObject route ? route.Text("final") : "";
         if (root["route"]?["rules"] is JsonArray rules)
         {
-            var rule = rules.OfType<JsonObject>().FirstOrDefault(r =>
-                r.Text("clash_mode").Equals(mode, StringComparison.OrdinalIgnoreCase) &&
-                !string.IsNullOrWhiteSpace(r.Text("outbound")));
-            if (rule != null) start = rule.Required("outbound");
+            // Only a rule covering all TCP traffic for this inbound can override
+            // the default. A conditional proxy rule cannot override a direct final.
+            foreach (var rule in rules.OfType<JsonObject>())
+            {
+                if (!CoversSingTcp(rule, mode, proxy.Text("tag"))) continue;
+                if (rule.Text("action") is "reject" or "bypass") throw DirectRoute();
+                if (rule.Text("action") is not ("" or "route")) continue;
+                start = rule.Required("outbound");
+                break;
+            }
         }
         if (string.IsNullOrWhiteSpace(start))
             throw new AdapterError(L10n.T(
@@ -742,6 +755,27 @@ public static class ProxyAdapter
                 "Unable to determine the default sing-box outbound.",
                 "Не удалось определить исходящий узел sing-box по умолчанию."));
         return (proxy.Port("listen_port"), tun?.Text("interface_name") ?? "", start);
+    }
+
+    static bool CoversSingTcp(JsonObject rule, string mode, string inbound)
+    {
+        static bool Matches(JsonNode? node, string target) =>
+            node is JsonArray list ? list.Any(n => n?.ToString() == target) : node?.ToString() == target;
+        bool matches = true;
+        foreach (var (key, value) in rule)
+        {
+            switch (key)
+            {
+                case "clash_mode": matches &= mode.Equals(rule.Text(key), StringComparison.OrdinalIgnoreCase); break;
+                case "inbound": matches &= Matches(value, inbound); break;
+                case "network": matches &= Matches(value, "tcp"); break;
+                case "port_range" when Matches(value, "0:65535") || Matches(value, "1:65535") || Matches(value, ":65535"): break;
+                case "type" when rule.Text(key) == "default": break;
+                case "action" or "outbound" or "invert": break;
+                default: return false;
+            }
+        }
+        return matches != rule.Flag("invert");
     }
 
     static string Follow(JsonObject map, string name)

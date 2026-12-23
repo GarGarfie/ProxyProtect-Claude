@@ -146,13 +146,15 @@ public static class ThirdPartyMonitor
     [DllImport("dnsapi.dll", ExactSpelling = true)]
     private static extern void DnsFree(nint records, int freeType);
 
-    private static HashSet<IPAddress> ReadCachedAddresses()
+    private static HashSet<IPAddress> ReadCachedAddresses() => ReadCachedAddresses(
+        ["api.anthropic.com", "claude.ai", "api.claude.ai", "platform.claude.com", "console.anthropic.com"]);
+
+    internal static HashSet<IPAddress> ReadCachedAddresses(string[] hosts)
     {
         // DNS_QUERY_NO_WIRE_QUERY is mandatory. Never fall back to a network lookup.
         const uint noWire = 0x10, noHosts = 0x40, noNetBt = 0x80, noMulticast = 0x800, fqdn = 0x1000;
         const int freeRecordList = 1;
         const ushort a = 1, aaaa = 28;
-        string[] hosts = ["api.anthropic.com", "claude.ai", "api.claude.ai", "platform.claude.com", "console.anthropic.com"];
         var ips = new HashSet<IPAddress>();
         try
         {
